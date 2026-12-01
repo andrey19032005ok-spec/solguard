@@ -230,6 +230,7 @@ Code, press F5, and set `solguard.executable` to the built `analyzer` binary.
 
 ## GitHub Action
 
+Live release: <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v0.3.0>.
 The composite action in `action.yml` downloads the matching release archive
 (verifying `SHA256SUMS`), scans the target, uploads SARIF to GitHub Code
 Scanning, and only then fails the job when findings reach `fail_on`:
