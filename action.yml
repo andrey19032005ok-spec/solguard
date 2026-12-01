@@ -65,11 +65,11 @@ runs:
         REPO="${INPUT_REPO:-${ACTION_REPO:-$GITHUB_REPOSITORY}}"
         VERSION="$INPUT_VERSION"
         if [ "$VERSION" = "latest" ]; then
-          TAG=$(curl -fsSL --retry 3 \
+          RELEASE_JSON=$(curl -fsSL --retry 3 \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${GH_TOKEN}" \
-            "https://api.github.com/repos/${REPO}/releases/latest" \
-            | grep -m1 '"tag_name"' | cut -d '"' -f4)
+            "https://api.github.com/repos/${REPO}/releases/latest")
+          TAG=$(printf '%s\n' "$RELEASE_JSON" | grep -m1 '"tag_name"' | cut -d '"' -f4)
         else
           TAG="$VERSION"
           case "$TAG" in
@@ -99,22 +99,14 @@ runs:
         DOWNLOAD_DIR="${RUNNER_TEMP}/solguard-download"
         rm -rf "$DOWNLOAD_DIR"
         mkdir -p "$DOWNLOAD_DIR" "${RUNNER_TEMP}/solguard-bin"
-        PYTHON_BIN=$(command -v python3 || command -v python || true)
-        if [ -z "$PYTHON_BIN" ]; then
-          echo "::error::python3/python is required to download SolGuard release assets"
-          exit 1
-        fi
-        download() {
-          "$PYTHON_BIN" -c 'import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])' "$1" "$2"
-        }
 
-        download "${BASE_URL}/SHA256SUMS" "${DOWNLOAD_DIR}/SHA256SUMS"
+        curl -fsSL --retry 3 --output "${DOWNLOAD_DIR}/SHA256SUMS" "${BASE_URL}/SHA256SUMS"
         EXPECTED=$(awk -v name="$ARCHIVE" '$2 == name || $2 == "*" name { print $1; exit }' "${DOWNLOAD_DIR}/SHA256SUMS")
         if [ -z "$EXPECTED" ]; then
           echo "::error::SHA256SUMS does not contain ${ARCHIVE}"
           exit 1
         fi
-        download "${BASE_URL}/${ARCHIVE}" "${DOWNLOAD_DIR}/${ARCHIVE}"
+        curl -fsSL --retry 3 --output "${DOWNLOAD_DIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
 
         if command -v sha256sum >/dev/null 2>&1; then
           ACTUAL=$(sha256sum "${DOWNLOAD_DIR}/${ARCHIVE}" | awk '{print $1}')
