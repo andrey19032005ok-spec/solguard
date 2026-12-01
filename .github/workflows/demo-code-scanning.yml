@@ -13,6 +13,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Debug release download
+        shell: bash
+        run: |
+          set -x
+          echo "RUNNER_TEMP=$RUNNER_TEMP TMP=${TMP:-unset}"
+          TMP="${RUNNER_TEMP}/solguard-download"
+          rm -rf "$TMP"
+          mkdir -p "$TMP" "${RUNNER_TEMP}/solguard-bin"
+          curl -fsSL --retry 3 \
+            "https://github.com/andrey19032005ok-spec/solguard/releases/download/v0.3.0/SHA256SUMS" \
+            -o "${TMP}/SHA256SUMS"
+          ls -l "$TMP/SHA256SUMS"
+
       - name: SolGuard release action
         uses: andrey19032005ok-spec/solguard@v0.3.0
         with:
