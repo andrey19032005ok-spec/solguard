@@ -1,5 +1,7 @@
 # solguard
 
+[![SolGuard Security Scan](https://github.com/andrey19032005ok-spec/solguard/actions/workflows/solguard-action.yml/badge.svg?branch=main)](https://github.com/andrey19032005ok-spec/solguard/actions/workflows/solguard-action.yml)
+
 Semantic static analyzer for Solidity, written in Rust. It parses source with
 `solang-parser` (no `solc` required), builds a per-file semantic model plus an
 intra-contract call graph, resolves Foundry/Hardhat imports and inheritance, and
