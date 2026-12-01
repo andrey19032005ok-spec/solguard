@@ -16,7 +16,7 @@ jobs:
       - name: SolGuard release action
         uses: andrey19032005ok-spec/solguard@v0.3.0
         with:
-          path: demo
+          path: .
           profile: audit
           fail_on: none
           sarif_file: solguard-demo.sarif
