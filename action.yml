@@ -104,7 +104,9 @@ runs:
         : > "${DOWNLOAD_DIR}/SHA256SUMS"
         echo "::notice::TOUCH=$(ls -l "${DOWNLOAD_DIR}/SHA256SUMS" 2>&1)"
 
-        curl -fsSL --retry 3 -o "${DOWNLOAD_DIR}/SHA256SUMS" "${BASE_URL}/SHA256SUMS"
+        echo "::error::DOWNLOAD_DIR=[$DOWNLOAD_DIR] RUNNER_TEMP=[$RUNNER_TEMP] PWD=[$(pwd)]"
+        echo "::error::DIR=[$(ls -ld "$DOWNLOAD_DIR" 2>&1)]"
+        curl -fsSL --retry 3 --output "${DOWNLOAD_DIR}/SHA256SUMS" "${BASE_URL}/SHA256SUMS"
         EXPECTED=$(awk -v name="$ARCHIVE" '$2 == name || $2 == "*" name { print $1; exit }' "${DOWNLOAD_DIR}/SHA256SUMS")
         if [ -z "$EXPECTED" ]; then
           echo "::error::SHA256SUMS does not contain ${ARCHIVE}"
