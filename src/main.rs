@@ -6,6 +6,7 @@ mod detectors;
 mod engine;
 mod git;
 mod lsp;
+mod mcp;
 mod onchain;
 mod poc_runner;
 mod reporter;
@@ -35,7 +36,7 @@ use crate::engine::{ScanConfig, ScanOutput};
     bin_name = "solguard",
     version,
     about = "Semantic Solidity auditor, on-chain scanner and interactive studio",
-    after_help = "Examples:\n  solguard scan test.sol\n  solguard scan . --format json\n  solguard scan . --include-libs --include-tests\n  solguard scan . --git-diff origin/main\n  solguard scan . --ai-poc --verify-poc\n  solguard scan . --fail-on high\n  solguard scan-address 0x... --chain base\n  solguard serve --port 8080\n  solguard package-vsix"
+    after_help = "Examples:\n  solguard scan test.sol\n  solguard scan . --format json\n  solguard scan . --include-libs --include-tests\n  solguard scan . --git-diff origin/main\n  solguard scan . --ai-poc --verify-poc\n  solguard scan . --fail-on high\n  solguard scan-address 0x... --chain base\n  solguard serve --port 8080\n  solguard mcp --root .\n  solguard package-vsix"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -52,6 +53,8 @@ enum Command {
     Serve(ServeArgs),
     /// Start the JSON-RPC Language Server on stdin/stdout
     Lsp,
+    /// Start the Model Context Protocol server on stdin/stdout
+    Mcp(McpArgs),
     /// Build a VSIX package for the VS Code extension
     PackageVsix(PackageVsixArgs),
 }
@@ -97,6 +100,13 @@ struct ServeArgs {
     /// Local HTTP port for SolGuard Studio
     #[arg(long, default_value_t = 8080)]
     port: u16,
+}
+
+#[derive(Debug, Args)]
+struct McpArgs {
+    /// Project root used to resolve relative tool paths
+    #[arg(long, value_name = "PATH")]
+    root: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -287,6 +297,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         }
         Command::Serve(args) => server::run(args.port).map(|()| ExitCode::SUCCESS),
         Command::Lsp => lsp::run().map(|()| ExitCode::SUCCESS),
+        Command::Mcp(args) => mcp::run(args.root).map(|()| ExitCode::SUCCESS),
         Command::PackageVsix(args) => {
             let path = vsix::package(&args.source, args.output.as_deref())?;
             println!("{}", path.display());

@@ -348,6 +348,41 @@ Code, press F5, and set `solguard.executable` to the built `solguard` binary.
 `solguard.args` passes extra flags before the `lsp` subcommand, and
 `solguard.enableRelatedInformation` toggles secondary spans.
 
+## MCP server
+
+```powershell
+solguard mcp --root .
+```
+
+The MCP server uses the standard stdio transport: newline-delimited JSON-RPC
+2.0 on stdin/stdout, with diagnostics on stderr. It reports protocol
+`2024-11-05` and `serverInfo: {"name": "solguard", "version": "0.7.0"}`.
+Lifecycle methods (`initialize`, `notifications/initialized`, `ping`,
+`tools/list`, `tools/call`) are implemented without extra dependencies.
+
+Five tools give an AI auditor compact semantic slices instead of whole files:
+
+| Tool | Returns |
+| --- | --- |
+| `solguard_scan` | Structured findings with fingerprints, primary/secondary spans and severity summary (`profile`, `min_severity`, optional `git_diff`) |
+| `solguard_inspect_function` | Exact function source plus inherited modifier definitions, state reads/writes (including Yul `sstore`/`tstore`), internal/cross/external calls and the `TAINT_CALLDATA` summary |
+| `solguard_call_graph` | Workspace nodes and `internal`/`cross_contract`/`external` edges, optionally filtered by contract |
+| `solguard_storage_layout` | C3-ordered inherited and own state variables, `__gap` sizes, ERC-7201 markers and constant/immutable/mutable classification |
+| `solguard_verify_poc` | Runs an agent-supplied Foundry test in the hardened PoC sandbox (no `--ffi`, timeout enforced) and returns pass/fail, compiler error, trace and gas used |
+
+Example client configuration:
+
+```json
+{
+  "mcpServers": {
+    "solguard": {
+      "command": "solguard",
+      "args": ["mcp", "--root", "/absolute/path/to/project"]
+    }
+  }
+}
+```
+
 ## GitHub Action
 
 Live release: <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v0.4.0>.

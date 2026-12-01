@@ -1,0 +1,1290 @@
+//! Zero-dependency Model Context Protocol server over newline-delimited
+//! JSON-RPC 2.0 on stdin/stdout. Diagnostics go to stderr only.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+
+use anyhow::{bail, Context, Result};
+use serde_json::{json, Value};
+use solang_parser::pt::{
+    CodeLocation, ContractPart, Expression, FunctionTy, Loc, SourceUnitPart, VariableAttribute,
+};
+
+use crate::ai::AiOptions;
+use crate::config::Profile;
+use crate::detector::Severity;
+use crate::engine::{self, ScanConfig};
+use crate::poc_runner;
+use crate::sema::{
+    AnalysisContext, ContractId, CrossContractResolution, ExternalCallKind, FuncId, FunctionInfo,
+    FunctionVisibility, GraphEdgeKind, IndexedContract, IndexedFunction, StateMutability,
+    WorkspaceIndex,
+};
+use crate::source;
+use crate::taint::{TAINT_CALLDATA, TAINT_SENDER, TAINT_UNTRUSTED_RET, TAINT_VALUE};
+use crate::workspace::Workspace;
+
+const PROTOCOL_VERSION: &str = "2024-11-05";
+const SERVER_VERSION: &str = "0.7.0";
+
+/// Runs the MCP server on stdin/stdout. `root` is the default base for
+/// relative tool paths.
+pub fn run(root: Option<PathBuf>) -> Result<()> {
+    let root = match root {
+        Some(path) => path,
+        None => std::env::current_dir().context("cannot determine current directory")?,
+    };
+    if !root.exists() {
+        bail!("MCP root '{}' does not exist", root.display());
+    }
+    if !root.is_dir() {
+        bail!("MCP root '{}' is not a directory", root.display());
+    }
+    let root = root.canonicalize().unwrap_or(root);
+    serve(&root)
+}
+
+fn serve(root: &Path) -> Result<()> {
+    eprintln!(
+        "solguard mcp {SERVER_VERSION} (protocol {PROTOCOL_VERSION}) root={}",
+        root.display()
+    );
+    let stdin = std::io::stdin();
+    let stdout = std::io::stdout();
+    let mut out = stdout.lock();
+    for line in stdin.lock().lines() {
+        let line = line.context("cannot read MCP stdin")?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let request: Value = match serde_json::from_str(&line) {
+            Ok(value) => value,
+            Err(error) => {
+                write_error(
+                    &mut out,
+                    Value::Null,
+                    -32700,
+                    &format!("parse error: {error}"),
+                )?;
+                continue;
+            }
+        };
+        handle_request(root, &mut out, request)?;
+    }
+    Ok(())
+}
+
+fn handle_request(root: &Path, out: &mut impl Write, request: Value) -> Result<()> {
+    let id = request.get("id").cloned();
+    let method = request.get("method").and_then(Value::as_str);
+    let params = request.get("params").cloned().unwrap_or(Value::Null);
+
+    let Some(method) = method else {
+        if let Some(id) = id {
+            write_error(out, id, -32600, "invalid request: missing method")?;
+        }
+        return Ok(());
+    };
+
+    match method {
+        "initialize" => {
+            if let Some(id) = id {
+                write_result(
+                    out,
+                    id,
+                    json!({
+                        "protocolVersion": PROTOCOL_VERSION,
+                        "capabilities": { "tools": {} },
+                        "serverInfo": { "name": "solguard", "version": SERVER_VERSION }
+                    }),
+                )?;
+            }
+        }
+        "notifications/initialized" => {}
+        "ping" => {
+            if let Some(id) = id {
+                write_result(out, id, json!({}))?;
+            }
+        }
+        "tools/list" => {
+            if let Some(id) = id {
+                write_result(out, id, tools_list())?;
+            }
+        }
+        "tools/call" => {
+            let Some(id) = id else {
+                return Ok(());
+            };
+            let result = call_tool_from_params(root, &params);
+            match result {
+                Ok((value, is_error)) => {
+                    write_result(out, id, tool_content(value, is_error))?;
+                }
+                Err(error) => {
+                    write_result(
+                        out,
+                        id,
+                        tool_content(json!({ "error": format!("{error:#}") }), true),
+                    )?;
+                }
+            }
+        }
+        other => {
+            if let Some(id) = id {
+                write_error(out, id, -32601, &format!("method not found: {other}"))?;
+            } else {
+                eprintln!("solguard mcp: ignoring notification {other}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn write_result(out: &mut impl Write, id: Value, result: Value) -> Result<()> {
+    let response = json!({ "jsonrpc": "2.0", "id": id, "result": result });
+    writeln!(out, "{}", serde_json::to_string(&response)?)?;
+    out.flush()?;
+    Ok(())
+}
+
+fn write_error(out: &mut impl Write, id: Value, code: i64, message: &str) -> Result<()> {
+    let response = json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": { "code": code, "message": message }
+    });
+    writeln!(out, "{}", serde_json::to_string(&response)?)?;
+    out.flush()?;
+    Ok(())
+}
+
+fn tool_content(value: Value, is_error: bool) -> Value {
+    let text = serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned());
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "isError": is_error
+    })
+}
+
+fn call_tool_from_params(root: &Path, params: &Value) -> Result<(Value, bool)> {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .context("missing tool name")?;
+    let arguments = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if !arguments.is_object() {
+        bail!("tool arguments must be an object");
+    }
+    match call_tool(root, name, &arguments) {
+        Ok(value) => Ok((value, false)),
+        Err(error) => Ok((json!({ "error": format!("{error:#}") }), true)),
+    }
+}
+
+fn call_tool(root: &Path, name: &str, args: &Value) -> Result<Value> {
+    match name {
+        "solguard_scan" => tool_scan(root, args),
+        "solguard_inspect_function" => tool_inspect_function(root, args),
+        "solguard_call_graph" => tool_call_graph(root, args),
+        "solguard_storage_layout" => tool_storage_layout(root, args),
+        "solguard_verify_poc" => tool_verify_poc(root, args),
+        other => bail!("unknown tool '{other}'"),
+    }
+}
+
+fn tools_list() -> Value {
+    json!({
+        "tools": [
+            {
+                "name": "solguard_scan",
+                "description": "Scan a Solidity file or workspace and return structured findings with fingerprints, primary/secondary spans and a severity summary.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "File or project root, relative to the MCP root." },
+                        "profile": { "type": "string", "enum": ["ci", "default", "audit"], "default": "default" },
+                        "min_severity": { "type": "string", "enum": ["low", "medium", "high", "critical"] },
+                        "git_diff": { "type": "string", "description": "Only report findings on lines changed since this git revision." }
+                    },
+                    "required": ["path"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solguard_inspect_function",
+                "description": "Return the exact source of a contract function and its modifiers (including inherited lib/ modifiers), state reads/writes, internal and cross-contract calls, and the TAINT_CALLDATA summary.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Project root, relative to the MCP root." },
+                        "contract": { "type": "string" },
+                        "function": { "type": "string" }
+                    },
+                    "required": ["path", "contract", "function"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solguard_call_graph",
+                "description": "Return the workspace call graph: function nodes plus internal, cross-contract and external-call edges.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Project root, relative to the MCP root." },
+                        "contract": { "type": "string", "description": "Optional contract name filter." }
+                    },
+                    "required": ["path"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solguard_storage_layout",
+                "description": "Return inherited and own state variables in Solidity storage order, including mutability, __gap sizes and ERC-7201 markers.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Project root, relative to the MCP root." },
+                        "contract": { "type": "string" }
+                    },
+                    "required": ["path", "contract"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solguard_verify_poc",
+                "description": "Compile and run an agent-supplied Foundry test in the hardened PoC sandbox (no --ffi, enforced timeout). Returns pass/fail, compiler errors, trace and gas used.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Foundry project root, relative to the MCP root." },
+                        "test_name": { "type": "string", "description": "Test contract/file name, for example ExploitTest." },
+                        "solidity_test_code": { "type": "string" },
+                        "fork_url": { "type": "string" }
+                    },
+                    "required": ["path", "test_name", "solidity_test_code"],
+                    "additionalProperties": false
+                }
+            }
+        ]
+    })
+}
+
+fn arg_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .with_context(|| format!("missing string argument `{key}`"))
+}
+
+fn optional_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(Value::as_str)
+}
+
+fn resolve_path(root: &Path, value: &str) -> Result<PathBuf> {
+    let path = PathBuf::from(value);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
+    };
+    if !path.exists() {
+        bail!("path '{}' does not exist", path.display());
+    }
+    Ok(path.canonicalize().unwrap_or(path))
+}
+
+fn parse_severity(value: &str) -> Result<Severity> {
+    match value.to_ascii_lowercase().as_str() {
+        "low" => Ok(Severity::Low),
+        "medium" => Ok(Severity::Medium),
+        "high" => Ok(Severity::High),
+        "critical" => Ok(Severity::Critical),
+        other => bail!("min_severity must be low, medium, high or critical (got {other})"),
+    }
+}
+
+fn parse_profile(value: Option<&str>) -> Result<Profile> {
+    match value.unwrap_or("default").to_ascii_lowercase().as_str() {
+        "ci" => Ok(Profile::Ci),
+        "default" => Ok(Profile::Default),
+        "audit" => Ok(Profile::Audit),
+        other => bail!("profile must be ci, default or audit (got {other})"),
+    }
+}
+
+fn tool_scan(root: &Path, args: &Value) -> Result<Value> {
+    let path = resolve_path(root, arg_str(args, "path")?)?;
+    let profile = parse_profile(optional_str(args, "profile"))?;
+    let min_severity = optional_str(args, "min_severity")
+        .map(parse_severity)
+        .transpose()?;
+    let git_diff = optional_str(args, "git_diff").map(str::to_owned);
+    let config = ScanConfig {
+        min_severity,
+        min_confidence: None,
+        profile: Some(profile),
+        include_libs: false,
+        include_tests: false,
+        ai: AiOptions {
+            verify: false,
+            deep: false,
+            fix: false,
+            poc: false,
+            model: "deepseek-chat".to_owned(),
+            show_filtered: false,
+            cache: false,
+            cache_root: None,
+        },
+        baseline: None,
+        save_baseline: None,
+        git_diff,
+        verify_poc: false,
+        only_verified_poc: false,
+        fork_url: None,
+    };
+    let output = engine::scan_workspace(&path, &config)?;
+    let mut findings = output
+        .scanned
+        .iter()
+        .flat_map(|file| file.findings.iter())
+        .map(serde_json::to_value)
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    for finding in &mut findings {
+        if let Some(file) = finding.get("file").and_then(Value::as_str) {
+            finding["file"] = Value::String(display_path(&output.root, Path::new(file)));
+        }
+    }
+    Ok(json!({
+        "tool": "solguard",
+        "version": env!("CARGO_PKG_VERSION"),
+        "root": output.root.display().to_string(),
+        "path": path.display().to_string(),
+        "profile": format!("{:?}", profile).to_ascii_lowercase(),
+        "files_scanned": output.scanned.len(),
+        "elapsed_ms": output.elapsed_ms,
+        "summary": output.summary,
+        "findings": findings
+    }))
+}
+
+fn tool_inspect_function(root: &Path, args: &Value) -> Result<Value> {
+    let path = resolve_path(root, arg_str(args, "path")?)?;
+    let contract_name = arg_str(args, "contract")?;
+    let function_name = arg_str(args, "function")?;
+    let workspace = Workspace::discover(&path, false, false)?;
+    let index = workspace.index.as_ref();
+    let contract = contract_by_name(index, contract_name).with_context(|| {
+        format!(
+            "contract '{contract_name}' not found; available: {}",
+            available_contracts(index)
+        )
+    })?;
+    let function = find_function(index, contract.id, function_name).with_context(|| {
+        format!(
+            "function '{function_name}' not found in {} or its bases",
+            contract.name
+        )
+    })?;
+    let context = workspace.context_for(&function.file)?;
+    let info = function_info_for(&context, function)
+        .with_context(|| format!("semantic model unavailable for {}", function.display_name))?;
+
+    let source_text = span_text(&context, info.loc).unwrap_or_default();
+    let signature = source_text
+        .split('{')
+        .next()
+        .unwrap_or(&function.display_name)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let modifiers = info
+        .modifiers
+        .iter()
+        .map(|name| modifier_json(&workspace, index, contract.id, root, name))
+        .collect::<Result<Vec<_>>>()?;
+    let declared_in = index
+        .contract(function.contract)
+        .map(|contract| contract.name.clone())
+        .unwrap_or_default();
+
+    Ok(json!({
+        "contract": contract.name,
+        "declared_in": declared_in,
+        "function": function.name,
+        "display_name": function.display_name,
+        "signature": signature,
+        "file": display_path(root, &function.file),
+        "line": function.line,
+        "visibility": visibility_name(info.visibility),
+        "mutability": mutability_name(info.mutability),
+        "source": source_text,
+        "modifiers": modifiers,
+        "state_variables": state_variables_json(&context, info, contract),
+        "calls": calls_json(index, root, &context, info, &function.file),
+        "taint_summary": taint_json(info)
+    }))
+}
+
+fn tool_call_graph(root: &Path, args: &Value) -> Result<Value> {
+    let path = resolve_path(root, arg_str(args, "path")?)?;
+    let filter_name = optional_str(args, "contract");
+    let workspace = Workspace::discover(&path, false, false)?;
+    let index = workspace.index.as_ref();
+    let filter = filter_name
+        .map(|name| {
+            contract_by_name(index, name)
+                .map(|contract| contract.id)
+                .with_context(|| format!("contract '{name}' not found"))
+        })
+        .transpose()?;
+
+    let selected = index
+        .indexed_functions
+        .iter()
+        .filter(|function| filter.map_or(true, |id| function.contract == id))
+        .map(|function| function.id)
+        .collect::<BTreeSet<_>>();
+
+    let mut function_nodes = BTreeMap::<FuncId, Value>::new();
+    for id in &selected {
+        if let Some(node) = function_node(index, root, *id) {
+            function_nodes.insert(*id, node);
+        }
+    }
+
+    let mut edges = Vec::new();
+    let mut edge_keys = HashSet::new();
+    for edge in &index.edges {
+        let from_selected = selected.contains(&edge.from);
+        let to_selected = selected.contains(&edge.to);
+        if filter.is_some() && !from_selected && !to_selected {
+            continue;
+        }
+        if let Some(node) = function_node(index, root, edge.from) {
+            function_nodes.entry(edge.from).or_insert(node);
+        }
+        if let Some(node) = function_node(index, root, edge.to) {
+            function_nodes.entry(edge.to).or_insert(node);
+        }
+        let kind = edge_kind(edge.kind);
+        let key = format!(
+            "f{}->f{}:{kind}:{}",
+            edge.from,
+            edge.to,
+            edge.method.as_deref().unwrap_or("")
+        );
+        if edge_keys.insert(key) {
+            edges.push(json!({
+                "from": format!("f{}", edge.from),
+                "to": format!("f{}", edge.to),
+                "kind": kind,
+                "method": edge.method,
+                "resolution": edge.resolution.map(resolution_name)
+            }));
+        }
+    }
+
+    let mut files = HashSet::new();
+    for id in &selected {
+        if let Some(function) = index.function(*id) {
+            files.insert(function.file.clone());
+        }
+    }
+    let mut contexts = HashMap::new();
+    for file in files {
+        if let Ok(context) = workspace.context_for(&file) {
+            contexts.insert(file, context);
+        }
+    }
+
+    // The workspace index resolves cross-contract calls eagerly but not every
+    // inherited internal call. Supplement those from the semantic model.
+    for id in &selected {
+        let Some(function) = index.function(*id) else {
+            continue;
+        };
+        let Some(context) = contexts.get(&function.file) else {
+            continue;
+        };
+        let Some(info) = function_info_for(context, function) else {
+            continue;
+        };
+        for call in &info.internal_calls {
+            let Some(target_index) = call.target else {
+                continue;
+            };
+            let Some(target) = context.function(target_index) else {
+                continue;
+            };
+            let Some(target_indexed) = index.indexed_functions.iter().find(|candidate| {
+                candidate.display_name == target.display_name
+                    && candidate.param_count == target.params.len()
+            }) else {
+                continue;
+            };
+            let key = format!(
+                "f{}->f{}:internal:{}",
+                function.id, target_indexed.id, call.name
+            );
+            if !edge_keys.insert(key) {
+                continue;
+            }
+            if let Some(node) = function_node(index, root, target_indexed.id) {
+                function_nodes.entry(target_indexed.id).or_insert(node);
+            }
+            edges.push(json!({
+                "from": format!("f{}", function.id),
+                "to": format!("f{}", target_indexed.id),
+                "kind": "internal",
+                "method": call.name,
+                "resolution": null
+            }));
+        }
+    }
+
+    let mut external_nodes = Vec::new();
+    let mut external_index = 0usize;
+    for id in &selected {
+        let Some(function) = index.function(*id) else {
+            continue;
+        };
+        if function.direct_external_calls == 0 {
+            continue;
+        }
+        let Some(context) = contexts.get(&function.file) else {
+            continue;
+        };
+        let Some(info) = function_info_for(context, function) else {
+            continue;
+        };
+        for call in &info.external_calls {
+            external_index += 1;
+            let node_id = format!("x{external_index}");
+            external_nodes.push(json!({
+                "id": node_id,
+                "kind": "external",
+                "method": call.method,
+                "target": call.target,
+                "file": display_path(root, &function.file),
+                "line": loc_line(context, call.loc),
+                "transfers_eth": call.transfers_eth,
+                "read_only": call.is_read_only_call,
+                "yul": call.yul,
+                "target_is_parameter": call.target_is_parameter,
+                "target_is_mutable_state": call.target_is_mutable_state,
+                "target_is_caller": call.target_is_caller
+            }));
+            edges.push(json!({
+                "from": format!("f{}", function.id),
+                "to": node_id,
+                "kind": "external",
+                "method": call.method
+            }));
+        }
+    }
+
+    let mut nodes = function_nodes.into_values().collect::<Vec<_>>();
+    nodes.extend(external_nodes);
+    Ok(json!({
+        "root": workspace.root.display().to_string(),
+        "filter": filter_name,
+        "nodes": nodes,
+        "edges": edges,
+        "counts": {
+            "nodes": nodes.len(),
+            "edges": edges.len(),
+            "external_calls": external_index
+        }
+    }))
+}
+
+fn tool_storage_layout(root: &Path, args: &Value) -> Result<Value> {
+    let path = resolve_path(root, arg_str(args, "path")?)?;
+    let contract_name = arg_str(args, "contract")?;
+    let workspace = Workspace::discover(&path, false, false)?;
+    let index = workspace.index.as_ref();
+    let target = contract_by_name(index, contract_name).with_context(|| {
+        format!(
+            "contract '{contract_name}' not found; available: {}",
+            available_contracts(index)
+        )
+    })?;
+
+    let linearization = linearize(index, target.id);
+    let storage_order = linearization.iter().rev().copied().collect::<Vec<_>>();
+    let mut variables = Vec::new();
+    let mut gaps = Vec::new();
+    let mut storage_locations = Vec::new();
+
+    for contract_id in &storage_order {
+        let Some(contract) = index.contract(*contract_id) else {
+            continue;
+        };
+        let context = workspace.context_for(&contract.file)?;
+        if let Some(location) = erc7201_location(&context, contract) {
+            storage_locations.push(json!({
+                "contract": contract.name,
+                "location": location
+            }));
+        }
+        for variable in own_state_variables(&context, contract) {
+            let entry = json!({
+                "name": variable.name,
+                "type": variable.type_name,
+                "contract": contract.name,
+                "inherited": *contract_id != target.id,
+                "mutability": variable.mutability,
+                "occupies_storage": variable.mutability == "mutable",
+                "gap": variable.name == "__gap",
+                "gap_size": variable.gap_size,
+                "line": variable.line
+            });
+            if variable.name == "__gap" {
+                gaps.push(entry.clone());
+            }
+            variables.push(entry);
+        }
+    }
+
+    Ok(json!({
+        "contract": target.name,
+        "file": display_path(root, &target.file),
+        "linearization": storage_order
+            .iter()
+            .filter_map(|id| index.contract(*id).map(|contract| contract.name.clone()))
+            .collect::<Vec<_>>(),
+        "variables": variables,
+        "gaps": gaps,
+        "has_gap": !gaps.is_empty(),
+        "erc7201": !storage_locations.is_empty(),
+        "storage_locations": storage_locations
+    }))
+}
+
+fn tool_verify_poc(root: &Path, args: &Value) -> Result<Value> {
+    let path = resolve_path(root, arg_str(args, "path")?)?;
+    let project_root = crate::config::root_for(&path);
+    let test_name = arg_str(args, "test_name")?;
+    let test_code = arg_str(args, "solidity_test_code")?;
+    let fork_url = optional_str(args, "fork_url");
+    let outcome = poc_runner::verify_test_code(&project_root, test_name, test_code, fork_url)?;
+    Ok(serde_json::to_value(outcome)?)
+}
+
+fn contract_by_name<'a>(index: &'a WorkspaceIndex, name: &str) -> Option<&'a IndexedContract> {
+    index
+        .indexed_contracts
+        .iter()
+        .find(|contract| contract.name == name)
+        .or_else(|| {
+            index
+                .indexed_contracts
+                .iter()
+                .find(|contract| contract.name.eq_ignore_ascii_case(name))
+        })
+}
+
+fn available_contracts(index: &WorkspaceIndex) -> String {
+    let names = index
+        .indexed_contracts
+        .iter()
+        .map(|contract| contract.name.as_str())
+        .take(20)
+        .collect::<Vec<_>>();
+    if names.is_empty() {
+        "none".to_owned()
+    } else {
+        names.join(", ")
+    }
+}
+
+fn linearize(index: &WorkspaceIndex, contract: ContractId) -> Vec<ContractId> {
+    fn visit(
+        index: &WorkspaceIndex,
+        contract: ContractId,
+        memo: &mut HashMap<ContractId, Vec<ContractId>>,
+        visiting: &mut HashSet<ContractId>,
+    ) -> Vec<ContractId> {
+        if let Some(cached) = memo.get(&contract) {
+            return cached.clone();
+        }
+        if !visiting.insert(contract) {
+            return vec![contract];
+        }
+        let Some(declaration) = index.contract(contract) else {
+            visiting.remove(&contract);
+            return vec![contract];
+        };
+        // Solidity orders bases from most base-like to most derived; C3 merge
+        // consumes them in reverse so the result is most-derived first.
+        let mut bases = declaration
+            .bases
+            .iter()
+            .filter_map(|name| contract_by_name(index, name).map(|base| base.id))
+            .collect::<Vec<_>>();
+        bases.reverse();
+        let mut sequences = bases
+            .iter()
+            .map(|base| visit(index, *base, memo, visiting))
+            .collect::<Vec<_>>();
+        sequences.push(bases);
+        let mut result = vec![contract];
+        loop {
+            let candidate = sequences.iter().find_map(|sequence| {
+                let head = *sequence.first()?;
+                let in_tail = sequences
+                    .iter()
+                    .any(|other| other.iter().skip(1).any(|item| *item == head));
+                (!in_tail).then_some(head)
+            });
+            let Some(candidate) = candidate else {
+                break;
+            };
+            result.push(candidate);
+            for sequence in &mut sequences {
+                sequence.retain(|item| *item != candidate);
+            }
+        }
+        for sequence in sequences {
+            for item in sequence {
+                if !result.contains(&item) {
+                    result.push(item);
+                }
+            }
+        }
+        visiting.remove(&contract);
+        memo.insert(contract, result.clone());
+        result
+    }
+
+    let mut memo = HashMap::new();
+    let mut visiting = HashSet::new();
+    visit(index, contract, &mut memo, &mut visiting)
+}
+
+fn find_function<'a>(
+    index: &'a WorkspaceIndex,
+    contract: ContractId,
+    name: &str,
+) -> Option<&'a IndexedFunction> {
+    for contract_id in linearize(index, contract) {
+        let Some(declaration) = index.contract(contract_id) else {
+            continue;
+        };
+        for function_id in &declaration.functions {
+            let Some(function) = index.function(*function_id) else {
+                continue;
+            };
+            if function.name == name || function.display_name == name {
+                return Some(function);
+            }
+        }
+    }
+    None
+}
+
+fn find_modifier<'a>(
+    index: &'a WorkspaceIndex,
+    contract: ContractId,
+    name: &str,
+) -> Option<&'a IndexedFunction> {
+    for contract_id in linearize(index, contract) {
+        let Some(declaration) = index.contract(contract_id) else {
+            continue;
+        };
+        for function_id in &declaration.functions {
+            let Some(function) = index.function(*function_id) else {
+                continue;
+            };
+            if function.definition.ty == FunctionTy::Modifier
+                && (function.name == name || function.display_name == name)
+            {
+                return Some(function);
+            }
+        }
+    }
+    None
+}
+
+fn function_info_for<'a>(
+    context: &'a AnalysisContext,
+    indexed: &IndexedFunction,
+) -> Option<&'a FunctionInfo> {
+    let start = source::loc_span(indexed.loc)?.0;
+    context
+        .functions
+        .iter()
+        .find(|function| {
+            !function.inherited
+                && source::loc_span(function.loc).map(|(start, _)| start) == Some(start)
+        })
+        .or_else(|| {
+            context.functions.iter().find(|function| {
+                function.name == indexed.name && function.params.len() == indexed.param_count
+            })
+        })
+}
+
+fn modifier_json(
+    workspace: &Workspace,
+    index: &WorkspaceIndex,
+    contract: ContractId,
+    root: &Path,
+    name: &str,
+) -> Result<Value> {
+    let Some(modifier) = find_modifier(index, contract, name) else {
+        return Ok(json!({ "name": name, "resolved": false }));
+    };
+    let context = workspace.context_for(&modifier.file)?;
+    Ok(json!({
+        "name": name,
+        "resolved": true,
+        "contract": index.contract(modifier.contract).map(|contract| contract.name.clone()),
+        "file": display_path(root, &modifier.file),
+        "line": modifier.line,
+        "source": span_text(&context, modifier.loc).unwrap_or_default()
+    }))
+}
+
+fn state_variables_json(
+    context: &AnalysisContext,
+    info: &FunctionInfo,
+    contract: &IndexedContract,
+) -> Value {
+    let types = contract
+        .state_variables
+        .iter()
+        .map(|(name, ty)| (name.as_str(), ty.as_str()))
+        .collect::<HashMap<_, _>>();
+
+    let mut reads = Vec::new();
+    let mut seen_reads = HashSet::new();
+    for access in &info.state_reads {
+        if seen_reads.insert(access.name.clone()) {
+            reads.push(json!({
+                "name": access.name,
+                "type": types.get(access.name.as_str()).copied(),
+                "line": loc_line(context, access.loc),
+                "column": loc_column(context, access.loc)
+            }));
+        }
+    }
+    for name in &info.reads_state {
+        if seen_reads.insert(name.clone()) {
+            reads.push(json!({
+                "name": name,
+                "type": types.get(name.as_str()).copied(),
+                "line": null,
+                "column": null
+            }));
+        }
+    }
+
+    let direct = info
+        .state_writes
+        .iter()
+        .map(|access| access.name.clone())
+        .collect::<HashSet<_>>();
+    let mut writes = Vec::new();
+    let mut seen_writes = HashSet::new();
+    for access in &info.state_writes {
+        if seen_writes.insert(access.name.clone()) {
+            writes.push(json!({
+                "name": access.name,
+                "type": types.get(access.name.as_str()).copied(),
+                "line": loc_line(context, access.loc),
+                "column": loc_column(context, access.loc),
+                "transitive": false
+            }));
+        }
+    }
+    for name in &info.transitive_writes {
+        if seen_writes.insert(name.clone()) {
+            let site = info
+                .transitive_write_sites
+                .iter()
+                .find(|access| &access.name == name);
+            writes.push(json!({
+                "name": name,
+                "type": types.get(name.as_str()).copied(),
+                "line": site.and_then(|access| loc_line(context, access.loc)),
+                "column": site.and_then(|access| loc_column(context, access.loc)),
+                "transitive": !direct.contains(name)
+            }));
+        }
+    }
+
+    let mut yul = Vec::new();
+    let mut seen_yul = HashSet::new();
+    let groups = [
+        ("sstore", &info.yul_sstore_locs, false),
+        ("tstore", &info.yul_tstore_locs, false),
+        ("tload", &info.yul_tload_locs, false),
+        ("sstore", &info.transitive_yul_sstore_locs, true),
+        ("tstore", &info.transitive_yul_tstore_locs, true),
+    ];
+    for (kind, locations, transitive) in groups {
+        for loc in locations {
+            let line = loc_line(context, *loc);
+            let key = format!("{kind}:{line:?}:{transitive}");
+            if seen_yul.insert(key) {
+                yul.push(json!({
+                    "kind": kind,
+                    "line": line,
+                    "column": loc_column(context, *loc),
+                    "transitive": transitive
+                }));
+            }
+        }
+    }
+
+    json!({ "reads": reads, "writes": writes, "yul": yul })
+}
+
+fn calls_json(
+    index: &WorkspaceIndex,
+    root: &Path,
+    context: &AnalysisContext,
+    info: &FunctionInfo,
+    file: &Path,
+) -> Value {
+    let internal = info
+        .internal_calls
+        .iter()
+        .map(|call| {
+            json!({
+                "name": call.name,
+                "target": call.target.and_then(|index| context.function(index))
+                    .map(|function| function.display_name.clone()),
+                "arg_count": call.arg_count,
+                "line": loc_line(context, call.loc),
+                "column": loc_column(context, call.loc)
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let cross_contract = index
+        .edges_for(file, info.loc)
+        .iter()
+        .map(|call| {
+            json!({
+                "method": call.method,
+                "target_contract": call.target_contract,
+                "target_function": call.target_function,
+                "target_file": display_path(root, &call.target_file),
+                "target_line": call.target_line,
+                "line": loc_line(context, call.loc),
+                "resolution": resolution_name(call.resolution)
+            })
+        })
+        .collect::<Vec<_>>();
+
+    let external = info
+        .external_calls
+        .iter()
+        .map(|call| {
+            json!({
+                "method": call.method,
+                "kind": external_kind_name(call.kind),
+                "target": call.target,
+                "line": loc_line(context, call.loc),
+                "column": loc_column(context, call.loc),
+                "transfers_eth": call.transfers_eth,
+                "read_only": call.is_read_only_call,
+                "yul": call.yul,
+                "target_is_parameter": call.target_is_parameter,
+                "target_is_mutable_state": call.target_is_mutable_state,
+                "target_is_caller": call.target_is_caller
+            })
+        })
+        .collect::<Vec<_>>();
+
+    json!({
+        "internal": internal,
+        "cross_contract": cross_contract,
+        "external": external
+    })
+}
+
+fn taint_json(info: &FunctionInfo) -> Value {
+    let summary = &info.taint_summary;
+    let params = info
+        .params
+        .iter()
+        .enumerate()
+        .map(|(index, parameter)| {
+            json!({
+                "index": index,
+                "name": parameter.name.clone().unwrap_or_else(|| format!("arg{index}")),
+                "type": parameter.type_name,
+                "to_return": summary.param_to_return.contains(&index),
+                "to_sink": summary.param_to_sink.contains(&index),
+                "to_transfer_from": summary.param_to_transfer_from.contains(&index),
+                "to_arbitrary_call": summary.param_to_arbitrary_call.contains(&index)
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "params": params,
+        "sink_mask": taint_mask_names(summary.sink_mask),
+        "return_mask": taint_mask_names(summary.return_mask),
+        "transfer_from_mask": taint_mask_names(summary.transfer_from_mask),
+        "arbitrary_call_mask": taint_mask_names(summary.arbitrary_call_mask)
+    })
+}
+
+fn taint_mask_names(mask: u8) -> Vec<&'static str> {
+    let mut names = Vec::new();
+    if mask & TAINT_CALLDATA != 0 {
+        names.push("calldata");
+    }
+    if mask & TAINT_SENDER != 0 {
+        names.push("sender");
+    }
+    if mask & TAINT_VALUE != 0 {
+        names.push("value");
+    }
+    if mask & TAINT_UNTRUSTED_RET != 0 {
+        names.push("untrusted_return");
+    }
+    names
+}
+
+fn function_node(index: &WorkspaceIndex, root: &Path, id: FuncId) -> Option<Value> {
+    let function = index.function(id)?;
+    Some(json!({
+        "id": format!("f{id}"),
+        "kind": "function",
+        "contract": index.contract(function.contract).map(|contract| contract.name.clone()),
+        "name": function.name,
+        "display_name": function.display_name,
+        "file": display_path(root, &function.file),
+        "line": function.line,
+        "exposed": function.exposed,
+        "direct_writes": function.direct_writes,
+        "external_calls": function.direct_external_calls
+    }))
+}
+
+fn edge_kind(kind: GraphEdgeKind) -> &'static str {
+    match kind {
+        GraphEdgeKind::Internal => "internal",
+        GraphEdgeKind::CrossContract => "cross_contract",
+        GraphEdgeKind::External => "external",
+    }
+}
+
+fn resolution_name(resolution: CrossContractResolution) -> &'static str {
+    match resolution {
+        CrossContractResolution::DirectType => "direct_type",
+        CrossContractResolution::UniqueImplementor => "unique_implementor",
+        CrossContractResolution::Factory => "factory",
+    }
+}
+
+fn external_kind_name(kind: ExternalCallKind) -> &'static str {
+    match kind {
+        ExternalCallKind::LowLevel => "low_level",
+        ExternalCallKind::DelegateCall => "delegatecall",
+        ExternalCallKind::StaticCall => "staticcall",
+        ExternalCallKind::Send => "send",
+        ExternalCallKind::Transfer => "transfer",
+        ExternalCallKind::ContractCall => "contract_call",
+    }
+}
+
+fn visibility_name(visibility: FunctionVisibility) -> &'static str {
+    match visibility {
+        FunctionVisibility::Public => "public",
+        FunctionVisibility::External => "external",
+        FunctionVisibility::Internal => "internal",
+        FunctionVisibility::Private => "private",
+    }
+}
+
+fn mutability_name(mutability: StateMutability) -> &'static str {
+    match mutability {
+        StateMutability::Pure => "pure",
+        StateMutability::View => "view",
+        StateMutability::Payable => "payable",
+        StateMutability::NonPayable => "nonpayable",
+    }
+}
+
+fn display_path(root: &Path, file: &Path) -> String {
+    file.strip_prefix(root)
+        .unwrap_or(file)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+fn span_text(context: &AnalysisContext, loc: Loc) -> Option<String> {
+    let (start, end) = source::loc_span(loc)?;
+    context.source.get(start..end).map(str::to_owned)
+}
+
+fn loc_line(context: &AnalysisContext, loc: Loc) -> Option<usize> {
+    source::loc_span(loc).map(|(start, _)| source::line_column(&context.source, start).0)
+}
+
+fn loc_column(context: &AnalysisContext, loc: Loc) -> Option<usize> {
+    source::loc_span(loc).map(|(start, _)| source::line_column(&context.source, start).1)
+}
+
+struct OwnStateVar {
+    name: String,
+    type_name: String,
+    mutability: &'static str,
+    line: usize,
+    gap_size: Option<u64>,
+}
+
+fn own_state_variables(context: &AnalysisContext, contract: &IndexedContract) -> Vec<OwnStateVar> {
+    let target_start = source::loc_span(contract.loc).map(|(start, _)| start);
+    let declaration = context.source_unit.0.iter().find_map(|part| {
+        let SourceUnitPart::ContractDefinition(declaration) = part else {
+            return None;
+        };
+        if declaration.name.as_ref().map(|name| name.name.as_str()) != Some(contract.name.as_str())
+        {
+            return None;
+        }
+        if target_start.is_some()
+            && source::loc_span(declaration.loc).map(|(start, _)| start) != target_start
+        {
+            return None;
+        }
+        Some(declaration)
+    });
+    let Some(declaration) = declaration else {
+        return Vec::new();
+    };
+
+    let mut variables = Vec::new();
+    for part in &declaration.parts {
+        let ContractPart::VariableDefinition(variable) = part else {
+            continue;
+        };
+        let Some(name) = variable.name.as_ref().map(|name| name.name.clone()) else {
+            continue;
+        };
+        let constant = variable
+            .attrs
+            .iter()
+            .any(|attribute| matches!(attribute, VariableAttribute::Constant(_)));
+        let immutable = variable
+            .attrs
+            .iter()
+            .any(|attribute| matches!(attribute, VariableAttribute::Immutable(_)));
+        let mutability = if constant {
+            "constant"
+        } else if immutable {
+            "immutable"
+        } else {
+            "mutable"
+        };
+        let line = source::loc_span(variable.loc)
+            .map(|(start, _)| source::line_column(&context.source, start).0)
+            .unwrap_or(0);
+        let gap_size = if name == "__gap" {
+            array_size(&variable.ty)
+        } else {
+            None
+        };
+        variables.push(OwnStateVar {
+            name,
+            type_name: render_storage_type(context, &variable.ty),
+            mutability,
+            line,
+            gap_size,
+        });
+    }
+    variables
+}
+
+fn render_storage_type(context: &AnalysisContext, expression: &Expression) -> String {
+    match expression {
+        Expression::ArraySubscript(_, base, Some(size)) => {
+            let size = source::loc_span(size.loc())
+                .and_then(|(start, end)| context.source.get(start..end))
+                .map(str::trim)
+                .unwrap_or("?");
+            format!("{}[{size}]", render_storage_type(context, base))
+        }
+        Expression::ArraySubscript(_, base, None) => {
+            format!("{}[]", render_storage_type(context, base))
+        }
+        _ => crate::sema::render_type(expression),
+    }
+}
+
+fn array_size(expression: &Expression) -> Option<u64> {
+    let Expression::ArraySubscript(_, _, Some(size)) = expression else {
+        return None;
+    };
+    let Expression::NumberLiteral(_, value, _, _) = size.as_ref() else {
+        return None;
+    };
+    value.replace('_', "").parse().ok()
+}
+
+fn erc7201_location(context: &AnalysisContext, contract: &IndexedContract) -> Option<String> {
+    let (start, end) = source::loc_span(contract.loc)?;
+    let text = context.source.get(start..end)?;
+    let marker = "@custom:storage-location";
+    let index = text.find(marker)?;
+    let after = text[index + marker.len()..].trim_start();
+    let after = after.strip_prefix("erc7201:").unwrap_or(after).trim_start();
+    let location = after
+        .split(|character: char| character.is_whitespace() || character == '*' || character == '/')
+        .next()?
+        .trim();
+    (!location.is_empty()).then(|| location.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{linearize, taint_mask_names};
+    use crate::sema::{ContractKind, IndexedContract, WorkspaceIndex};
+    use crate::taint::{TAINT_CALLDATA, TAINT_VALUE};
+    use solang_parser::pt::Loc;
+    use std::path::PathBuf;
+
+    fn contract(id: usize, name: &str, bases: &[&str]) -> IndexedContract {
+        IndexedContract {
+            id,
+            name: name.to_owned(),
+            file: PathBuf::new(),
+            kind: ContractKind::Contract,
+            loc: Loc::default(),
+            bases: bases.iter().map(|base| (*base).to_owned()).collect(),
+            ancestors: Vec::new(),
+            functions: Vec::new(),
+            state_variables: Vec::new(),
+            first_mutable_state: None,
+        }
+    }
+
+    #[test]
+    fn c3_linearization_is_most_derived_first() {
+        let mut index = WorkspaceIndex::default();
+        index.indexed_contracts = vec![
+            contract(0, "A", &[]),
+            contract(1, "B", &[]),
+            contract(2, "C", &["A", "B"]),
+        ];
+        assert_eq!(linearize(&index, 2), vec![2, 1, 0]);
+    }
+
+    #[test]
+    fn decodes_taint_masks() {
+        assert_eq!(
+            taint_mask_names(TAINT_CALLDATA | TAINT_VALUE),
+            vec!["calldata", "value"]
+        );
+        assert!(taint_mask_names(0).is_empty());
+    }
+}

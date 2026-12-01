@@ -8,6 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
@@ -69,7 +70,7 @@ pub fn verify_findings(files: &mut [ScannedFile], options: &PocVerifyOptions) ->
                 continue;
             };
 
-            match verify_one(&file.context, finding, &poc, options) {
+            match verify_one(finding, &poc, options) {
                 Ok(outcome) => {
                     finding.set_poc_verification(outcome.verified, outcome.log, outcome.reason)
                 }
@@ -103,9 +104,98 @@ pub fn verify_finding(
     let Some(poc) = poc else {
         bail!("no generated or cached Foundry PoC; generate one first");
     };
-    let outcome = verify_one(context, finding, &poc, options)?;
+    let outcome = verify_one(finding, &poc, options)?;
     finding.set_poc_verification(outcome.verified, outcome.log, outcome.reason);
     Ok(())
+}
+
+/// Result returned to MCP clients for an agent-supplied Foundry test.
+#[derive(Debug, Clone, Serialize)]
+pub struct PocTestOutcome {
+    pub passed: bool,
+    pub compiler_error: Option<String>,
+    pub stdout_trace: String,
+    pub gas_used: Option<u64>,
+}
+
+/// Compiles and runs an arbitrary Foundry test in the same hardened sandbox as
+/// generated PoCs. Never enables `--ffi`; the forge timeout is still enforced.
+pub fn verify_test_code(
+    root: &Path,
+    test_name: &str,
+    test_code: &str,
+    fork_url: Option<&str>,
+) -> Result<PocTestOutcome> {
+    if !root.is_dir() {
+        bail!("PoC root '{}' is not a directory", root.display());
+    }
+    forge_available()?;
+
+    let options = PocVerifyOptions {
+        root: root.to_path_buf(),
+        fork_url: fork_url.map(str::to_owned),
+        ..PocVerifyOptions::default()
+    };
+    let test_rel = mcp_test_path(test_name);
+    let sandbox = create_sandbox_for_test(&options.root, &test_rel, test_code)?;
+    let run = run_forge(&sandbox, &test_rel, &options)?;
+
+    let compiler_error = is_compile_failure(&run).then(|| run.error_excerpt());
+    let mut stdout_trace = run.log();
+    if run.timed_out {
+        stdout_trace = format!(
+            "forge test timed out after {}s\n{}",
+            options.timeout_secs, stdout_trace
+        );
+    }
+    let outcome = PocTestOutcome {
+        passed: run.passed(),
+        compiler_error,
+        stdout_trace,
+        gas_used: parse_gas(&run.combined()),
+    };
+    cleanup(&sandbox, &options);
+    Ok(outcome)
+}
+
+fn mcp_test_path(test_name: &str) -> String {
+    let base = test_name
+        .trim()
+        .trim_end_matches(".sol")
+        .trim_end_matches(".t")
+        .trim();
+    let base = if base.is_empty() { "SolGuardMCP" } else { base };
+    let safe = base
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' || character == '-' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>();
+    format!("test/{safe}.t.sol")
+}
+
+fn parse_gas(text: &str) -> Option<u64> {
+    let parse_line = |line: &str| {
+        let (_, after) = line.split_once("gas:")?;
+        let digits = after
+            .trim_start()
+            .chars()
+            .take_while(|character| character.is_ascii_digit())
+            .collect::<String>();
+        digits.parse::<u64>().ok()
+    };
+    for line in text.lines() {
+        if (line.contains("[PASS]") || line.contains("[FAIL")) && line.contains("gas:") {
+            if let Some(gas) = parse_line(line) {
+                return Some(gas);
+            }
+        }
+    }
+    text.lines().find_map(parse_line)
 }
 
 struct PocOutcome {
@@ -114,13 +204,8 @@ struct PocOutcome {
     reason: Option<String>,
 }
 
-fn verify_one(
-    context: &AnalysisContext,
-    finding: &Finding,
-    poc: &str,
-    options: &PocVerifyOptions,
-) -> Result<PocOutcome> {
-    let sandbox = create_sandbox(context, finding, poc, options)?;
+fn verify_one(finding: &Finding, poc: &str, options: &PocVerifyOptions) -> Result<PocOutcome> {
+    let sandbox = create_sandbox(finding, poc, options)?;
     let test_rel = test_path(finding);
     let mut current = poc.to_owned();
 
@@ -344,12 +429,8 @@ fn test_path(finding: &Finding) -> String {
     format!("test/SolGuardPoC_{rule}.t.sol")
 }
 
-fn create_sandbox(
-    context: &AnalysisContext,
-    finding: &Finding,
-    poc: &str,
-    options: &PocVerifyOptions,
-) -> Result<PathBuf> {
+fn create_sandbox(finding: &Finding, poc: &str, options: &PocVerifyOptions) -> Result<PathBuf> {
+    let test_rel = test_path(finding);
     let mut hasher = Sha256::new();
     for part in [
         finding.fingerprint.as_deref().unwrap_or(""),
@@ -360,12 +441,38 @@ fn create_sandbox(
         hasher.update(part.as_bytes());
     }
     let digest = format!("{:x}", hasher.finalize());
+    let sandbox = create_sandbox_base(&options.root, &digest, &test_rel, poc)?;
+
+    if let Some(relative) = relative_to_root(&finding.file, &options.root) {
+        let source = options.root.join(&relative);
+        let target = sandbox.join(&relative);
+        if source.is_file() && !target.is_file() {
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            fs::copy(&source, &target)
+                .with_context(|| format!("cannot copy finding source {}", source.display()))?;
+        }
+    }
+    Ok(sandbox)
+}
+
+fn create_sandbox_for_test(root: &Path, test_rel: &str, code: &str) -> Result<PathBuf> {
+    let mut hasher = Sha256::new();
+    hasher.update(root.to_string_lossy().as_bytes());
+    hasher.update(test_rel.as_bytes());
+    hasher.update(code.as_bytes());
+    let digest = format!("{:x}", hasher.finalize());
+    create_sandbox_base(root, &digest, test_rel, code)
+}
+
+fn create_sandbox_base(root: &Path, digest: &str, test_rel: &str, code: &str) -> Result<PathBuf> {
     let sandbox = std::env::temp_dir().join(format!("solguard-poc-{}", &digest[..12]));
     let _ = fs::remove_dir_all(&sandbox);
     fs::create_dir_all(sandbox.join("test")).context("cannot create PoC sandbox")?;
 
     for name in ["foundry.toml", "remappings.txt"] {
-        let source = options.root.join(name);
+        let source = root.join(name);
         if source.is_file() {
             fs::copy(&source, sandbox.join(name))
                 .with_context(|| format!("cannot copy {name} into PoC sandbox"))?;
@@ -379,30 +486,18 @@ fn create_sandbox(
         .context("cannot write default foundry.toml")?;
     }
 
-    copy_solidity_tree(&options.root, &sandbox)?;
-    if let Some(relative) = relative_to_root(&finding.file, &options.root) {
-        let source = options.root.join(&relative);
-        let target = sandbox.join(&relative);
-        if source.is_file() && !target.is_file() {
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::copy(&source, &target)
-                .with_context(|| format!("cannot copy finding source {}", source.display()))?;
-        }
-    }
+    copy_solidity_tree(root, &sandbox)?;
 
-    let lib = options.root.join("lib");
+    let lib = root.join("lib");
     if lib.is_dir() {
         link_or_copy_dir(&lib, &sandbox.join("lib"))?;
     }
 
-    let test_file = sandbox.join(test_path(finding));
+    let test_file = sandbox.join(test_rel);
     if let Some(parent) = test_file.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(&test_file, poc).context("cannot write PoC test")?;
-    let _ = context;
+    fs::write(&test_file, code).context("cannot write PoC test")?;
     Ok(sandbox)
 }
 
@@ -605,13 +700,6 @@ mod tests {
         std::fs::write(root.join("src/Vault.sol"), source).expect("vault");
         std::fs::write(root.join("lib/Lib.sol"), "pragma solidity ^0.8.20;").expect("lib file");
 
-        let (unit, comments) = solang_parser::parse(source, 0).expect("parse");
-        let context = crate::sema::AnalysisContext::new(
-            root.join("src/Vault.sol"),
-            source.to_owned(),
-            unit,
-            comments,
-        );
         let finding = Finding::new(
             "SOL-104",
             "test",
@@ -629,7 +717,7 @@ mod tests {
             ..super::PocVerifyOptions::default()
         };
 
-        let sandbox = super::create_sandbox(&context, &finding, poc, &options).expect("sandbox");
+        let sandbox = super::create_sandbox(&finding, poc, &options).expect("sandbox");
         assert!(sandbox.join("foundry.toml").is_file());
         assert!(sandbox.join("src/Vault.sol").is_file());
         assert!(sandbox.join("lib/Lib.sol").is_file());
@@ -650,5 +738,28 @@ mod tests {
             "",
         );
         assert_eq!(test_path(&finding), "test/SolGuardPoC_SOL-104.t.sol");
+    }
+
+    #[test]
+    fn sanitizes_mcp_test_names() {
+        assert_eq!(
+            super::mcp_test_path("ExploitTest"),
+            "test/ExploitTest.t.sol"
+        );
+        assert_eq!(
+            super::mcp_test_path("ExploitTest.t.sol"),
+            "test/ExploitTest.t.sol"
+        );
+        assert_eq!(
+            super::mcp_test_path("../evil name"),
+            "test/___evil_name.t.sol"
+        );
+    }
+
+    #[test]
+    fn parses_forge_gas_from_pass_and_fail_lines() {
+        let output = "[PASS] testExploit() (gas: 123456)\n[FAIL. Reason: nope] testX() (gas: 7)";
+        assert_eq!(super::parse_gas(output), Some(123456));
+        assert_eq!(super::parse_gas("no gas here"), None);
     }
 }
