@@ -64,6 +64,7 @@ impl Detector for ArbitraryFromErc20Detector {
             }
 
             let mut seen = HashSet::new();
+            let before = findings.len();
             for_each_statement(body, &mut |statement| {
                 for_each_statement_expression(statement, &mut |expression| {
                     check_call(
@@ -76,6 +77,36 @@ impl Detector for ArbitraryFromErc20Detector {
                     );
                 });
             });
+
+            if findings.len() == before && !function.taint_summary.param_to_transfer_from.is_empty()
+            {
+                let params = function
+                    .taint_summary
+                    .param_to_transfer_from
+                    .iter()
+                    .filter_map(|index| function.params.get(*index))
+                    .filter_map(|parameter| parameter.name.as_deref())
+                    .collect::<Vec<_>>();
+                let parameter_text = if params.is_empty() {
+                    "an unvalidated parameter".to_owned()
+                } else {
+                    format!("`{}`", params.join("`, `"))
+                };
+                findings.push(context.finding(
+                    RULE_ID,
+                    TITLE,
+                    Severity::Critical,
+                    format!(
+                        "`{}` passes {parameter_text} through an internal or cross-contract \
+                         call to an ERC20 `transferFrom`/`safeTransferFrom` sink without \
+                         validating it against `msg.sender`. Any caller can spend another user's \
+                         allowance granted to this contract.",
+                        function.display_name
+                    ),
+                    RECOMMENDATION,
+                    function.loc,
+                ));
+            }
         }
 
         findings

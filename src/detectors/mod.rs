@@ -1,7 +1,9 @@
 //! Detector registry.
 
+mod arbitrary_external_call;
 mod arbitrary_from_erc20;
 mod callback_auth;
+mod cross_contract_reentrancy;
 mod divide_before_multiply;
 mod donation_attack;
 mod eip7702;
@@ -23,8 +25,10 @@ mod weak_randomness;
 
 use crate::detector::Detector;
 
+pub use arbitrary_external_call::ArbitraryExternalCallDetector;
 pub use arbitrary_from_erc20::ArbitraryFromErc20Detector;
 pub use callback_auth::UnprotectedCallbackDetector;
+pub use cross_contract_reentrancy::CrossContractReentrancyDetector;
 pub use divide_before_multiply::DivideBeforeMultiplyDetector;
 pub use donation_attack::DonationAttackDetector;
 pub use eip7702::Eip7702BrokenEoaAssumptionDetector;
@@ -70,5 +74,7 @@ pub fn default_detectors() -> Vec<Box<dyn Detector>> {
         Box::new(Erc4626InflationDetector),
         Box::new(UnprotectedCallbackDetector),
         Box::new(UnsafePermitOrInfiniteDeadlineDetector),
+        Box::new(ArbitraryExternalCallDetector),
+        Box::new(CrossContractReentrancyDetector),
     ]
 }

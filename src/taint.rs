@@ -61,10 +61,19 @@ pub struct FuncTaintSummary {
     pub param_to_return: BTreeSet<usize>,
     /// Parameter indices that can reach an external sink.
     pub param_to_sink: BTreeSet<usize>,
+    /// Parameter indices that reach the `from` argument of an ERC20
+    /// `transferFrom`/`safeTransferFrom` sink.
+    pub param_to_transfer_from: BTreeSet<usize>,
+    /// Parameter indices that reach a raw low-level `call` target/data pair.
+    pub param_to_arbitrary_call: BTreeSet<usize>,
     /// Sources that reach a return independently of parameters.
     pub return_mask: u8,
     /// Sources that reach a sink independently of parameters.
     pub sink_mask: u8,
+    /// Sources that reach a transferFrom `from` sink.
+    pub transfer_from_mask: u8,
+    /// Sources that reach an arbitrary low-level call.
+    pub arbitrary_call_mask: u8,
 }
 
 /// Runs the summary fixed point over all indexed functions.
@@ -423,6 +432,18 @@ impl Analyzer<'_> {
                         self.mark_sink(&taint);
                     }
                 }
+                for parameter in &summary.param_to_transfer_from {
+                    if let Some(arg) = args.get(*parameter) {
+                        let taint = self.expression(arg);
+                        self.mark_transfer_from(&taint);
+                    }
+                }
+                for parameter in &summary.param_to_arbitrary_call {
+                    if let Some(arg) = args.get(*parameter) {
+                        let taint = self.expression(arg);
+                        self.mark_arbitrary_call(&taint);
+                    }
+                }
                 return result;
             }
 
@@ -437,12 +458,30 @@ impl Analyzer<'_> {
             if is_non_sink_member(&member.name) {
                 return argument_taint;
             }
-            let mut sink_taint = argument_taint.clone();
             let receiver_taint = self.expression(receiver);
+            let mut sink_taint = argument_taint.clone();
             if !self.is_hashed_target(receiver) {
-                sink_taint.merge(receiver_taint);
+                sink_taint.merge(receiver_taint.clone());
             }
             self.mark_sink(&sink_taint);
+
+            if let Some(index) = transfer_from_index(&member.name, args.len()) {
+                if let Some(arg) = args.get(index) {
+                    let taint = self.expression(arg);
+                    self.mark_transfer_from(&taint);
+                }
+            }
+
+            if member.name == "call" && args.len() == 1 {
+                let data = self.expression(args[0]);
+                if receiver_taint.mask & TAINT_CALLDATA != 0
+                    && data.mask & TAINT_CALLDATA != 0
+                    && !is_fixed_selector_data(args[0])
+                {
+                    let taint = receiver_taint.union(data);
+                    self.mark_arbitrary_call(&taint);
+                }
+            }
 
             if let Some(call) = self.cross_call_at(loc) {
                 if let Some(summary) = self.summaries.get(call.target_function_id) {
@@ -458,11 +497,22 @@ impl Analyzer<'_> {
                             self.mark_sink(&taint);
                         }
                     }
+                    for parameter in &summary.param_to_transfer_from {
+                        if let Some(arg) = args.get(*parameter) {
+                            let taint = self.expression(arg);
+                            self.mark_transfer_from(&taint);
+                        }
+                    }
+                    for parameter in &summary.param_to_arbitrary_call {
+                        if let Some(arg) = args.get(*parameter) {
+                            let taint = self.expression(arg);
+                            self.mark_arbitrary_call(&taint);
+                        }
+                    }
                     return result;
                 }
             }
 
-            let _ = member;
             return Taint::source(TAINT_UNTRUSTED_RET);
         }
 
@@ -492,6 +542,20 @@ impl Analyzer<'_> {
             .param_to_sink
             .extend(taint.params.iter().copied());
         self.summary.sink_mask |= taint.mask;
+    }
+
+    fn mark_transfer_from(&mut self, taint: &Taint) {
+        self.summary
+            .param_to_transfer_from
+            .extend(taint.params.iter().copied());
+        self.summary.transfer_from_mask |= taint.mask;
+    }
+
+    fn mark_arbitrary_call(&mut self, taint: &Taint) {
+        self.summary
+            .param_to_arbitrary_call
+            .extend(taint.params.iter().copied());
+        self.summary.arbitrary_call_mask |= taint.mask;
     }
 
     fn sanitize_condition(&mut self, expression: &Expression, equality: bool) {
@@ -692,6 +756,32 @@ fn is_non_sink_member(name: &str) -> bool {
             | "encodeCall"
             | "decode"
     )
+}
+
+fn transfer_from_index(method: &str, argc: usize) -> Option<usize> {
+    match method {
+        "transferFrom" => Some(0),
+        "safeTransferFrom" if argc == 3 => Some(0),
+        "safeTransferFrom" if argc == 4 => Some(1),
+        _ => None,
+    }
+}
+
+fn is_fixed_selector_data(expression: &Expression) -> bool {
+    match expression {
+        Expression::FunctionCall(_, callee, _) | Expression::FunctionCallBlock(_, callee, _) => {
+            matches!(
+                callee.as_ref(),
+                Expression::MemberAccess(_, _, member)
+                    if matches!(
+                        member.name.as_str(),
+                        "encodeWithSelector" | "encodeWithSignature" | "encodeCall"
+                    )
+            )
+        }
+        Expression::Parenthesis(_, inner) => is_fixed_selector_data(inner),
+        _ => false,
+    }
 }
 
 fn contains_keccak(expression: &Expression) -> bool {

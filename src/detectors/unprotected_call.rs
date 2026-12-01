@@ -78,6 +78,12 @@ impl Detector for UnprotectedCallDetector {
                     {
                         continue;
                     }
+                    if call.target_is_parameter
+                        && !call.yul
+                        && (entry.params.is_empty() || entry.taint_summary.param_to_sink.is_empty())
+                    {
+                        continue;
+                    }
 
                     let proxy_fallback = entry.kind == FunctionTy::Fallback
                         && entry
@@ -279,6 +285,26 @@ mod tests {
         assert_eq!(findings.len(), 1);
         assert_eq!(findings[0].rule_id, "SOL-105");
         assert!(findings[0].description.contains("reachable from"));
+    }
+
+    #[test]
+    fn sanitized_helper_target_is_not_reported() {
+        let source = r#"
+            pragma solidity ^0.8.20;
+            contract SafeInternal {
+                function entry(address target, bytes calldata data) external {
+                    require(target == msg.sender, "target");
+                    _run(target, data);
+                }
+
+                function _run(address target, bytes calldata data) internal {
+                    target.delegatecall(data);
+                }
+            }
+        "#;
+
+        let context = context(source);
+        assert!(UnprotectedCallDetector.check(&context).is_empty());
     }
 
     #[test]

@@ -209,7 +209,11 @@ model:
   `require(allowlisted[x])` sanitize the checked variable; `keccak256(...)`
   removes direct address control for call/delegatecall targets;
 - summaries are computed to a fixed point and cycles terminate through a
-  `(ContractId, FuncId)` visited set.
+  `(ContractId, FuncId)` visited set;
+- SOL-105 uses taint to prove that `TAINT_CALLDATA` reaches a delegatecall
+  target through helper calls; SOL-129 uses the transferFrom-specific summary
+  to follow an unvalidated `from` through internal/cross-contract calls;
+- SOL-136 and SOL-137 consume the arbitrary-call and cross-contract summaries.
 
 Summaries are attached to `FunctionInfo.taint_summary`, exposed on Studio graph
 nodes, and available through `WorkspaceIndex`.
@@ -238,6 +242,8 @@ nodes, and available through `WorkspaceIndex`.
 | SOL-133 | `unprotected-callback-or-hook` | Critical | exposed Uniswap v3/v4, Algebra/Pancake callback or flash-loan hook with a state write/external call and no `msg.sender`/modifier/validator check |
 | SOL-134 | `eip7702-broken-eoa-assumption` | High | `msg.sender == tx.origin` or `msg.sender.code.length == 0` as an EOA check; Yul `caller()`/`origin()`/`extcodesize` equivalents |
 | SOL-135 | `unsafe-permit-or-infinite-deadline` | Medium | external `permit` outside `try/catch` followed by `transferFrom`/`deposit`, or `type(uint256).max` deadline passed to a swap/permit |
+| SOL-136 | `arbitrary-external-call-target` | Critical | raw `target.call(data)` with both target and data derived from calldata, no whitelist/owner authorization and no fixed selector |
+| SOL-137 | `cross-contract-reentrancy` | Critical | public caller without a lock calls a workspace callee that performs an external interaction, then writes its own state after the call returns |
 
 ## Inline suppressions
 

@@ -953,25 +953,37 @@ impl AnalysisContext {
             .iter()
             .map(|variable| variable.name.clone())
             .collect::<HashSet<_>>();
-        let empty_index = WorkspaceIndex::default();
-        let snapshot = vec![FuncTaintSummary::default(); self.functions.len()];
-        let summaries = self
-            .functions
-            .iter()
-            .map(|function| {
-                crate::taint::summarize_function(
-                    &function.definition,
-                    function.is_exposed(),
-                    &state_names,
-                    &[],
-                    function.contract_index.unwrap_or(0),
-                    &empty_index,
-                    &snapshot,
-                )
-            })
-            .collect::<Vec<_>>();
-        for (function, summary) in self.functions.iter_mut().zip(summaries) {
-            function.taint_summary = summary;
+        let mut local = WorkspaceIndex::default();
+        for function in &self.functions {
+            let function_id = local.indexed_functions.len();
+            let contract = function.contract_index.unwrap_or(0);
+            local.indexed_functions.push(IndexedFunction {
+                id: function_id,
+                contract,
+                name: function.name.clone(),
+                display_name: function.display_name.clone(),
+                file: self.path.clone(),
+                loc: function.loc,
+                line: source::loc_span(function.loc)
+                    .map(|(start, _)| source::line_column(&self.source, start).0)
+                    .unwrap_or(0),
+                param_count: function.params.len(),
+                direct_writes: function.writes_state.clone(),
+                direct_external_calls: function.external_calls.len(),
+                definition: function.definition.clone(),
+                state_names: state_names.clone(),
+                exposed: function.is_exposed(),
+                cross_calls: Vec::new(),
+                taint_summary: FuncTaintSummary::default(),
+            });
+            local.function_lookup.insert(
+                (contract, function.name.clone(), function.params.len()),
+                function_id,
+            );
+        }
+        crate::taint::summarize_workspace(&mut local);
+        for (function, indexed) in self.functions.iter_mut().zip(local.indexed_functions) {
+            function.taint_summary = indexed.taint_summary;
         }
     }
 

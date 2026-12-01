@@ -1454,6 +1454,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::{AstCache, SourceOverlay, Workspace};
+    use crate::detector::Detector;
 
     static COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -1723,6 +1724,77 @@ mod tests {
             "{:?}",
             sink.taint_summary
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn taint_upgrades_sol129_across_contracts() {
+        let dir = temp_dir("sol129-cross");
+        let source = r#"pragma solidity ^0.8.20;
+            interface IERC20 {
+                function safeTransferFrom(address from, address to, uint256 amount) external;
+            }
+            contract Vault {
+                IERC20 public token;
+                function pullFunds(address user, uint256 amount) external {
+                    token.safeTransferFrom(user, address(this), amount);
+                }
+            }
+            contract Router {
+                Vault public vault;
+                function zap(address user, uint256 amount) external {
+                    vault.pullFunds(user, amount);
+                }
+            }
+        "#;
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/Router.sol"), source).expect("source");
+
+        let workspace = Workspace::discover(&dir, false, false).expect("workspace");
+        let context = workspace
+            .context_for(&dir.join("src/Router.sol"))
+            .expect("context");
+        let findings = crate::detectors::ArbitraryFromErc20Detector.check(&context);
+        assert!(
+            findings
+                .iter()
+                .any(|finding| finding.description.contains("Router.zap")),
+            "{findings:?}"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn taint_upgrades_sol137_cross_contract_reentrancy() {
+        let dir = temp_dir("sol137-cross");
+        let source = r#"pragma solidity ^0.8.20;
+            contract Strategy {
+                function notify() external {
+                    (bool ok, ) = msg.sender.call("");
+                    require(ok, "call");
+                }
+            }
+            contract Vault {
+                Strategy public strategy;
+                uint256 public totalAssets;
+                function run() external {
+                    strategy.notify();
+                    totalAssets = 0;
+                }
+            }
+        "#;
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/Vault.sol"), source).expect("source");
+
+        let workspace = Workspace::discover(&dir, false, false).expect("workspace");
+        let context = workspace
+            .context_for(&dir.join("src/Vault.sol"))
+            .expect("context");
+        let findings = crate::detectors::CrossContractReentrancyDetector.check(&context);
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert_eq!(findings[0].rule_id, "SOL-137");
 
         let _ = fs::remove_dir_all(&dir);
     }

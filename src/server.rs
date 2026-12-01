@@ -365,8 +365,12 @@ fn workspace_graph(files: &[ScannedFile]) -> Value {
                 "taint": {
                     "param_to_return": function.taint_summary.param_to_return.iter().copied().collect::<Vec<_>>(),
                     "param_to_sink": function.taint_summary.param_to_sink.iter().copied().collect::<Vec<_>>(),
+                    "param_to_transfer_from": function.taint_summary.param_to_transfer_from.iter().copied().collect::<Vec<_>>(),
+                    "param_to_arbitrary_call": function.taint_summary.param_to_arbitrary_call.iter().copied().collect::<Vec<_>>(),
                     "return_mask": function.taint_summary.return_mask,
                     "sink_mask": function.taint_summary.sink_mask,
+                    "transfer_from_mask": function.taint_summary.transfer_from_mask,
+                    "arbitrary_call_mask": function.taint_summary.arbitrary_call_mask,
                 },
                 "kind": "function",
             }));
