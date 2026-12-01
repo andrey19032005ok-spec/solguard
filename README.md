@@ -326,6 +326,9 @@ cargo run --quiet -- scan test.sol --ai-poc
   `sha256(fingerprint + mode + model + normalized function body)`. Re-runs and
   Studio actions reuse the cache; `--no-ai-cache` forces fresh requests and
   refreshes the entries. `SOLGUARD_AI_CACHE_DIR` overrides the cache location.
+- Live smoke was run through Gemini 3.1 Flash Lite's OpenAI-compatible endpoint:
+  7 findings → 6 confirmed, 1 filtered, 6 patches and 1 Foundry PoC. The
+  18-entry cache was reused with a dead API URL, confirming offline cache hits.
 
 The Studio's `/api/ai/action` applies verify/fix/poc to one selected finding
 without spending tokens on the whole project. Without `--ai-*`, the scanner is
