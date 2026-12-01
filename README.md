@@ -332,9 +332,10 @@ The extension passes every VS Code workspace folder to the multi-root LSP and
 supports diagnostics, related information, preferred autofixes and
 `solguard-disable-next-line` quick fixes. It maps any LSP `edit.changes[uri]`
 into a `vscode.WorkspaceEdit` and propagates `isPreferred`. VSIX 0.4.0 was
-verified in VS Code 1.147.0 on a reentrancy + `tx.origin` fixture: both
-diagnostics appeared, SOL-107 exposed related information, and both quick fixes
-were offered.
+verified in VS Code 1.148.0 on a reentrancy + `tx.origin` + unchecked-call
+fixture: preferred `msg.sender`/`require(...)` edits were offered with
+`isPreferred: true`, and suppress actions stayed second with `isPreferred:
+false`.
 
 ## Optional AI audit (DeepSeek)
 

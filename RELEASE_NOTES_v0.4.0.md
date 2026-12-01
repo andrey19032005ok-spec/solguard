@@ -54,9 +54,13 @@ profile is **−74%** versus the v0.2.0 baseline; the CI profile is **−99%**.
 - Precision gate: Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy
   self-delegate, balance snapshot, authorized executor and path hygiene stay
   clean.
-- Release: 4 targets, `SHA256SUMS` and `solguard-0.4.0.vsix`.
+- Release: 4 targets, `SHA256SUMS` and `solguard-0.4.0.vsix`; Linux archive
+  checksum verified. <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v0.4.0>
+- Self-scan on `main` is green; demo PR #2 verified the published action with
+  `diff_base` and exactly one new `SOL-115` in SARIF.
+  <https://github.com/andrey19032005ok-spec/solguard/pull/2>
 - LSP: preferred SOL-115/SOL-122/SOL-104 edits plus suppress fallback, UTF-16
-  ranges, and `diff_base` PR workflow.
+  ranges, and VSIX 0.4.0 verified live in VS Code 1.148.0.
 
 ## Install
 

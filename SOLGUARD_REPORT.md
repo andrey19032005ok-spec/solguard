@@ -681,8 +681,10 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - Версия `0.4.0` зафиксирована в `Cargo.toml`, `Cargo.lock`, `editors/vscode/package.json` и `action.yml`; добавлены `RELEASE_NOTES_v0.4.0.md` и обновлён README.
 - Финальная матрица: `fmt` pass, `clippy --all-targets` 0 warnings, `cargo test` 134 passed.
 - Полевой контроль на доступном 395-файловом корпусе (OZ v5, Uniswap v3/v4, Solady): `ci` ровно 1 (`SOL-122`), `default` 30, `audit` 31; новых high/CI FP от SOL-133..135 нет. Три Medium `SOL-133` в Uniswap v3 callback validators ожидаемы.
-- Собран `solguard-0.4.0.vsix` (5 файлов внутри, без Node/npm).
-- Merge `v0.4.0` → `main`, тег `v0.4.0`, release на 4 таргета и тестовый PR с `diff_base` — финальный live-прогон.
+- Собран `solguard-0.4.0.vsix` (5 файлов внутри, без Node/npm). Live-проверка в VS Code 1.148.0: три preferred autofix (`tx.origin` → `msg.sender`, `require(token.transfer(...))`, `require(to.send(...))`) с корректными `WorkspaceEdit` и suppress-действия с `isPreferred: false`.
+- Merge `v0.4.0` → `main`: self-scan зелёный (<https://github.com/andrey19032005ok-spec/solguard/actions/runs/46664334151>).
+- Тег `v0.4.0`: release workflow зелёный (<https://github.com/andrey19032005ok-spec/solguard/actions/runs/46664413014>), 4 таргета + `SHA256SUMS` + VSIX; SHA256 Linux-архива сверен. Релиз: <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v0.4.0>.
+- Тестовый PR #2 (<https://github.com/andrey19032005ok-spec/solguard/pull/2>) с published action `@v0.4.0` и `diff_base`: demo-workflow и self-scan зелёные, SARIF содержит ровно 1 новый `SOL-115`. Старый demo PR #1 закрыт.
 
 ---
 
@@ -913,7 +915,7 @@ git push -u origin main --tags
 - release workflow на четыре target с `SHA256SUMS`;
 - 134 тестов, чистые `fmt`/`clippy`, проверенные JS и YAML.
 
-Stage 7.4 закрыт для локальной, GitHub- и live AI-части: precision-gate, CI-зачистка 22→1, release/VSIX 0.3.0, зелёная release-матрица на 4 таргета, Code Scanning, живая проверка VS Code и Gemini live smoke выполнены. Единственная оставшаяся high-confidence CI-находка — `SOL-122` в `PermissionedPositionManager._sweep` (намеренно оставлена как реальный пропущенный SafeERC20).
+Stage 7.4 закрыт для локальной, GitHub- и live AI-части: precision-gate, CI-зачистка 22→1, release/VSIX 0.3.0, зелёная release-матрица на 4 таргета, Code Scanning, живая проверка VS Code и Gemini live smoke выполнены. Stage 8.4 закрывает v0.4.0: self-scan main зелёный, release `v0.4.0` на 4 таргета, VSIX 0.4.0 проверен live, PR #2 подтвердил `diff_base` (1 новый SOL-115). Единственная оставшаяся high-confidence CI-находка — `SOL-122` в `PermissionedPositionManager._sweep` (намеренно оставлена как реальный пропущенный SafeERC20).
 
 ---
 
