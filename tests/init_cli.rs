@@ -1,0 +1,180 @@
+//! Stage 12.1: `solguard init` merges client configs without losing user data.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde_json::Value;
+
+fn unique(name: &str) -> PathBuf {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!(
+        "solguard-init-{name}-{}-{stamp}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&path);
+    fs::create_dir_all(&path).expect("temp dir");
+    path
+}
+
+fn run_init(project: &Path, home: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_solguard"))
+        .arg("init")
+        .args(args)
+        .current_dir(project)
+        .env("USERPROFILE", home)
+        .env("HOME", home)
+        .env("SOLGUARD_INSTALL_VSIX", "0")
+        .output()
+        .expect("run solguard init")
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_str(&fs::read_to_string(path).expect("read json")).expect("valid json")
+}
+
+#[test]
+fn init_opencode_merges_existing_config() {
+    let project = unique("opencode");
+    let home = unique("opencode-home");
+    fs::write(
+        project.join("opencode.json"),
+        r#"{"theme":"dark","mcp":{"other":{"type":"local","command":["other"]},"solguard":{"env":{"KEEP":"yes"}}}}"#,
+    )
+    .expect("config");
+    let output = run_init(&project, &home, &["opencode"]);
+    assert!(output.status.success(), "{output:?}");
+
+    let config = read_json(&project.join("opencode.json"));
+    assert_eq!(config["$schema"], "https://opencode.ai");
+    assert_eq!(config["theme"], "dark");
+    assert_eq!(config["mcp"]["other"]["command"][0], "other");
+    assert_eq!(config["mcp"]["solguard"]["type"], "local");
+    assert_eq!(config["mcp"]["solguard"]["command"][0], "solguard");
+    assert_eq!(config["mcp"]["solguard"]["command"][1], "mcp");
+    assert_eq!(config["mcp"]["solguard"]["enabled"], true);
+    assert_eq!(config["mcp"]["solguard"]["env"]["KEEP"], "yes");
+
+    let agents = fs::read_to_string(project.join("AGENTS.md")).expect("AGENTS.md");
+    assert!(agents.contains("solguard_scan"));
+    assert!(project.join(".opencode/commands/audit.md").is_file());
+    assert!(project.join(".opencode/commands/poc.md").is_file());
+    let _ = fs::remove_dir_all(project);
+    let _ = fs::remove_dir_all(home);
+}
+
+#[test]
+fn init_gemini_merges_existing_settings() {
+    let project = unique("gemini");
+    let home = unique("gemini-home");
+    fs::create_dir_all(project.join(".gemini")).expect("settings dir");
+    fs::write(
+        project.join(".gemini/settings.json"),
+        r#"{"ui":{"theme":"dark"},"mcpServers":{"other":{"command":"x"}}}"#,
+    )
+    .expect("settings");
+    let output = run_init(&project, &home, &["gemini"]);
+    assert!(output.status.success(), "{output:?}");
+
+    let settings = read_json(&project.join(".gemini/settings.json"));
+    assert_eq!(settings["ui"]["theme"], "dark");
+    assert_eq!(settings["mcpServers"]["other"]["command"], "x");
+    assert_eq!(settings["mcpServers"]["solguard"]["command"], "solguard");
+    assert_eq!(settings["mcpServers"]["solguard"]["args"][0], "mcp");
+    assert_eq!(settings["mcpServers"]["solguard"]["trust"], true);
+
+    let memory = fs::read_to_string(project.join("GEMINI.md")).expect("GEMINI.md");
+    assert!(memory.contains("solguard_inspect_function"));
+    assert!(memory.contains("solguard_verify_poc"));
+    let _ = fs::remove_dir_all(project);
+    let _ = fs::remove_dir_all(home);
+}
+
+#[test]
+fn init_antigravity_writes_mcp_rules_and_workflow() {
+    let project = unique("antigravity");
+    let home = unique("antigravity-home");
+    let output = run_init(&project, &home, &["antigravity"]);
+    assert!(output.status.success(), "{output:?}");
+
+    for path in [
+        project.join(".agent/mcp_config.json"),
+        project.join(".agents/mcp_config.json"),
+    ] {
+        let config = read_json(&path);
+        assert_eq!(config["mcpServers"]["solguard"]["command"], "solguard");
+        assert_eq!(config["mcpServers"]["solguard"]["args"][0], "mcp");
+    }
+    let rules = fs::read_to_string(project.join(".agent/rules/solguard-security.md"))
+        .expect("security rules");
+    assert!(rules.contains("solguard_scan"));
+    assert!(rules.contains("solguard_verify_poc"));
+    let workflow = fs::read_to_string(project.join(".agent/workflows/solidity-audit.md"))
+        .expect("audit workflow");
+    assert!(workflow.contains("solguard_call_graph"));
+    assert!(workflow.contains("solguard_verify_poc"));
+    let _ = fs::remove_dir_all(project);
+    let _ = fs::remove_dir_all(home);
+}
+
+#[test]
+fn init_pre_commit_preserves_existing_hook() {
+    let project = unique("precommit");
+    let home = unique("precommit-home");
+    let status = Command::new("git")
+        .arg("init")
+        .current_dir(&project)
+        .status()
+        .expect("git init");
+    assert!(status.success());
+
+    let hook = project.join(".git/hooks/pre-commit");
+    fs::create_dir_all(hook.parent().expect("hooks dir")).expect("hooks");
+    fs::write(&hook, "#!/bin/sh\necho user-hook\n").expect("existing hook");
+    let output = run_init(&project, &home, &["pre-commit"]);
+    assert!(output.status.success(), "{output:?}");
+
+    let text = fs::read_to_string(&hook).expect("hook");
+    assert!(text.contains("echo user-hook"));
+    assert!(text.contains("solguard scan . --git-diff HEAD --profile ci --fail-on high"));
+    assert!(text.contains("# >>> solguard pre-commit >>>"));
+    assert!(text.starts_with("#!/bin/sh"));
+    let _ = fs::remove_dir_all(project);
+    let _ = fs::remove_dir_all(home);
+}
+
+#[test]
+fn init_all_and_global_paths_work() {
+    let project = unique("all");
+    let home = unique("all-home");
+    let status = Command::new("git")
+        .arg("init")
+        .current_dir(&project)
+        .status()
+        .expect("git init");
+    assert!(status.success());
+
+    let output = run_init(&project, &home, &["all"]);
+    assert!(output.status.success(), "{output:?}");
+    assert!(project.join("opencode.json").is_file());
+    assert!(project.join(".gemini/settings.json").is_file());
+    assert!(project.join(".agent/mcp_config.json").is_file());
+    assert!(project.join(".git/hooks/pre-commit").is_file());
+
+    let global_opencode = run_init(&project, &home, &["opencode", "--global"]);
+    assert!(global_opencode.status.success(), "{global_opencode:?}");
+    let global_gemini = run_init(&project, &home, &["gemini", "--global"]);
+    assert!(global_gemini.status.success(), "{global_gemini:?}");
+    assert!(home.join(".config/opencode/opencode.json").is_file());
+    assert!(home.join(".config/opencode/AGENTS.md").is_file());
+    assert!(home.join(".config/opencode/commands/audit.md").is_file());
+    assert!(home.join(".gemini/settings.json").is_file());
+    assert!(home.join(".gemini/GEMINI.md").is_file());
+
+    let _ = fs::remove_dir_all(project);
+    let _ = fs::remove_dir_all(home);
+}

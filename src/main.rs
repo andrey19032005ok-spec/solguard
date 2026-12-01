@@ -5,6 +5,7 @@ mod detector;
 mod detectors;
 mod engine;
 mod git;
+mod init;
 mod lsp;
 mod mcp;
 mod onchain;
@@ -36,7 +37,7 @@ use crate::engine::{ScanConfig, ScanOutput};
     bin_name = "solguard",
     version,
     about = "Semantic Solidity auditor, on-chain scanner and interactive studio",
-    after_help = "Examples:\n  solguard scan test.sol\n  solguard scan . --format json\n  solguard scan . --include-libs --include-tests\n  solguard scan . --git-diff origin/main\n  solguard scan . --ai-poc --verify-poc\n  solguard scan . --fail-on high\n  solguard scan-address 0x... --chain base\n  solguard serve --port 8080\n  solguard mcp --root .\n  solguard package-vsix"
+    after_help = "Examples:\n  solguard scan test.sol\n  solguard scan . --format json\n  solguard scan . --include-libs --include-tests\n  solguard scan . --git-diff origin/main\n  solguard scan . --ai-poc --verify-poc\n  solguard scan . --fail-on high\n  solguard scan-address 0x... --chain base\n  solguard serve --port 8080\n  solguard mcp --root .\n  solguard init all\n  solguard package-vsix"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -55,6 +56,8 @@ enum Command {
     Lsp,
     /// Start the Model Context Protocol server on stdin/stdout
     Mcp(McpArgs),
+    /// Configure SolGuard for OpenCode, Gemini CLI, Antigravity or git hooks
+    Init(InitArgs),
     /// Build a VSIX package for the VS Code extension
     PackageVsix(PackageVsixArgs),
 }
@@ -107,6 +110,17 @@ struct McpArgs {
     /// Project root used to resolve relative tool paths
     #[arg(long, value_name = "PATH")]
     root: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+struct InitArgs {
+    /// Client or hook to configure
+    #[arg(value_enum, value_name = "TARGET")]
+    target: crate::init::InitTarget,
+
+    /// Write OpenCode/Gemini/Antigravity config to the user-level location
+    #[arg(long)]
+    global: bool,
 }
 
 #[derive(Debug, Args)]
@@ -298,6 +312,7 @@ fn run(cli: Cli) -> Result<ExitCode> {
         Command::Serve(args) => server::run(args.port).map(|()| ExitCode::SUCCESS),
         Command::Lsp => lsp::run().map(|()| ExitCode::SUCCESS),
         Command::Mcp(args) => mcp::run(args.root).map(|()| ExitCode::SUCCESS),
+        Command::Init(args) => init::run(args.target, args.global).map(|()| ExitCode::SUCCESS),
         Command::PackageVsix(args) => {
             let path = vsix::package(&args.source, args.output.as_deref())?;
             println!("{}", path.display());

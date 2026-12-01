@@ -381,6 +381,34 @@ Five tools give an AI auditor compact semantic slices instead of whole files:
 | `solguard_storage_layout` | C3-ordered inherited and own state variables, `__gap` sizes, ERC-7201 markers and constant/immutable/mutable classification |
 | `solguard_verify_poc` | Runs an agent-supplied Foundry test in the hardened PoC sandbox (no `--ffi`, timeout enforced) and returns pass/fail, compiler error, trace and gas used |
 
+### One-command setup
+
+```powershell
+solguard init opencode
+solguard init gemini
+solguard init antigravity
+solguard init pre-commit
+solguard init all
+```
+
+Each command reads the existing client JSON, preserves every other setting,
+and adds or updates only the `solguard` entry:
+
+- **OpenCode** — `opencode.json`, `AGENTS.md`, and
+  `.opencode/commands/audit.md` / `poc.md`.
+- **Gemini CLI** — `.gemini/settings.json` and a `GEMINI.md` security section.
+- **Antigravity** — `.agent/mcp_config.json` plus the SDK-compatible
+  `.agents/mcp_config.json`, `.agent/rules/solguard-security.md` and
+  `.agent/workflows/solidity-audit.md`. If `antigravity`/`agy` is on `PATH`,
+  the command prints the VSIX install command (set `SOLGUARD_INSTALL_VSIX=1`
+  to attempt it).
+- **pre-commit** — preserves any existing hook and adds
+  `solguard scan . --git-diff HEAD --profile ci --fail-on high`.
+
+`--global` writes the OpenCode/Gemini/Antigravity MCP config under the user
+profile instead of the project. `init all` configures the project-only
+OpenCode, Gemini, Antigravity and pre-commit setup in one call.
+
 ### Connect in 10 seconds
 
 Install the binary so `solguard` is on `PATH`:
