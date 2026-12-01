@@ -252,8 +252,10 @@ resolution checks the overlay before the filesystem.
 Library ASTs under `lib/` and `node_modules/` are parsed once at startup and
 reused; `didChange` reparses the active buffer and rebuilds only its import
 chain. Diagnostics are published on open/change/save (including
-`relatedInformation`), with a quick fix that inserts
-`// solguard-disable-next-line <RULE_ID>`. `workspace/didChangeWatchedFiles`
+`relatedInformation`), with preferred code actions: replace `tx.origin` with
+`msg.sender` for SOL-115, wrap `transfer`/`transferFrom`/`send` in `require(...)`
+for SOL-122/SOL-104, and a fallback `// solguard-disable-next-line <RULE_ID>`
+suppression action. `workspace/didChangeWatchedFiles`
 reloads configuration and re-analysis without restarting the server when
 `solguard.toml`, `foundry.toml` or `remappings.txt` changes.
 
@@ -327,10 +329,12 @@ code --install-extension solguard-0.4.0.vsix
 ```
 
 The extension passes every VS Code workspace folder to the multi-root LSP and
-supports diagnostics, related information and `solguard-disable-next-line`
-quick fixes. VSIX 0.3.0 was verified in VS Code 1.147.0 on a reentrancy +
-`tx.origin` fixture: both diagnostics appeared, SOL-107 exposed related
-information, and both quick fixes were offered.
+supports diagnostics, related information, preferred autofixes and
+`solguard-disable-next-line` quick fixes. It maps any LSP `edit.changes[uri]`
+into a `vscode.WorkspaceEdit` and propagates `isPreferred`. VSIX 0.3.0 was
+verified in VS Code 1.147.0 on a reentrancy + `tx.origin` fixture: both
+diagnostics appeared, SOL-107 exposed related information, and both quick fixes
+were offered.
 
 ## Optional AI audit (DeepSeek)
 

@@ -56,6 +56,130 @@ fn start() -> (Child, ChildStdin, BufReader<ChildStdout>) {
 }
 
 #[test]
+fn lsp_offers_preferred_autofixes_for_tx_origin_and_unchecked_calls() {
+    let (mut child, mut stdin, mut reader) = start();
+
+    send(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "processId": null, "rootUri": null, "capabilities": {} }
+        }),
+    );
+    let _ = read_until(&mut reader, |message| message["id"] == 1);
+    send(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+    );
+
+    let uri = "file:///C:/tmp/LspFixes.sol";
+    let source = r#"pragma solidity ^0.8.20;
+interface IERC20 {
+    function transfer(address to, uint256 amount) external returns (bool);
+}
+contract LspFixes {
+    address owner;
+    function auth() external view {
+        require(tx.origin == owner, "owner");
+    }
+    function pay(IERC20 token, address to, uint256 amount) external {
+        token.transfer(to, amount);
+    }
+    function sendEth(address payable to) external {
+        to.send(1 ether);
+    }
+}"#;
+    send(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": uri,
+                    "languageId": "solidity",
+                    "version": 1,
+                    "text": source
+                }
+            }
+        }),
+    );
+    let publish = read_until(&mut reader, |message| {
+        message["method"] == "textDocument/publishDiagnostics"
+    });
+    let diagnostics = publish["params"]["diagnostics"]
+        .as_array()
+        .expect("diagnostics")
+        .clone();
+
+    let cases = [
+        (
+            "SOL-115",
+            "Replace tx.origin with msg.sender (SOL-115)",
+            "msg.sender",
+        ),
+        (
+            "SOL-122",
+            "Wrap unchecked call in require(...) (SOL-122)",
+            "require(token.transfer(to, amount), \"transfer failed\")",
+        ),
+        (
+            "SOL-104",
+            "Wrap unchecked call in require(...) (SOL-104)",
+            "require(to.send(1 ether), \"send failed\")",
+        ),
+    ];
+
+    for (index, (code, title, new_text)) in cases.iter().enumerate() {
+        let diagnostic = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic["code"] == *code)
+            .unwrap_or_else(|| panic!("missing {code} diagnostic: {diagnostics:?}"));
+        send(
+            &mut stdin,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 10 + index,
+                "method": "textDocument/codeAction",
+                "params": {
+                    "textDocument": { "uri": uri },
+                    "range": diagnostic["range"].clone(),
+                    "context": { "diagnostics": [diagnostic] }
+                }
+            }),
+        );
+        let response = read_until(&mut reader, |message| message["id"] == 10 + index);
+        let actions = response["result"].as_array().expect("code actions");
+        assert_eq!(actions.len(), 2, "{code} actions: {actions:?}");
+        assert_eq!(actions[0]["isPreferred"], true, "{code} preferred first");
+        assert_eq!(actions[0]["title"], *title);
+        assert_eq!(actions[0]["edit"]["changes"][uri][0]["newText"], *new_text);
+        assert!(
+            !actions[0]["diagnostics"]
+                .as_array()
+                .expect("attached diagnostic")
+                .is_empty(),
+            "{code} must attach the diagnostic"
+        );
+        assert_eq!(actions[1]["isPreferred"], false, "{code} suppress second");
+        assert!(actions[1]["title"]
+            .as_str()
+            .is_some_and(|title| title.contains("Suppress")));
+    }
+
+    send(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "id": 99, "method": "shutdown", "params": null }),
+    );
+    let _ = read_until(&mut reader, |message| message["id"] == 99);
+    send(&mut stdin, &json!({ "jsonrpc": "2.0", "method": "exit" }));
+    let status = child.wait().expect("wait lsp");
+    assert!(status.success());
+}
+
+#[test]
 fn lsp_initializes_publishes_diagnostics_and_code_actions() {
     let (mut child, mut stdin, mut reader) = start();
 
