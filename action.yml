@@ -99,20 +99,27 @@ runs:
         DOWNLOAD_DIR="${RUNNER_TEMP}/solguard-download"
         rm -rf "$DOWNLOAD_DIR"
         mkdir -p "$DOWNLOAD_DIR" "${RUNNER_TEMP}/solguard-bin"
-        echo "::notice::DOWNLOAD_DIR=$DOWNLOAD_DIR RUNNER_TEMP=$RUNNER_TEMP PWD=$(pwd)"
-        echo "::notice::DIR=$(ls -ld "$DOWNLOAD_DIR" 2>&1)"
-        : > "${DOWNLOAD_DIR}/SHA256SUMS"
-        echo "::notice::TOUCH=$(ls -l "${DOWNLOAD_DIR}/SHA256SUMS" 2>&1)"
+        PYTHON_BIN=$(command -v python3 || command -v python || true)
+        if [ -z "$PYTHON_BIN" ]; then
+          echo "::error::python3/python is required to download SolGuard release assets"
+          exit 1
+        fi
+        download() {
+          "$PYTHON_BIN" - "$1" "$2" <<'PY'
+import sys
+import urllib.request
 
-        echo "::error::DOWNLOAD_DIR=[$DOWNLOAD_DIR] RUNNER_TEMP=[$RUNNER_TEMP] PWD=[$(pwd)]"
-        echo "::error::DIR=[$(ls -ld "$DOWNLOAD_DIR" 2>&1)]"
-        curl -fsSL --retry 3 --output "${DOWNLOAD_DIR}/SHA256SUMS" "${BASE_URL}/SHA256SUMS"
+urllib.request.urlretrieve(sys.argv[1], sys.argv[2])
+PY
+        }
+
+        download "${BASE_URL}/SHA256SUMS" "${DOWNLOAD_DIR}/SHA256SUMS"
         EXPECTED=$(awk -v name="$ARCHIVE" '$2 == name || $2 == "*" name { print $1; exit }' "${DOWNLOAD_DIR}/SHA256SUMS")
         if [ -z "$EXPECTED" ]; then
           echo "::error::SHA256SUMS does not contain ${ARCHIVE}"
           exit 1
         fi
-        curl -fsSL --retry 3 -o "${DOWNLOAD_DIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+        download "${BASE_URL}/${ARCHIVE}" "${DOWNLOAD_DIR}/${ARCHIVE}"
 
         if command -v sha256sum >/dev/null 2>&1; then
           ACTUAL=$(sha256sum "${DOWNLOAD_DIR}/${ARCHIVE}" | awk '{print $1}')
