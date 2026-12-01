@@ -99,6 +99,10 @@ runs:
         DOWNLOAD_DIR="${RUNNER_TEMP}/solguard-download"
         rm -rf "$DOWNLOAD_DIR"
         mkdir -p "$DOWNLOAD_DIR" "${RUNNER_TEMP}/solguard-bin"
+        echo "::notice::DOWNLOAD_DIR=$DOWNLOAD_DIR RUNNER_TEMP=$RUNNER_TEMP PWD=$(pwd)"
+        echo "::notice::DIR=$(ls -ld "$DOWNLOAD_DIR" 2>&1)"
+        : > "${DOWNLOAD_DIR}/SHA256SUMS"
+        echo "::notice::TOUCH=$(ls -l "${DOWNLOAD_DIR}/SHA256SUMS" 2>&1)"
 
         curl -fsSL --retry 3 -o "${DOWNLOAD_DIR}/SHA256SUMS" "${BASE_URL}/SHA256SUMS"
         EXPECTED=$(awk -v name="$ARCHIVE" '$2 == name || $2 == "*" name { print $1; exit }' "${DOWNLOAD_DIR}/SHA256SUMS")
