@@ -28,8 +28,8 @@
       "properties": {
         "solguard.executable": {
           "type": "string",
-          "default": "analyzer",
-          "description": "Path to the analyzer binary (analyzer.exe on Windows)."
+          "default": "solguard",
+          "description": "Path to the solguard binary (solguard.exe on Windows)."
         },
         "solguard.args": {
           "type": "array",

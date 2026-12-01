@@ -44,7 +44,7 @@ inputs:
     required: false
     default: "false"
   args:
-    description: Extra arguments passed to the analyzer scan command
+    description: Extra arguments passed to the SolGuard scan command
     required: false
     default: ""
   diff_base:
@@ -123,10 +123,14 @@ runs:
         fi
 
         tar -xzf "${DOWNLOAD_DIR}/${ARCHIVE}" -C "${RUNNER_TEMP}/solguard-bin"
-        BIN="${RUNNER_TEMP}/solguard-bin/analyzer"
+        BIN="${RUNNER_TEMP}/solguard-bin/solguard"
+        if [ ! -f "$BIN" ] && [ -f "${RUNNER_TEMP}/solguard-bin/analyzer" ]; then
+          # Backward compatibility with releases built before the rename.
+          BIN="${RUNNER_TEMP}/solguard-bin/analyzer"
+        fi
         if [ -f "${BIN}.exe" ]; then BIN="${BIN}.exe"; fi
         if [ ! -f "$BIN" ]; then
-          echo "::error::analyzer binary was not found in ${ARCHIVE}"
+          echo "::error::solguard binary was not found in ${ARCHIVE}"
           exit 1
         fi
         if [ "${RUNNER_OS}" != "Windows" ]; then chmod +x "$BIN"; fi
@@ -145,7 +149,10 @@ runs:
       run: |
         set -euo pipefail
         cargo build --release --locked --manifest-path "${ACTION_PATH}/Cargo.toml"
-        BIN="${ACTION_PATH}/target/release/analyzer"
+        BIN="${ACTION_PATH}/target/release/solguard"
+        if [ ! -f "$BIN" ] && [ -f "${ACTION_PATH}/target/release/analyzer" ]; then
+          BIN="${ACTION_PATH}/target/release/analyzer"
+        fi
         if [ -f "${BIN}.exe" ]; then BIN="${BIN}.exe"; fi
         echo "binary=$BIN" >> "$GITHUB_OUTPUT"
 

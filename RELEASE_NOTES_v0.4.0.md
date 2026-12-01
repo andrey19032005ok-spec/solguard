@@ -71,7 +71,7 @@ code --install-extension solguard-0.4.0.vsix
 ```
 
 ```powershell
-analyzer scan . --format sarif > solguard.sarif
-analyzer scan . --profile ci --fail-on high
-analyzer scan . --git-diff origin/main...HEAD --fail-on high
+solguard scan . --format sarif > solguard.sarif
+solguard scan . --profile ci --fail-on high
+solguard scan . --git-diff origin/main...HEAD --fail-on high
 ```

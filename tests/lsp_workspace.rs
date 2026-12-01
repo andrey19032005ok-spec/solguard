@@ -78,7 +78,7 @@ impl Client {
     }
 
     fn start_folders(roots: &[PathBuf], folders_only: bool) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_analyzer"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_solguard"))
             .arg("lsp")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

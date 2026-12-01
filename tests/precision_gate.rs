@@ -14,7 +14,7 @@ fn fixture(name: &str) -> PathBuf {
 }
 
 fn scan(path: &Path, arguments: &[&str]) -> (Option<i32>, Value, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_analyzer"))
+    let output = Command::new(env!("CARGO_BIN_EXE_solguard"))
         .arg("scan")
         .arg(path)
         .args(arguments)

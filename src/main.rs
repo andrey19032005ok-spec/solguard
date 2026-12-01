@@ -30,11 +30,11 @@ use crate::engine::{ScanConfig, ScanOutput};
 
 #[derive(Debug, Parser)]
 #[command(
-    name = "analyzer",
-    bin_name = "analyzer",
+    name = "solguard",
+    bin_name = "solguard",
     version,
     about = "Semantic Solidity auditor, on-chain scanner and interactive studio",
-    after_help = "Examples:\n  analyzer scan test.sol\n  analyzer scan . --format json\n  analyzer scan . --include-libs --include-tests\n  analyzer scan . --git-diff origin/main\n  analyzer scan . --fail-on high\n  analyzer scan-address 0x... --chain base\n  analyzer serve --port 8080\n  analyzer package-vsix"
+    after_help = "Examples:\n  solguard scan test.sol\n  solguard scan . --format json\n  solguard scan . --include-libs --include-tests\n  solguard scan . --git-diff origin/main\n  solguard scan . --fail-on high\n  solguard scan-address 0x... --chain base\n  solguard serve --port 8080\n  solguard package-vsix"
 )]
 struct Cli {
     #[command(subcommand)]

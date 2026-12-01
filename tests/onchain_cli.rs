@@ -31,7 +31,7 @@ fn serve_once(status: u16, content_type: &'static str, body: String) -> String {
 }
 
 fn run_scan(address: &str, envs: &[(&str, &str)]) -> (Option<i32>, Value, String) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_analyzer"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_solguard"));
     command
         .arg("scan-address")
         .arg(address)

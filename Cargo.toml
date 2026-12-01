@@ -7,7 +7,7 @@ description = "Static analyzer for Solidity smart contracts"
 license = "MIT OR Apache-2.0"
 
 [[bin]]
-name = "analyzer"
+name = "solguard"
 path = "src/main.rs"
 
 [dependencies]

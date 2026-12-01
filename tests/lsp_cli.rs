@@ -43,7 +43,7 @@ fn read_until(reader: &mut BufReader<ChildStdout>, predicate: impl Fn(&Value) ->
 }
 
 fn start() -> (Child, ChildStdin, BufReader<ChildStdout>) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_analyzer"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_solguard"))
         .arg("lsp")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

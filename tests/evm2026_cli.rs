@@ -7,7 +7,7 @@ use std::process::Command;
 use serde_json::Value;
 
 fn analyzer() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_analyzer"))
+    Command::new(env!("CARGO_BIN_EXE_solguard"))
 }
 
 fn manifest_path(relative: &str) -> PathBuf {

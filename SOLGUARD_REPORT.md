@@ -14,7 +14,7 @@
 
 SolGuard — локальный анализатор безопасности Solidity-контрактов, написанный на Rust. Он не требует `solc`, Node.js или сторонних сервисов: исходники парсятся через `solang-parser`, после чего собственный семантический слой строит модель контрактов, функций, состояния, наследования и графа вызовов. На этой модели работают 22 детектора уязвимостей.
 
-Практически работа включала: проектирование архитектуры и модели данных, реализацию парсера/семантики/графа вызовов, написание 22 детекторов с негативными тестами, интеграцию AI и on-chain источников, разработку Studio и отчётности, создание LSP/VS Code/GitHub Action, workspace-режим LSP с VFS и AST-кэшем, поддержку EIP-1153 и современных DeFi-интерфейсов, релизные бинарники, `--fail-on`, VSIX-упаковку, полевой стресс-тест, батчинг AI, хирургическую зачистку FP Stage 7.1, ось уверенности и профили `ci`/`default`/`audit` Stage 7.2, лексер-безопасный shim, дисковый AI-кэш и multi-root LSP Stage 7.3, precision-gate, CI-зачистку 22→1, живую проверку VS Code и GitHub rollout Stage 7.4, инкрементальный git-diff-скан Stage 8.1, три детектора EVM 2026 Stage 8.2, LSP-автофиксы Stage 8.3, межконтрактный граф Stage 9.1, лёгкий taint-анализ Stage 9.2, усиление SOL-105/129 и SOL-136/137 Stage 9.3, а также финальную проверку сборки, линтеров и 151 теста.
+Практически работа включала: проектирование архитектуры и модели данных, реализацию парсера/семантики/графа вызовов, написание 22 детекторов с негативными тестами, интеграцию AI и on-chain источников, разработку Studio и отчётности, создание LSP/VS Code/GitHub Action, workspace-режим LSP с VFS и AST-кэшем, поддержку EIP-1153 и современных DeFi-интерфейсов, релизные бинарники, `--fail-on`, VSIX-упаковку, полевой стресс-тест, батчинг AI, хирургическую зачистку FP Stage 7.1, ось уверенности и профили `ci`/`default`/`audit` Stage 7.2, лексер-безопасный shim, дисковый AI-кэш и multi-root LSP Stage 7.3, precision-gate, CI-зачистку 22→1, живую проверку VS Code и GitHub rollout Stage 7.4, инкрементальный git-diff-скан Stage 8.1, три детектора EVM 2026 Stage 8.2, LSP-автофиксы Stage 8.3, межконтрактный граф Stage 9.1, лёгкий taint-анализ Stage 9.2, усиление SOL-105/129 и SOL-136/137 Stage 9.3, переименование бинарника Stage 9.4, а также финальную проверку сборки, линтеров и 151 теста.
 
 Вокруг ядра построена полноценная экосистема:
 
@@ -36,7 +36,7 @@ SolGuard — локальный анализатор безопасности So
 | --- | ---: |
 | Детекторов | 22 |
 | Тестов | 151 (151 passed, 0 failed) |
-| Файлов в проекте | 98 |
+| Файлов в проекте | 97 |
 | Объём проекта | 1,04 МБ |
 | Rust-код | 22 407 строк (16 456 production + 5 951 тест) |
 | UI (JS/HTML/CSS) | 1 326 строк |
@@ -180,7 +180,7 @@ CLI / Studio / LSP
 
 ### 5.1 Ядро анализатора
 
-- CLI `analyzer` с подкомандами `scan`, `scan-address`, `serve`, `lsp`.
+- CLI `solguard` с подкомандами `scan`, `scan-address`, `serve`, `lsp`.
 - Парсинг Solidity без `solc`, с понятными ошибками и указанием позиции.
 - Единый `Detector` trait: id, name, severity, check.
 - Модель `Finding`: правило, заголовок, описание, рекомендация, локация, secondary spans, контракт, функция, fingerprint.
@@ -430,7 +430,7 @@ VS Code-расширение `editors/vscode/`:
 
 1. скачивает `solguard-<version>-<target>.tar.gz` из GitHub Releases;
 2. проверяет архив по `SHA256SUMS`;
-3. при `build_from_source: true` вместо скачивания собирает `analyzer` из исходников;
+3. при `build_from_source: true` вместо скачивания собирает `solguard` из исходников;
 4. сканирует target с `--format sarif` и `--fail-on`;
 5. всегда загружает SARIF через `github/codeql-action/upload-sarif@v3`;
 6. последним шагом валит job, если сработал порог `fail_on`;
@@ -713,6 +713,16 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - **SOL-137 `cross-contract-reentrancy`** (Critical, High/Medium): public caller без `nonReentrant`/storage-lock вызывает workspace-callee через `CrossContractEdge`, callee делает внешний вызов, после возврата caller пишет свой state. High — прямой external call callee, Medium — только транзитивный.
 - Тесты: SOL-136 unit (raw/whitelist/fixed-selector/auth), SOL-129 cross-contract Router→Vault, SOL-137 Vault→Strategy, sanitized SOL-105 helper; всего 151 тест. Полевой `ci` остаётся 1, новых FP нет.
 
+### 5.30 Stage 9.4 — бинарник `solguard` и гигиена
+
+- `Cargo.toml`: канонический `[[bin]] name = "solguard"`; CLI help/examples, `action.yml`, `release.yml`, `editors/vscode/extension.js`, `editors/vscode/package.json` и все тесты переведены на `solguard`.
+- VS Code default `solguard.executable` — `solguard` (поиск в PATH), README расширения обновлён.
+- `solguard-0.4.0.vsix` удалён из git-индекса, `*.vsix` добавлен в `.gitignore`; release workflow по-прежнему собирает VSIX и прикладывает его к релизу.
+- Демонстрационный PR #2 закрыт.
+- В `release.yml` и `solguard-action.yml` добавлен `FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true`.
+- `action.yml` сохраняет fallback на старое имя `analyzer` в архивах до переименования.
+- Проверки: `solguard 0.4.0`, release build, VSIX 0.4.0; 151 тест, `fmt`/`clippy` clean. Полевой `ci` остаётся 1.
+
 ---
 
 ## 6. Хронология разработки
@@ -743,6 +753,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | 01.12 | Stage 9.1 — cross-contract graph | `WorkspaceIndex`, direct/unique/factory resolution, cycle-safe transitive effects, Studio `workspace_graph` + dashed cross edges/click-through; 137 тестов |
 | 01.12 | Stage 9.2 — lightweight taint | bitmask sources, propagation, sanitizers, fixed-point `FuncTaintSummary` through cross-contract edges, Studio taint node data; 145 тестов |
 | 01.12 | Stage 9.3 — taint upgrades + SOL-136/137 | SOL-105/129 taint-aware, arbitrary external call target, cross-contract reentrancy; 151 тест |
+| 01.12 | Stage 9.4 — binary rename/hygiene | канонический `solguard`, action/release/VSIX/tests обновлены, VSIX вне git-индекса, Node24 env, PR #2 закрыт; 151 тест |
 
 ---
 

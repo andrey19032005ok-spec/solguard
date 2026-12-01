@@ -27,7 +27,7 @@ fn temp_dir(name: &str) -> PathBuf {
 }
 
 fn scan_json(path: &PathBuf, extra: &[&str]) -> (Option<i32>, Value, String) {
-    let output = Command::new(env!("CARGO_BIN_EXE_analyzer"))
+    let output = Command::new(env!("CARGO_BIN_EXE_solguard"))
         .arg("scan")
         .arg(path)
         .args(extra)

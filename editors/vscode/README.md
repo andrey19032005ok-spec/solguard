@@ -1,9 +1,9 @@
 # SolGuard for VS Code
 
-A dependency-free VS Code extension that launches `analyzer lsp` and displays
+A dependency-free VS Code extension that launches `solguard lsp` and displays
 SolGuard diagnostics, related-information spans, and quick fixes.
 
-## Build the analyzer
+## Build SolGuard
 
 From the repository root:
 
@@ -11,8 +11,8 @@ From the repository root:
 cargo build --release
 ```
 
-The binary is `target\release\analyzer.exe` (Windows) or
-`target/release/analyzer` (Linux/macOS).
+The binary is `target\release\solguard.exe` (Windows) or
+`target/release/solguard` (Linux/macOS).
 
 ## Run the extension
 
@@ -22,7 +22,7 @@ The binary is `target\release\analyzer.exe` (Windows) or
 
 ```json
 {
-  "solguard.executable": "C:\\path\\to\\solguard\\target\\release\\analyzer.exe"
+  "solguard.executable": "C:\\path\\to\\solguard\\target\\release\\solguard.exe"
 }
 ```
 

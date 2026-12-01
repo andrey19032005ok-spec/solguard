@@ -26,7 +26,7 @@ fn temp_dir() -> PathBuf {
 }
 
 fn scan(path: &PathBuf) -> (Option<i32>, Value) {
-    let output = Command::new(env!("CARGO_BIN_EXE_analyzer"))
+    let output = Command::new(env!("CARGO_BIN_EXE_solguard"))
         .arg("scan")
         .arg(path)
         .arg("--format")

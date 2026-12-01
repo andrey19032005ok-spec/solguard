@@ -88,7 +88,7 @@ fn mock_deepseek(content: &str) -> String {
 
 fn run_ai(arguments: &[&str], base_url: &str) -> Output {
     let cache = test_cache_dir();
-    Command::new(env!("CARGO_BIN_EXE_analyzer"))
+    Command::new(env!("CARGO_BIN_EXE_solguard"))
         .arg("scan")
         .arg(manifest_path("tests/cases/ai.sol"))
         .args(arguments)
@@ -101,7 +101,7 @@ fn run_ai(arguments: &[&str], base_url: &str) -> Output {
 }
 
 fn run_ai_with_cache(arguments: &[&str], base_url: &str, cache: &Path, no_cache: bool) -> Output {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_analyzer"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_solguard"));
     command
         .arg("scan")
         .arg(manifest_path("tests/cases/ai.sol"))
@@ -236,7 +236,7 @@ fn verify_batches_requests_in_parallel() {
     let (base, maximum) =
         mock_deepseek_parallel(r#"{"confirmed":true,"reason":"parallel verification"}"#, 17);
     let cache = test_cache_dir();
-    let output = Command::new(env!("CARGO_BIN_EXE_analyzer"))
+    let output = Command::new(env!("CARGO_BIN_EXE_solguard"))
         .arg("scan")
         .arg(manifest_path("tests/fixtures/basic"))
         .args(["--format", "json", "--ai-verify", "--no-ai-cache"])
@@ -284,7 +284,7 @@ fn verify_retries_http_429() {
 #[test]
 fn ai_flags_require_api_key() {
     let cache = test_cache_dir();
-    let output = Command::new(env!("CARGO_BIN_EXE_analyzer"))
+    let output = Command::new(env!("CARGO_BIN_EXE_solguard"))
         .arg("scan")
         .arg(manifest_path("tests/cases/ai.sol"))
         .arg("--ai-verify")

@@ -27,7 +27,7 @@ fn ai_action_verifies_selected_finding() {
             .as_nanos()
     ));
     fs::create_dir_all(&cache).expect("cache dir");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_analyzer"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_solguard"))
         .arg("serve")
         .arg("--port")
         .arg(port.to_string())
@@ -120,7 +120,7 @@ contract Caller {
     .expect("source");
 
     let port = free_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_analyzer"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_solguard"))
         .arg("serve")
         .arg("--port")
         .arg(port.to_string())
@@ -211,7 +211,7 @@ fn spawn_ai_mock(content: &'static str) -> String {
 #[test]
 fn serves_ui_and_scans_pasted_source() {
     let port = free_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_analyzer"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_solguard"))
         .arg("serve")
         .arg("--port")
         .arg(port.to_string())

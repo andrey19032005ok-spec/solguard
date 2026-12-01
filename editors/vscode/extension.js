@@ -149,7 +149,7 @@ function stop() {
 function start() {
   stop();
   const config = configuration();
-  const executable = config.get("executable", "analyzer");
+  const executable = config.get("executable", "solguard");
   const extra = config.get("args", []);
   const args = [...(Array.isArray(extra) ? extra : []), "lsp"];
   diagnostics = diagnostics || vscode.languages.createDiagnosticCollection("solguard");
@@ -166,7 +166,7 @@ function start() {
 
   child.on("error", (error) => {
     vscode.window.showErrorMessage(
-      `SolGuard: cannot start '${executable}'. Set solguard.executable to the analyzer binary. (${error.message})`
+      `SolGuard: cannot start '${executable}'. Set solguard.executable to the solguard binary. (${error.message})`
     );
   });
   child.stderr.on("data", (chunk) => console.error(`solguard[lsp]: ${chunk.toString().trimEnd()}`));

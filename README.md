@@ -37,6 +37,8 @@ cargo build
 cargo run --quiet -- scan examples/demo_vulnerable.sol --format pretty
 ```
 
+The release binary is `target/release/solguard` (`solguard.exe` on Windows).
+
 Foundry/Hardhat workspace:
 
 ```powershell
@@ -297,7 +299,7 @@ reloads configuration and re-analysis without restarting the server when
 `solguard.toml`, `foundry.toml` or `remappings.txt` changes.
 
 A dependency-free VS Code extension lives in `editors/vscode/`. Open it in VS
-Code, press F5, and set `solguard.executable` to the built `analyzer` binary.
+Code, press F5, and set `solguard.executable` to the built `solguard` binary.
 `solguard.args` passes extra flags before the `lsp` subcommand, and
 `solguard.enableRelatedInformation` toggles secondary spans.
 

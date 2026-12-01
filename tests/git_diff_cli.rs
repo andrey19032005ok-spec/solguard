@@ -8,7 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 
 fn analyzer() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_analyzer"))
+    Command::new(env!("CARGO_BIN_EXE_solguard"))
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {

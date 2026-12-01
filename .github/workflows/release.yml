@@ -8,6 +8,9 @@ on:
 permissions:
   contents: write
 
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   build:
     name: build ${{ matrix.target }}
@@ -64,7 +67,7 @@ jobs:
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#v}"
           mkdir -p dist
-          BIN="target/${{ matrix.target }}/release/analyzer"
+          BIN="target/${{ matrix.target }}/release/solguard"
           if [ -f "${BIN}.exe" ]; then BIN="${BIN}.exe"; fi
           ARCHIVE="solguard-${VERSION}-${{ matrix.target }}.tar.gz"
           tar -czf "dist/${ARCHIVE}" -C "$(dirname "$BIN")" "$(basename "$BIN")"
@@ -101,8 +104,8 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/solguard-bin"
           tar -xzf "dist/solguard-${VERSION}-x86_64-unknown-linux-musl.tar.gz" \
             -C "${RUNNER_TEMP}/solguard-bin"
-          chmod +x "${RUNNER_TEMP}/solguard-bin/analyzer"
-          "${RUNNER_TEMP}/solguard-bin/analyzer" package-vsix \
+          chmod +x "${RUNNER_TEMP}/solguard-bin/solguard"
+          "${RUNNER_TEMP}/solguard-bin/solguard" package-vsix \
             --source editors/vscode \
             --output "dist/solguard-${VERSION}.vsix"
           cd dist
