@@ -36,8 +36,8 @@ SolGuard — локальный анализатор безопасности So
 | --- | ---: |
 | Детекторов | 20 |
 | Тестов | 134 (134 passed, 0 failed) |
-| Файлов в проекте | 91 |
-| Объём проекта | 0,91 МБ |
+| Файлов в проекте | 95 |
+| Объём проекта | 0,93 МБ |
 | Rust-код | 19 705 строк (14 420 production + 5 285 тестов) |
 | UI (JS/HTML/CSS) | 1 326 строк |
 | VS Code extension | 327 строк |
@@ -263,8 +263,8 @@ AI — опциональный слой, который не включаетс
 $env:DEEPSEEK_API_KEY = "sk-..."
 cargo run --quiet -- scan . --ai-verify
 cargo run --quiet -- scan . --ai-deep
-cargo run --quiet -- scan test.sol --ai-fix
-cargo run --quiet -- scan test.sol --ai-poc
+cargo run --quiet -- scan examples/demo_vulnerable.sol --ai-fix
+cargo run --quiet -- scan examples/demo_vulnerable.sol --ai-poc
 ```
 
 Возможности:
@@ -633,7 +633,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - В `action.yml` исправлен разбор `releases/latest` (устранён SIGPIPE из `curl | grep -m1`) и путь загрузки ассетов.
 - Тестовый PR: <https://github.com/andrey19032005ok-spec/solguard/pull/1>. Action скачал релизный бинарник, выполнил скан и загрузил SARIF; проверка `solguard` зелёная.
 - Code Scanning показывает алерты на `test.sol` и `demo/CodeScanningDemo.sol` с относительными путями.
-- Self-scan на `main` намеренно красный: в репозитории лежит уязвимый `test.sol`; релизная матрица при этом зелёная.
+- Self-scan на `main` в v0.3.0 был намеренно красным из-за уязвимого `test.sol`; в v0.4.0 demo перенесён в `examples/`, исключён из directory scan и self-scan зелёный.
 - Live AI smoke выполнен через Gemini 3.1 Flash Lite: 7 находок, 6 confirmed, 1 filtered, 6 патчей, 1 Foundry PoC. DeepSeek-специфичный ключ не использовался.
 
 ### 5.22 Live AI smoke (Gemini)
@@ -675,6 +675,15 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - `editors/vscode/extension.js`: `provideCodeActions` асинхронно запрашивает сервер, универсально мапит любой `edit.changes[uri]` в `vscode.WorkspaceEdit`, проставляет `isPreferred` и прикрепляет совпадающую диагностику; локальный suppress остаётся fallback-ом.
 - Тесты: 2 unit-теста (`single_call`, UTF-16 range) и 1 LSP integration test с SOL-115/122/104. Итого 134 теста.
 
+### 5.26 Stage 8.4 — гигиена, QA и v0.4.0
+
+- Корневой `test.sol` перенесён в `examples/demo_vulnerable.sol`; `solguard.toml` исключает `examples` из directory scan, а `contracts/Safe.sol` даёт чистый anchor для self-scan. `scan .` теперь 1 файл и 0 находок; прямой `scan examples/demo_vulnerable.sol` по-прежнему даёт 17 находок.
+- Версия `0.4.0` зафиксирована в `Cargo.toml`, `Cargo.lock`, `editors/vscode/package.json` и `action.yml`; добавлены `RELEASE_NOTES_v0.4.0.md` и обновлён README.
+- Финальная матрица: `fmt` pass, `clippy --all-targets` 0 warnings, `cargo test` 134 passed.
+- Полевой контроль на доступном 395-файловом корпусе (OZ v5, Uniswap v3/v4, Solady): `ci` ровно 1 (`SOL-122`), `default` 30, `audit` 31; новых high/CI FP от SOL-133..135 нет. Три Medium `SOL-133` в Uniswap v3 callback validators ожидаемы.
+- Собран `solguard-0.4.0.vsix` (5 файлов внутри, без Node/npm).
+- Merge `v0.4.0` → `main`, тег `v0.4.0`, release на 4 таргета и тестовый PR с `diff_base` — финальный live-прогон.
+
 ---
 
 ## 6. Хронология разработки
@@ -701,6 +710,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | 01.12 | Stage 8.1 — incremental PR scan | `src/git.rs`, `--git-diff <REV>`, фильтр primary/secondary spans, `diff_base` в Action, 4 CLI-теста и 3 unit-теста парсера; 118 тестов |
 | 01.12 | Stage 8.2 — EVM 2026 detectors | SOL-133 callback/hook auth, SOL-134 EIP-7702 EOA assumptions (split from SOL-115), SOL-135 permit/deadline; 11 unit + 2 CLI теста; 131 тест |
 | 01.12 | Stage 8.3 — LSP autofixes | preferred WorkspaceEdit для SOL-115/122/104, UTF-16 ranges, универсальный маппинг в extension.js; 2 unit + 1 LSP тест; 134 теста |
+| 01.12 | Stage 8.4 — v0.4.0 release | demo в examples/, self-scan green, версия 0.4.0, RELEASE_NOTES, 134 теста, field ci=1, VSIX, merge/tag/release и diff_base PR |
 
 ---
 
@@ -743,8 +753,8 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - `tests/fixtures/basic`: **17 находок** в `default`, 15 в `ci`, 17 в `audit`; 12 правил, `safe.sol` — 0 находок.
 - `tests/cases/step62.sol`: **7 находок**, все пять новых правил SOL-128–132.
 - SARIF: 17 results, 4 с `relatedLocations`; `properties.precision` принимает `high`/`medium`/`low` (на фикстуре — 16 high, 1 medium).
-- `test.sol`: 17 находок (7 critical, 8 high, 2 medium).
-- Markdown-отчёт для `test.sol`: 493 строки, 0 абсолютных путей.
+- `examples/demo_vulnerable.sol`: 17 находок (7 critical, 8 high, 2 medium).
+- Markdown-отчёт для `examples/demo_vulnerable.sol`: 493 строки, 0 абсолютных путей.
 - Foundry-фикстура: кросс-файловое наследование OpenZeppelin, remappings, Yul.
 - Синтетический прогон 120 файлов: около 0,10–0,13 с на debug-сборке.
 
@@ -793,7 +803,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 
 - Детекторы эвристические: это не формальная верификация. Перед production нужен ручной аудит.
 - AI-функции требуют API-ключ; тесты используют mock HTTP. Live smoke выполнен через Gemini 3.1 Flash Lite (OpenAI-совместимый endpoint), не через DeepSeek-специфичный API. Кэш не имеет TTL и не шифруется — это локальный артефакт проекта.
-- GitHub Action проверен live: релиз `v0.3.0` скачивается, SARIF загружается в Code Scanning, тестовый PR #1 проходит. Self-scan на `main` намеренно красный из-за уязвимого `test.sol`.
+- GitHub Action проверен live: релиз `v0.3.0` скачивается, SARIF загружается в Code Scanning, тестовый PR #1 проходит. Self-scan на `main` был красным из-за уязвимого `test.sol`; в v0.4.0 demo перенесён в `examples/` и self-scan зелёный.
 - VS Code проверен живьём: VSIX 0.3.0 установлен, диагностики/relatedInformation/Quick Fix подтверждены в реальном окне.
 - Studio проверена в реальном браузере: 60-узловой граф, wheel zoom, drag pan, reset и открытие audit report. Нативный диалог печати/сохранения PDF не автоматизировался; наличие и структура `@media print` проверены.
 - Парсер может не поддерживать отдельные экзотические конструкции Solidity; для них будет ошибка парсинга, а не молчаливый пропуск.
@@ -818,7 +828,7 @@ cargo +stable-x86_64-pc-windows-gnu build --release
 ### Сканирование
 
 ```powershell
-cargo run --quiet -- scan test.sol --format pretty
+cargo run --quiet -- scan examples/demo_vulnerable.sol --format pretty
 cargo run --quiet -- scan . --format json
 cargo run --quiet -- scan . --format sarif > results.sarif
 cargo run --quiet -- scan . --format markdown > audit-report.md
@@ -917,8 +927,11 @@ solguard/
 ├── README.md
 ├── SOLGUARD_REPORT.md
 ├── RELEASE_NOTES_v0.3.0.md
+├── RELEASE_NOTES_v0.4.0.md
 ├── STAGE6_REPORT.md
-├── test.sol
+├── solguard.toml
+├── contracts/Safe.sol
+├── examples/demo_vulnerable.sol
 ├── .github/workflows/solguard-action.yml
 ├── .github/workflows/release.yml
 ├── editors/vscode/

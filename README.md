@@ -5,33 +5,33 @@ Semantic static analyzer for Solidity, written in Rust. It parses source with
 intra-contract call graph, resolves Foundry/Hardhat imports and inheritance, and
 reports findings with `ariadne`, JSON, SARIF v2.1.0, or client-ready Markdown.
 
-## Field results (v0.3.0)
+## Field results (v0.4.0)
 
-Control run on the same 495-file corpus (OpenZeppelin v5, Uniswap v3/v4
-periphery, Solady) with `--include-libs`, no parser panics:
+Control runs with `--include-libs`, no parser panics:
 
-| Run | Findings |
-| --- | ---: |
-| v0.2.0 baseline | 114 (111 classified FP) |
-| v0.3.0 `default` (medium/medium) | **27** |
-| v0.3.0 `ci` (high/high) | **1** |
-| v0.3.0 `audit` (low/low) | **28** |
+| Corpus | `default` (medium/medium) | `ci` (high/high) | `audit` (low/low) |
+| --- | ---: | ---: | ---: |
+| v0.3.0, 495 files | 27 | **1** | 28 |
+| v0.4.0, 395 files | 30 | **1** | 31 |
 
-The default profile is **−76%** versus the v0.2.0 baseline; the CI profile is
+The v0.4.0 delta is three Medium `SOL-133` findings in Uniswap v3-periphery
+callback validators (`CallbackValidation.verifyCallback` without an explicit
+`msg.sender` check); they are not CI-blocking. The only CI finding remains the
+intentional `PermissionedPositionManager._sweep` unchecked ERC20 transfer.
+The default profile is **−74%** versus the v0.2.0 baseline; the CI profile is
 **−99%**. The original Stage 7.1 triage of 41 findings classified 26 as false
 positives, 15 as context-dependent/trusted-call patterns, and 0 as confirmed
 exploits. The 22-finding CI dump was then reduced to **1** by workspace path
 hygiene, proxy-aware delegatecall handling, confidence tuning for explicit Yul
 `pop(call(...))`, the local balance-snapshot rule, and the authorized
-ERC6551-style executor rule. The remaining CI finding is the intentional
-`PermissionedPositionManager._sweep` unchecked ERC20 transfer.
-`tests/precision_gate.rs` locks all reduced patterns in.
+ERC6551-style executor rule. `tests/precision_gate.rs` locks all reduced
+patterns in.
 
 ## Build and run
 
 ```powershell
 cargo build
-cargo run --quiet -- scan test.sol --format pretty
+cargo run --quiet -- scan examples/demo_vulnerable.sol --format pretty
 ```
 
 Foundry/Hardhat workspace:
@@ -266,7 +266,7 @@ Code, press F5, and set `solguard.executable` to the built `analyzer` binary.
 
 ## GitHub Action
 
-Live release: <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v0.3.0>.
+Live release: <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v0.4.0>.
 The composite action in `action.yml` downloads the matching release archive
 (verifying `SHA256SUMS`), scans the target, uploads SARIF to GitHub Code
 Scanning, and only then fails the job when findings reach `fail_on`:
@@ -313,7 +313,7 @@ threshold check.
 - `aarch64-apple-darwin`.
 
 It publishes `SHA256SUMS` plus `solguard-<version>.vsix`. The release body comes
-from `RELEASE_NOTES_<tag>.md` (for example `RELEASE_NOTES_v0.3.0.md`). The VSIX is
+from `RELEASE_NOTES_<tag>.md` (for example `RELEASE_NOTES_v0.4.0.md`). The VSIX is
 assembled by the dependency-free `package-vsix` command:
 
 ```powershell
@@ -331,7 +331,7 @@ code --install-extension solguard-0.4.0.vsix
 The extension passes every VS Code workspace folder to the multi-root LSP and
 supports diagnostics, related information, preferred autofixes and
 `solguard-disable-next-line` quick fixes. It maps any LSP `edit.changes[uri]`
-into a `vscode.WorkspaceEdit` and propagates `isPreferred`. VSIX 0.3.0 was
+into a `vscode.WorkspaceEdit` and propagates `isPreferred`. VSIX 0.4.0 was
 verified in VS Code 1.147.0 on a reentrancy + `tx.origin` fixture: both
 diagnostics appeared, SOL-107 exposed related information, and both quick fixes
 were offered.
@@ -351,8 +351,8 @@ Then:
 ```powershell
 cargo run --quiet -- scan . --ai-verify
 cargo run --quiet -- scan . --ai-deep
-cargo run --quiet -- scan test.sol --ai-fix
-cargo run --quiet -- scan test.sol --ai-poc
+cargo run --quiet -- scan examples/demo_vulnerable.sol --ai-fix
+cargo run --quiet -- scan examples/demo_vulnerable.sol --ai-poc
 ```
 
 - `--ai-verify` sends a compact function/call-graph/state context per finding,

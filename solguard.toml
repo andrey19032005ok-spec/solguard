@@ -1,0 +1,3 @@
+# The repository self-scan stays green: the intentionally vulnerable demo is
+# kept in examples/ and is only scanned when passed explicitly as a file.
+exclude_paths = ["examples"]
