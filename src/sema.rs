@@ -358,6 +358,8 @@ pub struct IndexedContract {
     pub functions: Vec<FuncId>,
     /// `(state variable name, rendered type)` including inherited variables.
     pub state_variables: Vec<(String, String)>,
+    /// First non-constant, non-immutable state variable (the slot-0 candidate).
+    pub first_mutable_state: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone)]

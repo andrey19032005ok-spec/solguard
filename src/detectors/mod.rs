@@ -4,13 +4,16 @@ mod arbitrary_external_call;
 mod arbitrary_from_erc20;
 mod callback_auth;
 mod cross_contract_reentrancy;
+mod delegate_storage;
 mod divide_before_multiply;
 mod donation_attack;
 mod eip7702;
 mod erc4626_inflation;
+mod fee_on_transfer;
 mod missing_slippage;
 mod msg_value_loop;
 mod permit_deadline;
+mod read_only_reentrancy;
 mod reentrancy;
 mod stale_oracle;
 mod storage_collision_upgradeable;
@@ -29,13 +32,16 @@ pub use arbitrary_external_call::ArbitraryExternalCallDetector;
 pub use arbitrary_from_erc20::ArbitraryFromErc20Detector;
 pub use callback_auth::UnprotectedCallbackDetector;
 pub use cross_contract_reentrancy::CrossContractReentrancyDetector;
+pub use delegate_storage::DelegateStorageDetector;
 pub use divide_before_multiply::DivideBeforeMultiplyDetector;
 pub use donation_attack::DonationAttackDetector;
 pub use eip7702::Eip7702BrokenEoaAssumptionDetector;
 pub use erc4626_inflation::Erc4626InflationDetector;
+pub use fee_on_transfer::FeeOnTransferDetector;
 pub use missing_slippage::MissingSlippageDetector;
 pub use msg_value_loop::MsgValueInLoopDetector;
 pub use permit_deadline::UnsafePermitOrInfiniteDeadlineDetector;
+pub use read_only_reentrancy::ReadOnlyReentrancyDetector;
 pub use reentrancy::ReentrancyDetector;
 pub use stale_oracle::StaleOraclePriceDetector;
 pub use storage_collision_upgradeable::StorageCollisionUpgradeableDetector;
@@ -76,5 +82,8 @@ pub fn default_detectors() -> Vec<Box<dyn Detector>> {
         Box::new(UnsafePermitOrInfiniteDeadlineDetector),
         Box::new(ArbitraryExternalCallDetector),
         Box::new(CrossContractReentrancyDetector),
+        Box::new(ReadOnlyReentrancyDetector),
+        Box::new(DelegateStorageDetector),
+        Box::new(FeeOnTransferDetector),
     ]
 }

@@ -249,6 +249,9 @@ nodes, and available through `WorkspaceIndex`.
 | SOL-135 | `unsafe-permit-or-infinite-deadline` | Medium | external `permit` outside `try/catch` followed by `transferFrom`/`deposit`, or `type(uint256).max` deadline passed to a swap/permit |
 | SOL-136 | `arbitrary-external-call-target` | Critical | raw `target.call(data)` with both target and data derived from calldata, no whitelist/owner authorization and no fixed selector |
 | SOL-137 | `cross-contract-reentrancy` | Critical | public caller without a lock calls a workspace callee that performs an external interaction, then writes its own state after the call returns |
+| SOL-138 | `read-only-reentrancy` | Critical | locked write path updates state after an external call while a public price/share view reads it without a lock and is consumed cross-contract |
+| SOL-139 | `delegate-storage-collision-or-uninitialized-impl` | Critical | upgradeable implementation without `_disableInitializers()`, or proxy/implementation ordinary storage at slot 0 with different names/types |
+| SOL-140 | `fee-on-transfer-balance-assumption` | High | arbitrary user-supplied ERC20 `transferFrom` credited at the requested `amount` without measuring the received balance delta |
 
 ## Inline suppressions
 
@@ -473,9 +476,10 @@ authorized executor must stay out of `ci` and remain Medium in `audit`.
 
 Coverage includes semantic-model unit tests, detector tests (including native
 transfer, inequality, ecrecover, initializer, slippage, oracle, arbitrary-from,
-upgradeable storage, transient storage and ERC4626 negatives), a Foundry
-workspace fixture with cross-file OpenZeppelin inheritance and Yul, SARIF and
-Markdown assertions, confidence profiles (`ci`/`default`/`audit`) and
+upgradeable storage, transient storage and ERC4626 negatives, read-only
+reentrancy, proxy slot collisions, and fee-on-transfer balance deltas), a
+Foundry workspace fixture with cross-file OpenZeppelin inheritance and Yul,
+SARIF and Markdown assertions, confidence profiles (`ci`/`default`/`audit`) and
 `--min-confidence`, lexer-aware parser shim tests, AI response-cache reuse and
 `--no-ai-cache`, multi-root LSP workspace selection, baseline line-shift tests,
 config discovery tests, inline

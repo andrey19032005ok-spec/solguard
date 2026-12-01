@@ -14,7 +14,7 @@ use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use solang_parser::pt::{
     Comment, ContractPart, Expression, FunctionAttribute, FunctionDefinition, FunctionTy, Import,
-    Loc, SourceUnit, SourceUnitPart, Statement, VariableDefinition, Visibility,
+    Loc, SourceUnit, SourceUnitPart, Statement, VariableAttribute, VariableDefinition, Visibility,
 };
 use walkdir::WalkDir;
 
@@ -834,6 +834,7 @@ fn build_workspace_index(
             ancestors: ancestors[id].clone(),
             functions: Vec::new(),
             state_variables: variables,
+            first_mutable_state: first_mutable_state(&declaration.state_variables),
         });
 
         if declaration.kind == ContractKind::Contract {
@@ -948,6 +949,21 @@ fn add_state_types(
             types.insert(name, render_type(&variable.ty));
         }
     }
+}
+
+fn first_mutable_state(variables: &[VariableDefinition]) -> Option<(String, String)> {
+    variables.iter().find_map(|variable| {
+        if variable.attrs.iter().any(|attribute| {
+            matches!(
+                attribute,
+                VariableAttribute::Constant(_) | VariableAttribute::Immutable(_)
+            )
+        }) {
+            return None;
+        }
+        let name = variable.name.as_ref()?.name.clone();
+        Some((name, render_type(&variable.ty)))
+    })
 }
 
 fn function_name(function: &FunctionDefinition) -> String {
