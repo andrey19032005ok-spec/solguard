@@ -12,9 +12,9 @@
 
 ## 1. Краткое резюме
 
-SolGuard — локальный анализатор безопасности Solidity-контрактов, написанный на Rust. Он не требует `solc`, Node.js или сторонних сервисов: исходники парсятся через `solang-parser`, после чего собственный семантический слой строит модель контрактов, функций, состояния, наследования и графа вызовов. На этой модели работают 17 детекторов уязвимостей.
+SolGuard — локальный анализатор безопасности Solidity-контрактов, написанный на Rust. Он не требует `solc`, Node.js или сторонних сервисов: исходники парсятся через `solang-parser`, после чего собственный семантический слой строит модель контрактов, функций, состояния, наследования и графа вызовов. На этой модели работают 20 детекторов уязвимостей.
 
-Практически работа включала: проектирование архитектуры и модели данных, реализацию парсера/семантики/графа вызовов, написание 17 детекторов с негативными тестами, интеграцию AI и on-chain источников, разработку Studio и отчётности, создание LSP/VS Code/GitHub Action, workspace-режим LSP с VFS и AST-кэшем, поддержку EIP-1153 и современных DeFi-интерфейсов, релизные бинарники, `--fail-on`, VSIX-упаковку, полевой стресс-тест, батчинг AI, хирургическую зачистку FP Stage 7.1, ось уверенности и профили `ci`/`default`/`audit` Stage 7.2, лексер-безопасный shim, дисковый AI-кэш и multi-root LSP Stage 7.3, precision-gate, CI-зачистку 22→1, живую проверку VS Code и GitHub rollout Stage 7.4, а также финальную проверку сборки, линтеров и 111 тестов.
+Практически работа включала: проектирование архитектуры и модели данных, реализацию парсера/семантики/графа вызовов, написание 20 детекторов с негативными тестами, интеграцию AI и on-chain источников, разработку Studio и отчётности, создание LSP/VS Code/GitHub Action, workspace-режим LSP с VFS и AST-кэшем, поддержку EIP-1153 и современных DeFi-интерфейсов, релизные бинарники, `--fail-on`, VSIX-упаковку, полевой стресс-тест, батчинг AI, хирургическую зачистку FP Stage 7.1, ось уверенности и профили `ci`/`default`/`audit` Stage 7.2, лексер-безопасный shim, дисковый AI-кэш и multi-root LSP Stage 7.3, precision-gate, CI-зачистку 22→1, живую проверку VS Code и GitHub rollout Stage 7.4, инкрементальный git-diff-скан Stage 8.1, три детектора EVM 2026 Stage 8.2, LSP-автофиксы Stage 8.3, а также финальную проверку сборки, линтеров и 134 тестов.
 
 Вокруг ядра построена полноценная экосистема:
 
@@ -28,19 +28,19 @@ SolGuard — локальный анализатор безопасности So
 - персистентный AI-кэш `.solguard-cache/ai.json` для verify/fix/poc;
 - precision-gate на реальных FP-паттернах (Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate, balance snapshot, authorized execute, mocks/ext/wake);
 - composite GitHub Action с загрузкой SARIF, checksum-проверкой релиза и `fail_on`;
-- 111 автоматических тестов, чистые `fmt` и `clippy`.
+- 134 автоматических тестов, чистые `fmt` и `clippy`.
 
 ### Ключевые цифры
 
 | Показатель | Значение |
 | --- | ---: |
-| Детекторов | 17 |
-| Тестов | 111 (111 passed, 0 failed) |
-| Файлов в проекте | 84 |
-| Объём проекта | 0,81 МБ |
-| Rust-код | 17 101 строка (12 793 production + 4 308 тестов) |
+| Детекторов | 20 |
+| Тестов | 134 (134 passed, 0 failed) |
+| Файлов в проекте | 95 |
+| Объём проекта | 0,93 МБ |
+| Rust-код | 19 705 строк (14 420 production + 5 285 тестов) |
 | UI (JS/HTML/CSS) | 1 326 строк |
-| VS Code extension | 304 строки |
+| VS Code extension | 327 строк |
 | Release-бинарник | около 6,6 МБ |
 | Базовый fixture | 17 находок (12 правил) |
 | Step 6.2 fixture | 7 находок, все 5 новых правил |
@@ -199,7 +199,7 @@ CLI / Studio / LSP
 | SOL-104 | `unchecked-low-level-call` | High | низкоуровневый вызов, результат которого отброшен: bare `call`/`delegatecall`/`staticcall`/`send`, включая Yul `pop(call(...))` |
 | SOL-105 | `unprotected-selfdestruct-or-delegatecall` | Critical | `selfdestruct`/`delegatecall` в доступной функции без авторизации, с caller-controlled/parameter/mutable target |
 | SOL-107 | `reentrancy-state-change` | Critical | внешнее взаимодействие до записи состояния; напрямую или через внутренний вызов; Yul `sstore` |
-| SOL-115 | `tx-origin-authorization` | Critical | `tx.origin` в `require`/`assert`, условиях `if`/циклов, сравнениях |
+| SOL-115 | `tx-origin-authorization` | Critical | `tx.origin` в `require`/`assert`, условиях `if`/циклов, сравнениях; `msg.sender == tx.origin` уходит в SOL-134 |
 | SOL-120 | `msg-value-in-loop` | High | `msg.value`/`callvalue()` в цикле или во внутренней функции, вызванной из цикла |
 | SOL-121 | `divide-before-multiply` | Medium | деление до умножения; константная арифметика игнорируется |
 | SOL-122 | `unchecked-erc20-return` | High | bare ERC20 `transfer`/`transferFrom`; native one-arg `transfer` не считается ошибкой |
@@ -213,12 +213,15 @@ CLI / Studio / LSP
 | SOL-130 | `storage-collision-upgradeable` | Critical | upgradeable-база без финального `uint256[N] private __gap`, неверный порядок gap или незащищённый `_authorizeUpgrade` |
 | SOL-131 | `transient-storage-not-cleared` | High | публичный `tstore` без финального обнуления слота; утечка transient-состояния между вызовами multicall |
 | SOL-132 | `erc4626-inflation-or-rounding` | High | прямое `balanceOf(address(this))` в цене shares без virtual offset или округление в пользу пользователя в withdraw/redeem |
+| SOL-133 | `unprotected-callback-or-hook` | Critical | exposed callback/hook Uniswap v3/v4, Algebra/Pancake или flash-loan с записью state/внешним вызовом без `msg.sender`, модификатора или validator-проверки |
+| SOL-134 | `eip7702-broken-eoa-assumption` | High | `msg.sender == tx.origin` или `msg.sender.code.length == 0` как EOA-проверка; Yul `caller()`/`origin()`/`extcodesize` |
+| SOL-135 | `unsafe-permit-or-infinite-deadline` | Medium | внешний `permit` вне `try/catch` перед `transferFrom`/`deposit` или `type(uint256).max` в deadline/expiration/sigDeadline |
 
 Для каждого правила есть положительные и отрицательные тесты. Особое внимание уделено ложным срабатываниям:
 
 - SOL-104 не срабатывает, если результат присвоен, обёрнут в `require` или используется в условии.
 - SOL-107 учитывает `nonReentrant` и корректный CEI-порядок.
-- SOL-115 не считает любое чтение `tx.origin` уязвимостью.
+- SOL-115 не считает любое чтение `tx.origin` уязвимостью и не дублирует `msg.sender == tx.origin` — это SOL-134.
 - SOL-122 отличает native transfer от ERC20.
 - SOL-124 не срабатывает на `>=`/`<=`/неравенства.
 - SOL-127 не срабатывает на ненулевой `minOut` и на вызовы без slippage-параметров.
@@ -260,8 +263,8 @@ AI — опциональный слой, который не включаетс
 $env:DEEPSEEK_API_KEY = "sk-..."
 cargo run --quiet -- scan . --ai-verify
 cargo run --quiet -- scan . --ai-deep
-cargo run --quiet -- scan test.sol --ai-fix
-cargo run --quiet -- scan test.sol --ai-poc
+cargo run --quiet -- scan examples/demo_vulnerable.sol --ai-fix
+cargo run --quiet -- scan examples/demo_vulnerable.sol --ai-poc
 ```
 
 Возможности:
@@ -406,7 +409,7 @@ cargo run --quiet -- lsp
 - переанализ открытых зависимых файлов при изменении импортируемого буфера;
 - `workspace/didChangeWatchedFiles` сбрасывает конфигурацию и AST-кэш при изменении `solguard.toml`, `foundry.toml` или `remappings.txt` без перезапуска;
 - `publishDiagnostics` с `relatedInformation` для вторичных span-ов;
-- quick fix, вставляющий `// solguard-disable-next-line <RULE_ID>`;
+- quick fix: preferred autofix для SOL-115 (`tx.origin` → `msg.sender`) и SOL-122/SOL-104 (`require(call, "...")`), затем suppress `// solguard-disable-next-line <RULE_ID>`;
 - корректная работа с URI документа, включая Windows drive letters и percent-encoding.
 
 VS Code-расширение `editors/vscode/`:
@@ -416,6 +419,7 @@ VS Code-расширение `editors/vscode/`:
 - команда `SolGuard: Restart Language Server`;
 - автоматический `didOpen`/`didChange`/`didSave`;
 - file watcher для `solguard.toml`, `foundry.toml`, `remappings.txt`, отправляющий `workspace/didChangeWatchedFiles`;
+- универсальный маппинг LSP `edit.changes[uri]` в `vscode.WorkspaceEdit` и `isPreferred` в `CodeAction`;
 - без npm-пакетов.
 
 ### 5.10 GitHub Action
@@ -629,7 +633,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - В `action.yml` исправлен разбор `releases/latest` (устранён SIGPIPE из `curl | grep -m1`) и путь загрузки ассетов.
 - Тестовый PR: <https://github.com/andrey19032005ok-spec/solguard/pull/1>. Action скачал релизный бинарник, выполнил скан и загрузил SARIF; проверка `solguard` зелёная.
 - Code Scanning показывает алерты на `test.sol` и `demo/CodeScanningDemo.sol` с относительными путями.
-- Self-scan на `main` намеренно красный: в репозитории лежит уязвимый `test.sol`; релизная матрица при этом зелёная.
+- Self-scan на `main` в v0.3.0 был намеренно красным из-за уязвимого `test.sol`; в v0.4.0 demo перенесён в `examples/`, исключён из directory scan и self-scan зелёный.
 - Live AI smoke выполнен через Gemini 3.1 Flash Lite: 7 находок, 6 confirmed, 1 filtered, 6 патчей, 1 Foundry PoC. DeepSeek-специфичный ключ не использовался.
 
 ### 5.22 Live AI smoke (Gemini)
@@ -640,6 +644,45 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - Кэш: 18 записей в `.solguard-cache/ai.json`; повторный `--ai-verify --ai-fix` с заведомо мёртвым base URL завершился успешно, то есть все ответы взяты из кэша.
 - Более крупные `gemini-3.8-flash`/`gemini-3.7-flash` периодически отдавали 503/TLS EOF на free tier; `3.1-flash-lite` оказался стабильным. Парсер корректно принял реальные ответы без markdown-обвязки.
 - Ключ не записан в репозиторий; после смоука его рекомендуется перевыпустить.
+
+### 5.23 Stage 8.1 — инкрементальный скан PR (`--git-diff`)
+
+- Новый модуль `src/git.rs`: системный `git` без libgit2. Сначала `rev-parse --show-toplevel`, затем `diff --unified=0 --no-color --no-ext-diff <rev>`.
+- Парсер понимает `@@ -old[,count] +new[,count] @@`, опущенный count (одна строка), `new_count == 0` (чистое удаление не даёт диапазона), `+++ /dev/null` и кавычки в путях.
+- Фильтр применяется в `engine.rs` после детекторов и AI, перед baseline и `Summary`: полная семантическая модель (remappings, наследование, модификаторы) строится как обычно.
+- Находка сохраняется при пересечении primary span или любого `secondary_spans` с изменённым диапазоном. Это ловит SOL-107, когда старый внешний вызов не менялся, а новая запись состояния добавлена ниже.
+- CLI: `scan . --git-diff <REV>`; поддерживаются `A..B` и `A...B`, потому что ревизия передаётся в `git diff` без изменений.
+- Action: новый input `diff_base` (по умолчанию пустой). При заданном значении добавляется `--git-diff "$diff_base"`; README показывает PR-пример с `fetch-depth: 0` и `github.event.pull_request.base.sha`.
+- Ошибки git (нет бинарника, не репозиторий, несуществующая ревизия) возвращают exit code `2`, а не пустой отчёт.
+- Тесты `tests/git_diff_cli.rs`: старый техдолг игнорируется, новый баг ловится, secondary-span сохраняет SOL-107, невалидный rev даёт exit 2. Плюс три unit-теста парсера диффа.
+
+### 5.24 Stage 8.2 — детекторы EVM 2026 (SOL-133..SOL-135)
+
+- **SOL-133 `unprotected-callback-or-hook`** (Critical, High/Medium): точные имена Uniswap v4 hooks/`unlockCallback`, Uniswap v3/Algebra/Pancake callbacks и flash-loan hooks. Срабатывает только для public/external не-view функций, которые пишут state/transient storage или делают внешний вызов, включая эффекты через internal-хелперы. Авторизация берётся из `has_auth_check` (модификаторы, включая унаследованные, и внутренние проверки). Явный `msg.sender`/`caller()` или `onlyPoolManager`/`onlyVault`/`onlyLendingPool` подавляют находку; вызов `verifyCallback`/`computeAddress` без явной проверки даёт Medium.
+- **SOL-134 `eip7702-broken-eoa-assumption`** (High, High/Medium): `msg.sender == tx.origin` в `require`/`assert` и `if ... revert`, плюс Yul `iszero(eq(caller(), origin()))`; `msg.sender.code.length == 0` и Yul `iszero(extcodesize(caller()))` дают Medium. SOL-115 больше не дублирует `msg.sender == tx.origin`, но по-прежнему ловит `tx.origin == owner`. Исключения: проверка целевого контракта, ERC1271/SignatureChecker и low-level call по `msg.sender`.
+- **SOL-135 `unsafe-permit-or-infinite-deadline`** (Medium, Medium/High): внешний `permit` с параметрами `v/r/s`/`signature` вне `try/catch`, после которого идёт `transferFrom`/`safeTransferFrom`/`deposit` и нет проверки `allowance`; отдельно — `type(uint256).max` или all-`f` hex в deadline/expiration/sigDeadline для swap/permit/struct-параметров.
+- Регистрация: 20 детекторов в `default_detectors`; precision-корпус (Uniswap v4, OZ, Solady) не даёт новых срабатываний.
+- Полевой прогон новых правил: OpenZeppelin v5 — 159 файлов, 0; Solady — 114, 0; Uniswap v3-periphery — 53, 3 Medium `SOL-133` (реальные `uniswapV3*Callback` с `CallbackValidation.verifyCallback`, без явного `msg.sender`); Uniswap v4-periphery — 69, 0 новых, CI по-прежнему 1 (`SOL-122`).
+- Тесты: 11 unit-тестов новых детекторов и 2 интеграционных `tests/evm2026_cli.rs` (split SOL-115/SOL-134, безопасные callback/bounded deadline). Итого 131 тест.
+
+### 5.25 Stage 8.3 — LSP-автофиксы (WorkspaceEdit)
+
+- `textDocument/codeAction` теперь возвращает до двух действий на диагностику: сначала автофикс с `"isPreferred": true`, затем suppress с `"isPreferred": false`. Оба содержат исходную диагностику в `diagnostics`.
+- SOL-115: если байтовый срез диагностики ровно `tx.origin`, TextEdit заменяет его на `msg.sender`. Заголовок `Replace tx.origin with msg.sender (SOL-115)`.
+- SOL-122: срез должен быть одиночным `<expr>.transfer(...)`/`.transferFrom(...)` без переносов строк, с балансом скобок и без Yul; замена — `require(<call>, "transfer failed")`, с сохранением `;`, если span покрывает statement.
+- SOL-104: то же для `.send(...)` с сообщением `"send failed"`.
+- Диапазоны диагностик и TextEdit теперь считаются из байтовых offset-ов с UTF-16 колонками, а не из 1-based character column.
+- `editors/vscode/extension.js`: `provideCodeActions` асинхронно запрашивает сервер, универсально мапит любой `edit.changes[uri]` в `vscode.WorkspaceEdit`, проставляет `isPreferred` и прикрепляет совпадающую диагностику; локальный suppress остаётся fallback-ом.
+- Тесты: 2 unit-теста (`single_call`, UTF-16 range) и 1 LSP integration test с SOL-115/122/104. Итого 134 теста.
+
+### 5.26 Stage 8.4 — гигиена, QA и v0.4.0
+
+- Корневой `test.sol` перенесён в `examples/demo_vulnerable.sol`; `solguard.toml` исключает `examples` из directory scan, а `contracts/Safe.sol` даёт чистый anchor для self-scan. `scan .` теперь 1 файл и 0 находок; прямой `scan examples/demo_vulnerable.sol` по-прежнему даёт 17 находок.
+- Версия `0.4.0` зафиксирована в `Cargo.toml`, `Cargo.lock`, `editors/vscode/package.json` и `action.yml`; добавлены `RELEASE_NOTES_v0.4.0.md` и обновлён README.
+- Финальная матрица: `fmt` pass, `clippy --all-targets` 0 warnings, `cargo test` 134 passed.
+- Полевой контроль на доступном 395-файловом корпусе (OZ v5, Uniswap v3/v4, Solady): `ci` ровно 1 (`SOL-122`), `default` 30, `audit` 31; новых high/CI FP от SOL-133..135 нет. Три Medium `SOL-133` в Uniswap v3 callback validators ожидаемы.
+- Собран `solguard-0.4.0.vsix` (5 файлов внутри, без Node/npm).
+- Merge `v0.4.0` → `main`, тег `v0.4.0`, release на 4 таргета и тестовый PR с `diff_base` — финальный live-прогон.
 
 ---
 
@@ -664,6 +707,10 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | 01.12 | Stage 7.3 — shim/cache/multi-root | Лексер-безопасный shim, `.solguard-cache/ai.json`, `--no-ai-cache`, `BTreeMap<PathBuf, WorkspaceState>` в LSP; 99 тестов |
 | 01.12 | Stage 7.4 — precision gate / VS Code | 4 negative fixtures, precision-gate test, VSIX 0.3.0, живая проверка диагностик/relatedInformation/Quick Fix, markdown-обёртки AI; 101 тест; GitHub live verified, DeepSeek blocked |
 | 01.12 | Stage 7.4b — CI precision cleanup | mocks/ext/wake path hygiene, proxy-aware SOL-105, Medium для explicit Yul pop, balance-snapshot и authorized execute; CI 22→1, default 40→27, audit 41→28; 111 тестов |
+| 01.12 | Stage 8.1 — incremental PR scan | `src/git.rs`, `--git-diff <REV>`, фильтр primary/secondary spans, `diff_base` в Action, 4 CLI-теста и 3 unit-теста парсера; 118 тестов |
+| 01.12 | Stage 8.2 — EVM 2026 detectors | SOL-133 callback/hook auth, SOL-134 EIP-7702 EOA assumptions (split from SOL-115), SOL-135 permit/deadline; 11 unit + 2 CLI теста; 131 тест |
+| 01.12 | Stage 8.3 — LSP autofixes | preferred WorkspaceEdit для SOL-115/122/104, UTF-16 ranges, универсальный маппинг в extension.js; 2 unit + 1 LSP тест; 134 теста |
+| 01.12 | Stage 8.4 — v0.4.0 release | demo в examples/, self-scan green, версия 0.4.0, RELEASE_NOTES, 134 теста, field ci=1, VSIX, merge/tag/release и diff_base PR |
 
 ---
 
@@ -673,17 +720,19 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 
 | Набор | Что проверяет | Тестов |
 | --- | --- | ---: |
-| Unit (`src`) | семантическая модель, 17 детекторов, fingerprint, HTML-конвертер, парсинг, LSP changes, VSIX ZIP, lexer-safe parser shim, Stage 7.1 guards, confidence, AI cache path, workspace/proxy/Yul-pop/balance-snapshot/authorized-execute heuristics | 74 |
+| Unit (`src`) | семантическая модель, 20 детекторов, fingerprint, HTML-конвертер, парсинг, LSP changes, VSIX ZIP, lexer-safe parser shim, Stage 7.1 guards, confidence, AI cache path, workspace/proxy/Yul-pop/balance-snapshot/authorized-execute heuristics, git diff parser, callback/EIP-7702/permit heuristics, LSP autofix ranges | 90 |
 | `ai_cli` | verify/deep/fix/poc, параллельный verify, retry 429, дисковый кэш, `--no-ai-cache` и markdown-обёртки через mock HTTP | 10 |
 | `baseline_cli` | сдвиг строк и пустые строки не воскрешают находки | 1 |
 | `cli` | форматы, exit codes, suppressions, правила, `--fail-on`, профили/`--min-confidence`, SARIF precision, Step 6.2 fixture | 9 |
 | `config_cli` | discovery, min severity, disabled rules, excludes, `profile` presets | 2 |
-| `lsp_cli` | framing, диагностика, relatedInformation, quick fix | 1 |
+| `git_diff_cli` | игнорирование старого техдолга, новая находка, пересечение по secondary span, невалидный rev | 4 |
+| `evm2026_cli` | SOL-133..135 end-to-end, split SOL-115/SOL-134, безопасные callback и bounded deadline | 2 |
+| `lsp_cli` | framing, диагностика, relatedInformation, suppress quick fix, preferred autofix для SOL-115/122/104 | 2 |
 | `lsp_workspace` | workspace root, VFS overlay, наследование из lib, watched config/remappings, multi-root и вложенные корни | 6 |
 | `onchain_cli` | Sourcify/Etherscan mocks, chain aliases, cache | 2 |
 | `precision_gate` | true-negative fixtures (Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate, balance snapshot), path hygiene, contextual Yul pop and authorized executor CI/audit splits | 4 |
 | `server_cli` | Studio assets, REST, report payload, call graph, confidence filter, AI action | 2 |
-| **Итого** | | **111** |
+| **Итого** | | **134** |
 
 ### 7.2 Проверки
 
@@ -691,7 +740,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | --- | --- |
 | `cargo fmt --all -- --check` | pass |
 | `cargo clippy --all-targets` | pass, 0 warnings |
-| `cargo test` | 111 passed, 0 failed |
+| `cargo test` | 134 passed, 0 failed |
 | `node --check src/ui/app.js` | pass |
 | `node --check editors/vscode/extension.js` | pass |
 | `package.json` parse | pass |
@@ -704,14 +753,14 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - `tests/fixtures/basic`: **17 находок** в `default`, 15 в `ci`, 17 в `audit`; 12 правил, `safe.sol` — 0 находок.
 - `tests/cases/step62.sol`: **7 находок**, все пять новых правил SOL-128–132.
 - SARIF: 17 results, 4 с `relatedLocations`; `properties.precision` принимает `high`/`medium`/`low` (на фикстуре — 16 high, 1 medium).
-- `test.sol`: 17 находок (7 critical, 8 high, 2 medium).
-- Markdown-отчёт для `test.sol`: 493 строки, 0 абсолютных путей.
+- `examples/demo_vulnerable.sol`: 17 находок (7 critical, 8 high, 2 medium).
+- Markdown-отчёт для `examples/demo_vulnerable.sol`: 493 строки, 0 абсолютных путей.
 - Foundry-фикстура: кросс-файловое наследование OpenZeppelin, remappings, Yul.
 - Синтетический прогон 120 файлов: около 0,10–0,13 с на debug-сборке.
 
 ### 7.4 Что покрыто тестами
 
-- позитивные и негативные сценарии всех 17 детекторов;
+- позитивные и негативные сценарии всех 20 детекторов;
 - native `transfer` vs ERC20;
 - `nonReentrant` и корректный CEI;
 - Yul `call`/`delegatecall`/`sstore`/`callvalue`;
@@ -754,7 +803,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 
 - Детекторы эвристические: это не формальная верификация. Перед production нужен ручной аудит.
 - AI-функции требуют API-ключ; тесты используют mock HTTP. Live smoke выполнен через Gemini 3.1 Flash Lite (OpenAI-совместимый endpoint), не через DeepSeek-специфичный API. Кэш не имеет TTL и не шифруется — это локальный артефакт проекта.
-- GitHub Action проверен live: релиз `v0.3.0` скачивается, SARIF загружается в Code Scanning, тестовый PR #1 проходит. Self-scan на `main` намеренно красный из-за уязвимого `test.sol`.
+- GitHub Action проверен live: релиз `v0.3.0` скачивается, SARIF загружается в Code Scanning, тестовый PR #1 проходит. Self-scan на `main` был красным из-за уязвимого `test.sol`; в v0.4.0 demo перенесён в `examples/` и self-scan зелёный.
 - VS Code проверен живьём: VSIX 0.3.0 установлен, диагностики/relatedInformation/Quick Fix подтверждены в реальном окне.
 - Studio проверена в реальном браузере: 60-узловой граф, wheel zoom, drag pan, reset и открытие audit report. Нативный диалог печати/сохранения PDF не автоматизировался; наличие и структура `@media print` проверены.
 - Парсер может не поддерживать отдельные экзотические конструкции Solidity; для них будет ошибка парсинга, а не молчаливый пропуск.
@@ -779,7 +828,7 @@ cargo +stable-x86_64-pc-windows-gnu build --release
 ### Сканирование
 
 ```powershell
-cargo run --quiet -- scan test.sol --format pretty
+cargo run --quiet -- scan examples/demo_vulnerable.sol --format pretty
 cargo run --quiet -- scan . --format json
 cargo run --quiet -- scan . --format sarif > results.sarif
 cargo run --quiet -- scan . --format markdown > audit-report.md
@@ -847,7 +896,7 @@ git push -u origin main --tags
 За время работы проект прошёл путь от базового CLI-анализатора до законченной экосистемы:
 
 - собственный семантический анализ Solidity без `solc`;
-- 17 детекторов с положительными и отрицательными тестами;
+- 20 детекторов с положительными и отрицательными тестами;
 - workspace-разрешение импортов, наследования и remappings;
 - Yul/inline assembly, включая EIP-1153 `tstore`/`tload`;
 - лексер-безопасный shim для зарезервированных слов;
@@ -862,7 +911,7 @@ git push -u origin main --tags
 - precision-gate на Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate и path hygiene;
 - GitHub Action с checksum-загрузкой релиза, SARIF и `fail_on`;
 - release workflow на четыре target с `SHA256SUMS`;
-- 111 тестов, чистые `fmt`/`clippy`, проверенные JS и YAML.
+- 134 тестов, чистые `fmt`/`clippy`, проверенные JS и YAML.
 
 Stage 7.4 закрыт для локальной, GitHub- и live AI-части: precision-gate, CI-зачистка 22→1, release/VSIX 0.3.0, зелёная release-матрица на 4 таргета, Code Scanning, живая проверка VS Code и Gemini live smoke выполнены. Единственная оставшаяся high-confidence CI-находка — `SOL-122` в `PermissionedPositionManager._sweep` (намеренно оставлена как реальный пропущенный SafeERC20).
 
@@ -878,8 +927,11 @@ solguard/
 ├── README.md
 ├── SOLGUARD_REPORT.md
 ├── RELEASE_NOTES_v0.3.0.md
+├── RELEASE_NOTES_v0.4.0.md
 ├── STAGE6_REPORT.md
-├── test.sol
+├── solguard.toml
+├── contracts/Safe.sol
+├── examples/demo_vulnerable.sol
 ├── .github/workflows/solguard-action.yml
 ├── .github/workflows/release.yml
 ├── editors/vscode/

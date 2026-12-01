@@ -5,33 +5,33 @@ Semantic static analyzer for Solidity, written in Rust. It parses source with
 intra-contract call graph, resolves Foundry/Hardhat imports and inheritance, and
 reports findings with `ariadne`, JSON, SARIF v2.1.0, or client-ready Markdown.
 
-## Field results (v0.3.0)
+## Field results (v0.4.0)
 
-Control run on the same 495-file corpus (OpenZeppelin v5, Uniswap v3/v4
-periphery, Solady) with `--include-libs`, no parser panics:
+Control runs with `--include-libs`, no parser panics:
 
-| Run | Findings |
-| --- | ---: |
-| v0.2.0 baseline | 114 (111 classified FP) |
-| v0.3.0 `default` (medium/medium) | **27** |
-| v0.3.0 `ci` (high/high) | **1** |
-| v0.3.0 `audit` (low/low) | **28** |
+| Corpus | `default` (medium/medium) | `ci` (high/high) | `audit` (low/low) |
+| --- | ---: | ---: | ---: |
+| v0.3.0, 495 files | 27 | **1** | 28 |
+| v0.4.0, 395 files | 30 | **1** | 31 |
 
-The default profile is **−76%** versus the v0.2.0 baseline; the CI profile is
+The v0.4.0 delta is three Medium `SOL-133` findings in Uniswap v3-periphery
+callback validators (`CallbackValidation.verifyCallback` without an explicit
+`msg.sender` check); they are not CI-blocking. The only CI finding remains the
+intentional `PermissionedPositionManager._sweep` unchecked ERC20 transfer.
+The default profile is **−74%** versus the v0.2.0 baseline; the CI profile is
 **−99%**. The original Stage 7.1 triage of 41 findings classified 26 as false
 positives, 15 as context-dependent/trusted-call patterns, and 0 as confirmed
 exploits. The 22-finding CI dump was then reduced to **1** by workspace path
 hygiene, proxy-aware delegatecall handling, confidence tuning for explicit Yul
 `pop(call(...))`, the local balance-snapshot rule, and the authorized
-ERC6551-style executor rule. The remaining CI finding is the intentional
-`PermissionedPositionManager._sweep` unchecked ERC20 transfer.
-`tests/precision_gate.rs` locks all reduced patterns in.
+ERC6551-style executor rule. `tests/precision_gate.rs` locks all reduced
+patterns in.
 
 ## Build and run
 
 ```powershell
 cargo build
-cargo run --quiet -- scan test.sol --format pretty
+cargo run --quiet -- scan examples/demo_vulnerable.sol --format pretty
 ```
 
 Foundry/Hardhat workspace:
@@ -59,6 +59,8 @@ Options:
   defaults to `high`).
 - `--include-libs` — include `lib/` and `node_modules/` files in the report.
 - `--include-tests` — include test/script files.
+- `--git-diff <REV>` — report only findings whose primary or related span
+  touches a line changed by `git diff <REV>` (see below).
 - `--save-baseline <FILE>` — save current findings as a baseline.
 - `--baseline <FILE>` — hide findings already present in a baseline.
 - `--ai-verify`, `--ai-deep`, `--ai-fix`, `--ai-poc`, `--ai-model`,
@@ -91,6 +93,35 @@ so adding blank lines or moving code above a finding does not resurrect it:
 cargo run --quiet -- scan . --save-baseline solguard-baseline.json
 cargo run --quiet -- scan . --baseline solguard-baseline.json
 ```
+
+## Incremental PR scans (`--git-diff`)
+
+`--git-diff <REV>` keeps the full semantic model — imports, inheritance,
+modifiers and cross-file calls are still resolved for every file — and filters
+the findings only after detection. It runs:
+
+```text
+git -C <project> rev-parse --show-toplevel
+git -C <git-root> diff --unified=0 --no-color --no-ext-diff <REV>
+```
+
+Only findings whose primary span (`line..=end_line`) or a related span (for
+example the state write in SOL-107) intersects a changed range survive. Hunks
+that only delete lines contribute no range, so removing dead code does not
+resurrect old findings on neighbouring lines. `A..B` and `A...B` revisions work
+because they are passed to `git diff` unchanged.
+
+```powershell
+# Local: uncommitted changes and staged files versus HEAD
+cargo run --quiet -- scan . --git-diff HEAD
+
+# Pull request: everything the branch adds versus its merge base
+cargo run --quiet -- scan . --git-diff origin/main...HEAD --fail-on high
+```
+
+A missing git binary, a directory outside a repository, or an unknown revision
+exits with code `2`; it never silently reports zero findings. Untracked files
+are not part of `git diff` until they are staged.
 
 ## On-chain contracts
 
@@ -158,7 +189,7 @@ The semantic layer walks `Statement::Assembly` and models:
 | --- | --- | --- | --- |
 | SOL-105 | `unprotected-selfdestruct-or-delegatecall` | Critical | unprotected `selfdestruct`/`delegatecall` to a parameter/mutable-state/caller-controlled target, including Yul |
 | SOL-107 | `reentrancy-state-change` | Critical | CEI violation: state write after an external call, directly or through the call graph; view/static calls and custom storage lock/unlock guards are ignored |
-| SOL-115 | `tx-origin-authorization` | Critical | `tx.origin` in `require`/`assert`, `if`/loop conditions, or comparisons |
+| SOL-115 | `tx-origin-authorization` | Critical | `tx.origin` in `require`/`assert`, `if`/loop conditions, or comparisons; `msg.sender == tx.origin` is routed to SOL-134 instead |
 | SOL-104 | `unchecked-low-level-call` | High | ignored Solidity or Yul low-level call result; Yul precompiles and calls whose return data is observed are excluded, remaining staticcalls are Low |
 | SOL-120 | `msg-value-in-loop` | High | `msg.value`/`callvalue()` in a loop or in an internal function called from a loop |
 | SOL-121 | `divide-before-multiply` | Medium | integer division before multiplication, ignoring constant-only math |
@@ -173,6 +204,9 @@ The semantic layer walks `Statement::Assembly` and models:
 | SOL-130 | `storage-collision-upgradeable` | Critical | upgradeable base without a final `uint256[N] private __gap`, malformed gap order, or unprotected `_authorizeUpgrade`; abstract/leaf/mock bases are skipped |
 | SOL-131 | `transient-storage-not-cleared` | High | public `tstore` writes without a final zero write, leaking state across multicall calls |
 | SOL-132 | `erc4626-inflation-or-rounding` | High | direct `balanceOf(address(this))` share pricing without virtual offsets, or user-favouring withdraw/redeem rounding |
+| SOL-133 | `unprotected-callback-or-hook` | Critical | exposed Uniswap v3/v4, Algebra/Pancake callback or flash-loan hook with a state write/external call and no `msg.sender`/modifier/validator check |
+| SOL-134 | `eip7702-broken-eoa-assumption` | High | `msg.sender == tx.origin` or `msg.sender.code.length == 0` as an EOA check; Yul `caller()`/`origin()`/`extcodesize` equivalents |
+| SOL-135 | `unsafe-permit-or-infinite-deadline` | Medium | external `permit` outside `try/catch` followed by `transferFrom`/`deposit`, or `type(uint256).max` deadline passed to a swap/permit |
 
 ## Inline suppressions
 
@@ -218,8 +252,10 @@ resolution checks the overlay before the filesystem.
 Library ASTs under `lib/` and `node_modules/` are parsed once at startup and
 reused; `didChange` reparses the active buffer and rebuilds only its import
 chain. Diagnostics are published on open/change/save (including
-`relatedInformation`), with a quick fix that inserts
-`// solguard-disable-next-line <RULE_ID>`. `workspace/didChangeWatchedFiles`
+`relatedInformation`), with preferred code actions: replace `tx.origin` with
+`msg.sender` for SOL-115, wrap `transfer`/`transferFrom`/`send` in `require(...)`
+for SOL-122/SOL-104, and a fallback `// solguard-disable-next-line <RULE_ID>`
+suppression action. `workspace/didChangeWatchedFiles`
 reloads configuration and re-analysis without restarting the server when
 `solguard.toml`, `foundry.toml` or `remappings.txt` changes.
 
@@ -230,7 +266,7 @@ Code, press F5, and set `solguard.executable` to the built `analyzer` binary.
 
 ## GitHub Action
 
-Live release: <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v0.3.0>.
+Live release: <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v0.4.0>.
 The composite action in `action.yml` downloads the matching release archive
 (verifying `SHA256SUMS`), scans the target, uploads SARIF to GitHub Code
 Scanning, and only then fails the job when findings reach `fail_on`:
@@ -242,19 +278,27 @@ permissions:
 
 steps:
   - uses: actions/checkout@v4
+    with:
+      fetch-depth: 0
   - uses: owner/solguard@v1
     with:
       path: .
       profile: default
       fail_on: high
       sarif_file: solguard.sarif
+      diff_base: ${{ github.event.pull_request.base.sha }}
 ```
+
+`diff_base` is empty by default (full scan). When set, the action passes
+`--git-diff "$diff_base"` to the analyzer, so a PR only fails on findings that
+touch changed lines. Use `fetch-depth: 0` so the base SHA is available locally.
 
 Inputs: `path` (default `.`), `profile` (default `ci`; empty disables the
 preset), `min_severity` (default empty; uses the profile), `min_confidence`
 (default empty; uses the profile), `fail_on` (default `high`; use `none` for
 SARIF-only), `sarif_file` (default `solguard.sarif`), `version` (default
-`latest`), `repository`, and `args` for extra `scan` flags.
+`latest`), `repository`, `diff_base` (default empty; enables `--git-diff`), and
+`args` for extra `scan` flags.
 `build_from_source: true` is an optional fallback that compiles the analyzer
 instead of downloading a release. SARIF is always uploaded before the final
 threshold check.
@@ -269,11 +313,11 @@ threshold check.
 - `aarch64-apple-darwin`.
 
 It publishes `SHA256SUMS` plus `solguard-<version>.vsix`. The release body comes
-from `RELEASE_NOTES_<tag>.md` (for example `RELEASE_NOTES_v0.3.0.md`). The VSIX is
+from `RELEASE_NOTES_<tag>.md` (for example `RELEASE_NOTES_v0.4.0.md`). The VSIX is
 assembled by the dependency-free `package-vsix` command:
 
 ```powershell
-cargo run --quiet -- package-vsix --source editors/vscode --output solguard-0.3.0.vsix
+cargo run --quiet -- package-vsix --source editors/vscode --output solguard-0.4.0.vsix
 ```
 
 The command writes a normal ZIP/VSIX with `[Content_Types].xml`,
@@ -281,14 +325,16 @@ The command writes a normal ZIP/VSIX with `[Content_Types].xml`,
 are not required. Install it with:
 
 ```powershell
-code --install-extension solguard-0.3.0.vsix
+code --install-extension solguard-0.4.0.vsix
 ```
 
 The extension passes every VS Code workspace folder to the multi-root LSP and
-supports diagnostics, related information and `solguard-disable-next-line`
-quick fixes. VSIX 0.3.0 was verified in VS Code 1.147.0 on a reentrancy +
-`tx.origin` fixture: both diagnostics appeared, SOL-107 exposed related
-information, and both quick fixes were offered.
+supports diagnostics, related information, preferred autofixes and
+`solguard-disable-next-line` quick fixes. It maps any LSP `edit.changes[uri]`
+into a `vscode.WorkspaceEdit` and propagates `isPreferred`. VSIX 0.4.0 was
+verified in VS Code 1.147.0 on a reentrancy + `tx.origin` fixture: both
+diagnostics appeared, SOL-107 exposed related information, and both quick fixes
+were offered.
 
 ## Optional AI audit (DeepSeek)
 
@@ -305,8 +351,8 @@ Then:
 ```powershell
 cargo run --quiet -- scan . --ai-verify
 cargo run --quiet -- scan . --ai-deep
-cargo run --quiet -- scan test.sol --ai-fix
-cargo run --quiet -- scan test.sol --ai-poc
+cargo run --quiet -- scan examples/demo_vulnerable.sol --ai-fix
+cargo run --quiet -- scan examples/demo_vulnerable.sol --ai-poc
 ```
 
 - `--ai-verify` sends a compact function/call-graph/state context per finding,

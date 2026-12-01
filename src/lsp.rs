@@ -15,6 +15,7 @@ use crate::ai::AiOptions;
 use crate::config::{Profile, SolguardConfig};
 use crate::detector::{Confidence, Finding, Severity};
 use crate::engine::{self, ScanConfig};
+use crate::source;
 use crate::workspace::{self, AstCache, SourceOverlay, Workspace};
 
 pub fn run() -> Result<()> {
@@ -533,7 +534,7 @@ impl ServerState {
                         document
                             .findings
                             .iter()
-                            .map(|finding| diagnostic(uri, finding))
+                            .map(|finding| diagnostic(uri, finding, &document.source))
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default();
@@ -610,6 +611,7 @@ fn offline_config(
         include_tests: false,
         baseline: None,
         save_baseline: None,
+        git_diff: None,
         ai: AiOptions {
             verify: false,
             deep: false,
@@ -623,7 +625,7 @@ fn offline_config(
     }
 }
 
-fn diagnostic(uri: &str, finding: &Finding) -> Value {
+fn diagnostic(uri: &str, finding: &Finding, source: &str) -> Value {
     let severity = match finding.severity {
         Severity::Critical | Severity::High => 1,
         Severity::Medium => 2,
@@ -636,7 +638,7 @@ fn diagnostic(uri: &str, finding: &Finding) -> Value {
             json!({
                 "location": {
                     "uri": uri,
-                    "range": lsp_range(span.line, span.column, span.end_line, span.end_column),
+                    "range": lsp_range_from_bytes(source, span.byte_offset, span.byte_end),
                 },
                 "message": span.message,
             })
@@ -644,7 +646,7 @@ fn diagnostic(uri: &str, finding: &Finding) -> Value {
         .collect::<Vec<_>>();
 
     let mut diagnostic = json!({
-        "range": lsp_range(finding.line, finding.column, finding.end_line, finding.end_column),
+        "range": lsp_range_from_bytes(source, finding.byte_offset, finding.byte_end),
         "severity": severity,
         "code": finding.rule_id,
         "source": "solguard",
@@ -659,14 +661,28 @@ fn diagnostic(uri: &str, finding: &Finding) -> Value {
     diagnostic
 }
 
-fn lsp_range(line: usize, column: usize, end_line: usize, end_column: usize) -> Value {
+/// Converts a UTF-8 byte range into an LSP range with UTF-16 columns.
+fn lsp_range_from_bytes(source: &str, start: usize, end: usize) -> Value {
+    let start = source::floor_boundary(source, start.min(source.len()));
+    let end = source::floor_boundary(source, end.min(source.len()).max(start));
+    let (start_line, start_character) = utf16_position(source, start);
+    let (end_line, end_character) = utf16_position(source, end);
     json!({
-        "start": { "line": line.saturating_sub(1), "character": column.saturating_sub(1) },
-        "end": {
-            "line": end_line.saturating_sub(1),
-            "character": end_column.saturating_sub(1),
-        }
+        "start": { "line": start_line, "character": start_character },
+        "end": { "line": end_line, "character": end_character }
     })
+}
+
+fn utf16_position(source: &str, byte: usize) -> (usize, usize) {
+    let byte = source::floor_boundary(source, byte);
+    let before = &source[..byte];
+    let line = before.bytes().filter(|value| *value == b'\n').count();
+    let line_start = before.rfind('\n').map(|index| index + 1).unwrap_or(0);
+    let character = source[line_start..byte]
+        .chars()
+        .map(char::len_utf16)
+        .sum::<usize>();
+    (line, character)
 }
 
 fn publish(writer: &mut impl Write, uri: &str, diagnostics: &[Value]) -> Result<()> {
@@ -707,38 +723,209 @@ fn code_actions(message: &Value, documents: &HashMap<String, Document>) -> Vec<V
         if line < start.min(end) || line > start.max(end) {
             continue;
         }
-        if !seen.insert((line, finding.rule_id.clone())) {
+        if !seen.insert((line, finding.column, finding.rule_id.clone())) {
             continue;
         }
-        let original = document.source.lines().nth(line).unwrap_or_default();
-        let indent = original
-            .chars()
-            .take_while(|character| character.is_whitespace())
-            .collect::<String>();
-        let comment = format!(
-            "{indent}// solguard-disable-next-line {}\n",
-            finding.rule_id
-        );
-        let mut changes = serde_json::Map::new();
-        changes.insert(
-            uri.to_owned(),
-            json!([{
-                "range": {
-                    "start": { "line": line, "character": 0 },
-                    "end": { "line": line, "character": 0 }
-                },
-                "newText": comment
-            }]),
-        );
-        actions.push(json!({
-            "title": format!("Suppress {} with solguard-disable-next-line", finding.rule_id),
-            "kind": "quickfix",
-            "edit": {
-                "changes": Value::Object(changes)
-            }
-        }));
+
+        let diagnostic = diagnostic(uri, finding, &document.source);
+        if let Some(action) = autofix_action(uri, finding, &document.source, &diagnostic) {
+            actions.push(action);
+        }
+        actions.push(suppress_action(uri, finding, &document.source, &diagnostic));
     }
     actions
+}
+
+fn autofix_action(uri: &str, finding: &Finding, source: &str, diagnostic: &Value) -> Option<Value> {
+    let slice = source.get(finding.byte_offset..finding.byte_end)?;
+    let (title, new_text) = match finding.rule_id.as_str() {
+        "SOL-115" if slice.trim() == "tx.origin" => (
+            "Replace tx.origin with msg.sender (SOL-115)".to_owned(),
+            "msg.sender".to_owned(),
+        ),
+        "SOL-122" => {
+            let call = single_call(slice, &["transfer", "transferFrom"])?;
+            let suffix = if slice.trim_end().ends_with(';') {
+                ";"
+            } else {
+                ""
+            };
+            (
+                "Wrap unchecked call in require(...) (SOL-122)".to_owned(),
+                format!("{}{suffix}", wrap_call(&call, "transfer failed")),
+            )
+        }
+        "SOL-104" => {
+            let call = single_call(slice, &["send"])?;
+            let suffix = if slice.trim_end().ends_with(';') {
+                ";"
+            } else {
+                ""
+            };
+            (
+                "Wrap unchecked call in require(...) (SOL-104)".to_owned(),
+                format!("{}{suffix}", wrap_call(&call, "send failed")),
+            )
+        }
+        _ => return None,
+    };
+
+    let range = lsp_range_from_bytes(source, finding.byte_offset, finding.byte_end);
+    let mut changes = serde_json::Map::new();
+    changes.insert(
+        uri.to_owned(),
+        json!([{ "range": range, "newText": new_text }]),
+    );
+    Some(json!({
+        "title": title,
+        "kind": "quickfix",
+        "isPreferred": true,
+        "diagnostics": [diagnostic.clone()],
+        "edit": {
+            "changes": Value::Object(changes)
+        }
+    }))
+}
+
+fn suppress_action(uri: &str, finding: &Finding, source: &str, diagnostic: &Value) -> Value {
+    let line = finding.line.saturating_sub(1);
+    let original = source.lines().nth(line).unwrap_or_default();
+    let indent = original
+        .chars()
+        .take_while(|character| character.is_whitespace())
+        .collect::<String>();
+    let comment = format!(
+        "{indent}// solguard-disable-next-line {}\n",
+        finding.rule_id
+    );
+    let mut changes = serde_json::Map::new();
+    changes.insert(
+        uri.to_owned(),
+        json!([{
+            "range": {
+                "start": { "line": line, "character": 0 },
+                "end": { "line": line, "character": 0 }
+            },
+            "newText": comment
+        }]),
+    );
+    json!({
+        "title": format!("Suppress {} with solguard-disable-next-line", finding.rule_id),
+        "kind": "quickfix",
+        "isPreferred": false,
+        "diagnostics": [diagnostic.clone()],
+        "edit": {
+            "changes": Value::Object(changes)
+        }
+    })
+}
+
+/// Returns the exact call expression when `slice` is one complete
+/// `<expr>.<method>(...)` call, optionally followed by one statement semicolon.
+fn single_call(slice: &str, methods: &[&str]) -> Option<String> {
+    if slice.contains('\n') || slice.contains('\r') {
+        return None;
+    }
+
+    let trimmed = slice.trim();
+    let body = trimmed.strip_suffix(';').unwrap_or(trimmed).trim_end();
+    if body.is_empty() || body.contains(';') {
+        return None;
+    }
+
+    methods
+        .iter()
+        .find(|method| top_level_call_end(body, method).is_some())
+        .map(|_| body.to_owned())
+}
+
+fn top_level_call_end(text: &str, method: &str) -> Option<usize> {
+    let needle = format!(".{method}(");
+    let mut depth = 0i32;
+    let mut quote = None;
+    let mut escaped = false;
+    let mut index = 0;
+
+    while index < text.len() {
+        let character = text[index..].chars().next()?;
+        if let Some(active) = quote {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == active {
+                quote = None;
+            }
+            index += character.len_utf8();
+            continue;
+        }
+
+        match character {
+            '"' | '\'' => quote = Some(character),
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+
+        if depth == 0 && text[index..].starts_with(&needle) {
+            let open = index + needle.len() - 1;
+            let close = matching_paren(text, open)?;
+            return text[close + 1..].trim().is_empty().then_some(index);
+        }
+
+        index += character.len_utf8();
+    }
+
+    None
+}
+
+fn matching_paren(text: &str, open: usize) -> Option<usize> {
+    let mut depth = 0i32;
+    let mut quote = None;
+    let mut escaped = false;
+    let mut index = open;
+
+    while index < text.len() {
+        let character = text[index..].chars().next()?;
+        if let Some(active) = quote {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == active {
+                quote = None;
+            }
+            index += character.len_utf8();
+            continue;
+        }
+
+        match character {
+            '"' | '\'' => quote = Some(character),
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(index);
+                }
+                if depth < 0 {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        index += character.len_utf8();
+    }
+
+    None
+}
+
+fn wrap_call(call: &str, message: &str) -> String {
+    format!("require({call}, \"{message}\")")
 }
 
 fn initialize_roots(params: Option<&Value>) -> Vec<PathBuf> {
@@ -970,7 +1157,35 @@ fn respond_error(writer: &mut impl Write, id: Value, code: i64, message: &str) -
 mod tests {
     use serde_json::json;
 
-    use super::{apply_content_changes, percent_decode, position_offset};
+    use super::{
+        apply_content_changes, lsp_range_from_bytes, percent_decode, position_offset, single_call,
+    };
+
+    #[test]
+    fn lsp_ranges_use_utf16_columns() {
+        let source = "contract A {\n    string s = \"😀\"; uint256 x;\n}\n";
+        let start = source.find('😀').expect("emoji");
+        let range = lsp_range_from_bytes(source, start, start + '😀'.len_utf8());
+        assert_eq!(range["start"]["line"], 1);
+        assert_eq!(range["start"]["character"], 16);
+        assert_eq!(range["end"]["line"], 1);
+        assert_eq!(range["end"]["character"], 18);
+    }
+
+    #[test]
+    fn recognizes_only_complete_single_call_expressions() {
+        assert_eq!(
+            single_call("token.transfer(to, amount);", &["transfer"]).as_deref(),
+            Some("token.transfer(to, amount)")
+        );
+        assert_eq!(
+            single_call("to.send(1 ether);", &["send"]).as_deref(),
+            Some("to.send(1 ether)")
+        );
+        assert!(single_call("token.transfer(to, amount) + 1", &["transfer"]).is_none());
+        assert!(single_call("token\n.transfer(to, amount)", &["transfer"]).is_none());
+        assert!(single_call("foo(token.transfer(to, amount))", &["transfer"]).is_none());
+    }
 
     #[test]
     fn applies_full_and_incremental_content_changes() {

@@ -32,7 +32,7 @@ inputs:
     required: false
     default: solguard.sarif
   version:
-    description: Release tag to download (for example v0.3.0), or latest
+    description: Release tag to download (for example v0.4.0), or latest
     required: false
     default: latest
   repository:
@@ -45,6 +45,10 @@ inputs:
     default: "false"
   args:
     description: Extra arguments passed to the analyzer scan command
+    required: false
+    default: ""
+  diff_base:
+    description: Git revision to diff against; only findings on changed lines are reported
     required: false
     default: ""
 
@@ -155,6 +159,7 @@ runs:
         INPUT_FAIL: ${{ inputs.fail_on }}
         INPUT_SARIF: ${{ inputs.sarif_file }}
         INPUT_ARGS: ${{ inputs.args }}
+        INPUT_DIFF: ${{ inputs.diff_base }}
         BIN_DOWNLOAD: ${{ steps.download.outputs.binary }}
         BIN_BUILD: ${{ steps.compile.outputs.binary }}
         STATUS_FILE: ${{ runner.temp }}/solguard-exit-code
@@ -171,6 +176,7 @@ runs:
         if [ -n "$INPUT_PROFILE" ]; then COMMAND+=(--profile "$INPUT_PROFILE"); fi
         if [ -n "$INPUT_MIN" ]; then COMMAND+=(--min-severity "$INPUT_MIN"); fi
         if [ -n "$INPUT_CONFIDENCE" ]; then COMMAND+=(--min-confidence "$INPUT_CONFIDENCE"); fi
+        if [ -n "$INPUT_DIFF" ]; then COMMAND+=(--git-diff "$INPUT_DIFF"); fi
         set +e
         "${COMMAND[@]}" $INPUT_ARGS > "$INPUT_SARIF"
         STATUS=$?

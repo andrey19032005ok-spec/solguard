@@ -203,6 +203,58 @@ function start() {
     });
 }
 
+function toCodeAction(item, diagnostics) {
+  const action = new vscode.CodeAction(
+    item.title || "SolGuard quick fix",
+    vscode.CodeActionKind.QuickFix
+  );
+  action.isPreferred = Boolean(item.isPreferred);
+  if (item.edit && item.edit.changes) {
+    action.edit = new vscode.WorkspaceEdit();
+    for (const [uriText, edits] of Object.entries(item.edit.changes)) {
+      const uri = vscode.Uri.parse(uriText);
+      for (const edit of Array.isArray(edits) ? edits : []) {
+        action.edit.replace(uri, toRange(edit.range), edit.newText ?? "");
+      }
+    }
+  }
+  const source = item.diagnostics?.[0];
+  if (source && source.code !== undefined && source.range) {
+    const match = diagnostics.find(
+      (diagnostic) =>
+        String(diagnostic.code) === String(source.code) &&
+        diagnostic.range.isEqual(toRange(source.range))
+    );
+    if (match) action.diagnostics = [match];
+  }
+  return action;
+}
+
+function localSuppressActions(document, range, context) {
+  const actions = [];
+  for (const diagnostic of context.diagnostics) {
+    if (diagnostic.source !== "solguard" || !diagnostic.code) continue;
+    if (!diagnostic.range.intersection(range) && !diagnostic.range.contains(range.start)) continue;
+    const line = diagnostic.range.start.line;
+    const lineText = document.lineAt(line).text;
+    const indent = (/^\s*/.exec(lineText) || [""])[0];
+    const action = new vscode.CodeAction(
+      `Suppress ${diagnostic.code} with solguard-disable-next-line`,
+      vscode.CodeActionKind.QuickFix
+    );
+    action.edit = new vscode.WorkspaceEdit();
+    action.edit.insert(
+      document.uri,
+      new vscode.Position(line, 0),
+      `${indent}// solguard-disable-next-line ${diagnostic.code}\n`
+    );
+    action.diagnostics = [diagnostic];
+    action.isPreferred = false;
+    actions.push(action);
+  }
+  return actions;
+}
+
 function activate(context) {
   diagnostics = vscode.languages.createDiagnosticCollection("solguard");
   context.subscriptions.push(diagnostics);
@@ -260,29 +312,26 @@ function activate(context) {
     vscode.languages.registerCodeActionsProvider(
       { language: "solidity", scheme: "file" },
       {
-        provideCodeActions(document, range, context) {
-          const actions = [];
-          for (const diagnostic of context.diagnostics) {
-            if (diagnostic.source !== "solguard" || !diagnostic.code) continue;
-            if (!diagnostic.range.intersection(range) && !diagnostic.range.contains(range.start)) continue;
-            const line = diagnostic.range.start.line;
-            const lineText = document.lineAt(line).text;
-            const indent = (/^\s*/.exec(lineText) || [""])[0];
-            const action = new vscode.CodeAction(
-              `Suppress ${diagnostic.code} with solguard-disable-next-line`,
-              vscode.CodeActionKind.QuickFix
-            );
-            action.edit = new vscode.WorkspaceEdit();
-            action.edit.insert(
-              document.uri,
-              new vscode.Position(line, 0),
-              `${indent}// solguard-disable-next-line ${diagnostic.code}\n`
-            );
-            action.diagnostics = [diagnostic];
-            action.isPreferred = false;
-            actions.push(action);
+        async provideCodeActions(document, range, context) {
+          const fallback = () => localSuppressActions(document, range, context);
+          if (!ready) return fallback();
+          try {
+            const result = await sendRequest("textDocument/codeAction", {
+              textDocument: { uri: document.uri.toString() },
+              range: {
+                start: { line: range.start.line, character: range.start.character },
+                end: { line: range.end.line, character: range.end.character }
+              },
+              context: { diagnostics: [] }
+            });
+            const actions = Array.isArray(result)
+              ? result.map((item) => toCodeAction(item, context.diagnostics))
+              : [];
+            return actions.length ? actions : fallback();
+          } catch (error) {
+            console.error("solguard: codeAction failed", error);
+            return fallback();
           }
-          return actions;
         }
       },
       { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }

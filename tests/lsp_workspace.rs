@@ -332,8 +332,9 @@ fn watched_config_reloads_disabled_rules_without_restart() {
         &vault,
         r#"pragma solidity ^0.8.20;
 contract Vault {
+    address owner;
     function auth() external view {
-        require(tx.origin == msg.sender, "bad auth");
+        require(tx.origin == owner, "bad auth");
     }
 }"#,
     )
