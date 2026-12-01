@@ -272,7 +272,7 @@ from `RELEASE_NOTES_<tag>.md` (for example `RELEASE_NOTES_v0.3.0.md`). The VSIX 
 assembled by the dependency-free `package-vsix` command:
 
 ```powershell
-cargo run --quiet -- package-vsix --source editors/vscode --output solguard-0.3.0.vsix
+cargo run --quiet -- package-vsix --source editors/vscode --output solguard-0.4.0.vsix
 ```
 
 The command writes a normal ZIP/VSIX with `[Content_Types].xml`,
@@ -280,7 +280,7 @@ The command writes a normal ZIP/VSIX with `[Content_Types].xml`,
 are not required. Install it with:
 
 ```powershell
-code --install-extension solguard-0.3.0.vsix
+code --install-extension solguard-0.4.0.vsix
 ```
 
 The extension passes every VS Code workspace folder to the multi-root LSP and
