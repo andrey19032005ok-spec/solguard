@@ -14,7 +14,7 @@
 
 SolGuard — локальный анализатор безопасности Solidity-контрактов, написанный на Rust. Он не требует `solc`, Node.js или сторонних сервисов: исходники парсятся через `solang-parser`, после чего собственный семантический слой строит модель контрактов, функций, состояния, наследования и графа вызовов. На этой модели работают 17 детекторов уязвимостей.
 
-Практически работа включала: проектирование архитектуры и модели данных, реализацию парсера/семантики/графа вызовов, написание 17 детекторов с негативными тестами, интеграцию AI и on-chain источников, разработку Studio и отчётности, создание LSP/VS Code/GitHub Action, workspace-режим LSP с VFS и AST-кэшем, поддержку EIP-1153 и современных DeFi-интерфейсов, релизные бинарники, `--fail-on`, VSIX-упаковку, полевой стресс-тест, батчинг AI, хирургическую зачистку FP Stage 7.1, ось уверенности и профили `ci`/`default`/`audit` Stage 7.2, лексер-безопасный shim, дисковый AI-кэш и multi-root LSP Stage 7.3, precision-gate, CI-зачистку 22→1 и живую проверку VS Code Stage 7.4, а также финальную проверку сборки, линтеров и 110 тестов.
+Практически работа включала: проектирование архитектуры и модели данных, реализацию парсера/семантики/графа вызовов, написание 17 детекторов с негативными тестами, интеграцию AI и on-chain источников, разработку Studio и отчётности, создание LSP/VS Code/GitHub Action, workspace-режим LSP с VFS и AST-кэшем, поддержку EIP-1153 и современных DeFi-интерфейсов, релизные бинарники, `--fail-on`, VSIX-упаковку, полевой стресс-тест, батчинг AI, хирургическую зачистку FP Stage 7.1, ось уверенности и профили `ci`/`default`/`audit` Stage 7.2, лексер-безопасный shim, дисковый AI-кэш и multi-root LSP Stage 7.3, precision-gate, CI-зачистку 22→1, живую проверку VS Code и GitHub rollout Stage 7.4, а также финальную проверку сборки, линтеров и 111 тестов.
 
 Вокруг ядра построена полноценная экосистема:
 
@@ -28,17 +28,17 @@ SolGuard — локальный анализатор безопасности So
 - персистентный AI-кэш `.solguard-cache/ai.json` для verify/fix/poc;
 - precision-gate на реальных FP-паттернах (Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate, balance snapshot, authorized execute, mocks/ext/wake);
 - composite GitHub Action с загрузкой SARIF, checksum-проверкой релиза и `fail_on`;
-- 110 автоматических тестов, чистые `fmt` и `clippy`.
+- 111 автоматических тестов, чистые `fmt` и `clippy`.
 
 ### Ключевые цифры
 
 | Показатель | Значение |
 | --- | ---: |
 | Детекторов | 17 |
-| Тестов | 110 (110 passed, 0 failed) |
+| Тестов | 111 (111 passed, 0 failed) |
 | Файлов в проекте | 84 |
 | Объём проекта | 0,81 МБ |
-| Rust-код | 17 086 строк (12 790 production + 4 296 тестов) |
+| Rust-код | 17 101 строка (12 793 production + 4 308 тестов) |
 | UI (JS/HTML/CSS) | 1 326 строк |
 | VS Code extension | 304 строки |
 | Release-бинарник | около 6,6 МБ |
@@ -605,7 +605,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - Quick Fix предлагает `Suppress SOL-107 with solguard-disable-next-line` и `Suppress SOL-115 with solguard-disable-next-line`;
 - расширение теперь передаёт в LSP все `workspaceFolders`, а не только первый корень.
 
-Живая выкатка в GitHub и живой DeepSeek-смоук в этом окружении заблокированы: локальный git-репозиторий и тег `v0.3.0` созданы, но remote не задан, `gh auth status` не авторизован, `DEEPSEEK_API_KEY` не задан. Локально собраны release `0.3.0` и VSIX; YAML workflow и mock-тесты AI проходят. Для завершения нужны GitHub remote с доступом и ключ DeepSeek в окружении.
+Живая выкатка GitHub проверена: публичный репозиторий, тег `v0.3.0`, релиз с 4 таргетами, `SHA256SUMS`, VSIX, Code Scanning и тестовый PR. DeepSeek live smoke не выполнен: `DEEPSEEK_API_KEY` не задан; mock-тесты AI проходят, а Gemini-совместимый live smoke можно запустить через `DEEPSEEK_BASE_URL` без изменений кода.
 
 ### 5.20 Stage 7.4b — CI precision cleanup (22 → 1)
 
@@ -620,6 +620,17 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | E. SOL-107 | authorized `execute`/`executeBatch` с counter/nonce `sstore` — Medium confidence | 1 |
 
 Итог: **22 → 1** в CI, `default` 40 → 27, `audit` 41 → 28. Единственная high-confidence находка — `SOL-122` в `PermissionedPositionManager._sweep` (`underlying.transfer` без SafeERC20); она оставлена намеренно.
+
+### 5.21 Live GitHub rollout
+
+- Публичный репозиторий: <https://github.com/andrey19032005ok-spec/solguard>.
+- Релиз `v0.3.0`: 4 таргета, `SHA256SUMS` и `solguard-0.3.0.vsix`; контрольная SHA256 для Linux-архива совпала.
+- macOS-таргеты собираются на `macos-15-intel`; `aarch64-apple-darwin` кросс-компилируется на Intel-раннере.
+- В `action.yml` исправлен разбор `releases/latest` (устранён SIGPIPE из `curl | grep -m1`) и путь загрузки ассетов.
+- Тестовый PR: <https://github.com/andrey19032005ok-spec/solguard/pull/1>. Action скачал релизный бинарник, выполнил скан и загрузил SARIF; проверка `solguard` зелёная.
+- Code Scanning показывает алерты на `test.sol` и `demo/CodeScanningDemo.sol` с относительными путями.
+- Self-scan на `main` намеренно красный: в репозитории лежит уязвимый `test.sol`; релизная матрица при этом зелёная.
+- DeepSeek live smoke не выполнен: ключ не задан. Gemini-совместимый live smoke можно запустить через `DEEPSEEK_BASE_URL` + Gemini key без изменений кода.
 
 ---
 
@@ -642,8 +653,8 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | 30.11 | Stage 7.1 — FP cleanup | view/static/guards в SOL-107, Yul precompile/returndata в SOL-104, ERC721/super в SOL-122, abstract/mock/leaf в SOL-130; 91 тест |
 | 01.12 | Stage 7.2 — confidence/profiles | Confidence High/Medium/Low, профили `ci`/`default`/`audit`, `--min-confidence`, SARIF precision, фильтр Studio; 93 теста |
 | 01.12 | Stage 7.3 — shim/cache/multi-root | Лексер-безопасный shim, `.solguard-cache/ai.json`, `--no-ai-cache`, `BTreeMap<PathBuf, WorkspaceState>` в LSP; 99 тестов |
-| 01.12 | Stage 7.4 — precision gate / VS Code | 4 negative fixtures, precision-gate test, VSIX 0.3.0, живая проверка диагностик/relatedInformation/Quick Fix, markdown-обёртки AI; 101 тест; GitHub/DeepSeek live blocked |
-| 01.12 | Stage 7.4b — CI precision cleanup | mocks/ext/wake path hygiene, proxy-aware SOL-105, Medium для explicit Yul pop, balance-snapshot и authorized execute; CI 22→1, default 40→27, audit 41→28; 110 тестов |
+| 01.12 | Stage 7.4 — precision gate / VS Code | 4 negative fixtures, precision-gate test, VSIX 0.3.0, живая проверка диагностик/relatedInformation/Quick Fix, markdown-обёртки AI; 101 тест; GitHub live verified, DeepSeek blocked |
+| 01.12 | Stage 7.4b — CI precision cleanup | mocks/ext/wake path hygiene, proxy-aware SOL-105, Medium для explicit Yul pop, balance-snapshot и authorized execute; CI 22→1, default 40→27, audit 41→28; 111 тестов |
 
 ---
 
@@ -653,7 +664,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 
 | Набор | Что проверяет | Тестов |
 | --- | --- | ---: |
-| Unit (`src`) | семантическая модель, 17 детекторов, fingerprint, HTML-конвертер, парсинг, LSP changes, VSIX ZIP, lexer-safe parser shim, Stage 7.1 guards, confidence, AI cache path, workspace/proxy/Yul-pop/balance-snapshot/authorized-execute heuristics | 73 |
+| Unit (`src`) | семантическая модель, 17 детекторов, fingerprint, HTML-конвертер, парсинг, LSP changes, VSIX ZIP, lexer-safe parser shim, Stage 7.1 guards, confidence, AI cache path, workspace/proxy/Yul-pop/balance-snapshot/authorized-execute heuristics | 74 |
 | `ai_cli` | verify/deep/fix/poc, параллельный verify, retry 429, дисковый кэш, `--no-ai-cache` и markdown-обёртки через mock HTTP | 10 |
 | `baseline_cli` | сдвиг строк и пустые строки не воскрешают находки | 1 |
 | `cli` | форматы, exit codes, suppressions, правила, `--fail-on`, профили/`--min-confidence`, SARIF precision, Step 6.2 fixture | 9 |
@@ -663,7 +674,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | `onchain_cli` | Sourcify/Etherscan mocks, chain aliases, cache | 2 |
 | `precision_gate` | true-negative fixtures (Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate, balance snapshot), path hygiene, contextual Yul pop and authorized executor CI/audit splits | 4 |
 | `server_cli` | Studio assets, REST, report payload, call graph, confidence filter, AI action | 2 |
-| **Итого** | | **110** |
+| **Итого** | | **111** |
 
 ### 7.2 Проверки
 
@@ -671,7 +682,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | --- | --- |
 | `cargo fmt --all -- --check` | pass |
 | `cargo clippy --all-targets` | pass, 0 warnings |
-| `cargo test` | 110 passed, 0 failed |
+| `cargo test` | 111 passed, 0 failed |
 | `node --check src/ui/app.js` | pass |
 | `node --check editors/vscode/extension.js` | pass |
 | `package.json` parse | pass |
@@ -734,7 +745,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 
 - Детекторы эвристические: это не формальная верификация. Перед production нужен ручной аудит.
 - AI-функции требуют `DEEPSEEK_API_KEY`; тесты используют mock HTTP, а не живой API. Живой смоук на реальной модели не выполнен, потому что ключ не задан. Кэш не имеет TTL и не шифруется — это локальный артефакт проекта.
-- GitHub Action проверен статически (YAML) и локальной сборкой; живой тестовый push и Code Scanning не выполнялись, потому что в окружении нет GitHub remote и авторизации.
+- GitHub Action проверен live: релиз `v0.3.0` скачивается, SARIF загружается в Code Scanning, тестовый PR #1 проходит. Self-scan на `main` намеренно красный из-за уязвимого `test.sol`.
 - VS Code проверен живьём: VSIX 0.3.0 установлен, диагностики/relatedInformation/Quick Fix подтверждены в реальном окне.
 - Studio проверена в реальном браузере: 60-узловой граф, wheel zoom, drag pan, reset и открытие audit report. Нативный диалог печати/сохранения PDF не автоматизировался; наличие и структура `@media print` проверены.
 - Парсер может не поддерживать отдельные экзотические конструкции Solidity; для них будет ошибка парсинга, а не молчаливый пропуск.
@@ -842,9 +853,9 @@ git push -u origin main --tags
 - precision-gate на Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate и path hygiene;
 - GitHub Action с checksum-загрузкой релиза, SARIF и `fail_on`;
 - release workflow на четыре target с `SHA256SUMS`;
-- 110 тестов, чистые `fmt`/`clippy`, проверенные JS и YAML.
+- 111 тестов, чистые `fmt`/`clippy`, проверенные JS и YAML.
 
-Stage 7.4 закрыт для локальной части: precision-gate, CI-зачистка 22→1, release/VSIX 0.3.0 и живая проверка VS Code выполнены. Единственная оставшаяся high-confidence CI-находка — `SOL-122` в `PermissionedPositionManager._sweep` (намеренно оставлена как реальный пропущенный SafeERC20). Живой GitHub push/Code Scanning и DeepSeek-смоук требуют remote с авторизацией и `DEEPSEEK_API_KEY`; без них финальная внешняя выкатка остаётся заблокированной.
+Stage 7.4 закрыт для локальной и GitHub-части: precision-gate, CI-зачистка 22→1, release/VSIX 0.3.0, зелёная release-матрица на 4 таргета, Code Scanning и живая проверка VS Code выполнены. Единственная оставшаяся high-confidence CI-находка — `SOL-122` в `PermissionedPositionManager._sweep` (намеренно оставлена как реальный пропущенный SafeERC20). DeepSeek live smoke требует `DEEPSEEK_API_KEY` или Gemini-совместимого ключа.
 
 ---
 

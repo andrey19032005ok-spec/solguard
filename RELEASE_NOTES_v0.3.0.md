@@ -42,7 +42,9 @@ reduced the 22-finding CI dump to **1**; the remaining hit is the intentional
 
 ## Verification
 
-- 110 tests passed (`fmt`, `clippy` clean).
+- 111 tests passed (`fmt`, `clippy` clean).
+- Live GitHub release: `v0.3.0` with 4 targets, `SHA256SUMS`, VSIX and Code
+  Scanning alerts; action download verified in PR #1.
 - Release binary: `analyzer 0.3.0`, ~6.6 MB.
 - VSIX: `solguard-0.3.0.vsix`.
 
