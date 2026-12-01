@@ -564,8 +564,8 @@ solguard scan . --git-diff HEAD --profile ci --fail-on high
 status=$?
 if [ "$status" -ne 0 ]; then
   echo "solguard: commit blocked by high/critical findings" >&2
+  exit "$status"
 fi
-exit "$status"
 # <<< solguard pre-commit <<<"#;
 
 #[cfg(test)]
