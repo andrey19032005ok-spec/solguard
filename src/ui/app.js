@@ -414,7 +414,7 @@ function renderGraph() {
       const kind = node.dataset.kind;
       const file = node.dataset.file;
       const line = Number(node.dataset.line) || 0;
-      if ((kind === "cross_target" || kind === "external") && file) {
+      if (file && line > 0) {
         const targetFile = state.report.files.find((item) => item.path === file);
         if (!targetFile) {
           toast(`Contract file is not in the report: ${file}`);
@@ -422,17 +422,19 @@ function renderGraph() {
         }
         state.filePath = file;
         state.targetLine = line;
-        state.selected = null;
+        const name = node.dataset.name;
+        state.selected = state.report.findings.find((finding) =>
+          finding.function === name && findFile(finding)?.path === file
+        ) || null;
         state.view = "code";
         applyView();
+        renderFindings();
         renderCode();
         return;
       }
-      const name = node.dataset.name;
-      const target = state.report.findings.find((finding) =>
-        finding.function === name && findFile(finding)?.path === file
-      );
-      if (target) selectFinding(target);
+      if (kind === "external") {
+        toast(`External call: ${node.dataset.name}`);
+      }
     });
   });
 }
