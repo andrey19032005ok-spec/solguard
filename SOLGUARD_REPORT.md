@@ -605,7 +605,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - Quick Fix предлагает `Suppress SOL-107 with solguard-disable-next-line` и `Suppress SOL-115 with solguard-disable-next-line`;
 - расширение теперь передаёт в LSP все `workspaceFolders`, а не только первый корень.
 
-Живая выкатка GitHub проверена: публичный репозиторий, тег `v0.3.0`, релиз с 4 таргетами, `SHA256SUMS`, VSIX, Code Scanning и тестовый PR. DeepSeek live smoke не выполнен: `DEEPSEEK_API_KEY` не задан; mock-тесты AI проходят, а Gemini-совместимый live smoke можно запустить через `DEEPSEEK_BASE_URL` без изменений кода.
+Живая выкатка GitHub проверена: публичный репозиторий, тег `v0.3.0`, релиз с 4 таргетами, `SHA256SUMS`, VSIX, Code Scanning и тестовый PR. Live AI smoke выполнен через Gemini 3.1 Flash Lite (OpenAI-совместимый endpoint): 7 находок, 6 confirmed, 1 filtered, 6 патчей и 1 Foundry PoC; кэш переиспользован без сети. DeepSeek-специфичный ключ не использовался.
 
 ### 5.20 Stage 7.4b — CI precision cleanup (22 → 1)
 
@@ -630,7 +630,16 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - Тестовый PR: <https://github.com/andrey19032005ok-spec/solguard/pull/1>. Action скачал релизный бинарник, выполнил скан и загрузил SARIF; проверка `solguard` зелёная.
 - Code Scanning показывает алерты на `test.sol` и `demo/CodeScanningDemo.sol` с относительными путями.
 - Self-scan на `main` намеренно красный: в репозитории лежит уязвимый `test.sol`; релизная матрица при этом зелёная.
-- DeepSeek live smoke не выполнен: ключ не задан. Gemini-совместимый live smoke можно запустить через `DEEPSEEK_BASE_URL` + Gemini key без изменений кода.
+- Live AI smoke выполнен через Gemini 3.1 Flash Lite: 7 находок, 6 confirmed, 1 filtered, 6 патчей, 1 Foundry PoC. DeepSeek-специфичный ключ не использовался.
+
+### 5.22 Live AI smoke (Gemini)
+
+- Модель: `gemini-3.1-flash-lite` через OpenAI-совместимый endpoint Gemini; анализатор использовал существующие переменные `DEEPSEEK_API_KEY`/`DEEPSEEK_BASE_URL` как compatibility-aliases.
+- `tests/cases/step62.sol`: 7 находок → 6 `confirmed`, 1 `filtered`, 6 unified-diff патчей.
+- `tests/cases/ai.sol`: сгенерирован Foundry PoC (1518 байт, `forge-std/Test.sol`).
+- Кэш: 18 записей в `.solguard-cache/ai.json`; повторный `--ai-verify --ai-fix` с заведомо мёртвым base URL завершился успешно, то есть все ответы взяты из кэша.
+- Более крупные `gemini-3.8-flash`/`gemini-3.7-flash` периодически отдавали 503/TLS EOF на free tier; `3.1-flash-lite` оказался стабильным. Парсер корректно принял реальные ответы без markdown-обвязки.
+- Ключ не записан в репозиторий; после смоука его рекомендуется перевыпустить.
 
 ---
 
@@ -744,7 +753,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 ## 9. Ограничения
 
 - Детекторы эвристические: это не формальная верификация. Перед production нужен ручной аудит.
-- AI-функции требуют `DEEPSEEK_API_KEY`; тесты используют mock HTTP, а не живой API. Живой смоук на реальной модели не выполнен, потому что ключ не задан. Кэш не имеет TTL и не шифруется — это локальный артефакт проекта.
+- AI-функции требуют API-ключ; тесты используют mock HTTP. Live smoke выполнен через Gemini 3.1 Flash Lite (OpenAI-совместимый endpoint), не через DeepSeek-специфичный API. Кэш не имеет TTL и не шифруется — это локальный артефакт проекта.
 - GitHub Action проверен live: релиз `v0.3.0` скачивается, SARIF загружается в Code Scanning, тестовый PR #1 проходит. Self-scan на `main` намеренно красный из-за уязвимого `test.sol`.
 - VS Code проверен живьём: VSIX 0.3.0 установлен, диагностики/relatedInformation/Quick Fix подтверждены в реальном окне.
 - Studio проверена в реальном браузере: 60-узловой граф, wheel zoom, drag pan, reset и открытие audit report. Нативный диалог печати/сохранения PDF не автоматизировался; наличие и структура `@media print` проверены.
@@ -855,7 +864,7 @@ git push -u origin main --tags
 - release workflow на четыре target с `SHA256SUMS`;
 - 111 тестов, чистые `fmt`/`clippy`, проверенные JS и YAML.
 
-Stage 7.4 закрыт для локальной и GitHub-части: precision-gate, CI-зачистка 22→1, release/VSIX 0.3.0, зелёная release-матрица на 4 таргета, Code Scanning и живая проверка VS Code выполнены. Единственная оставшаяся high-confidence CI-находка — `SOL-122` в `PermissionedPositionManager._sweep` (намеренно оставлена как реальный пропущенный SafeERC20). DeepSeek live smoke требует `DEEPSEEK_API_KEY` или Gemini-совместимого ключа.
+Stage 7.4 закрыт для локальной, GitHub- и live AI-части: precision-gate, CI-зачистка 22→1, release/VSIX 0.3.0, зелёная release-матрица на 4 таргета, Code Scanning, живая проверка VS Code и Gemini live smoke выполнены. Единственная оставшаяся high-confidence CI-находка — `SOL-122` в `PermissionedPositionManager._sweep` (намеренно оставлена как реальный пропущенный SafeERC20).
 
 ---
 
