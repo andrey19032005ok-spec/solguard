@@ -291,6 +291,9 @@ nodes, and available through `WorkspaceIndex`.
 | SOL-138 | `read-only-reentrancy` | Critical | locked write path updates state after an external call while a public price/share view reads it without a lock and is consumed cross-contract |
 | SOL-139 | `delegate-storage-collision-or-uninitialized-impl` | Critical | upgradeable implementation without `_disableInitializers()`, or proxy/implementation ordinary storage at slot 0 with different names/types |
 | SOL-140 | `fee-on-transfer-balance-assumption` | High | arbitrary user-supplied ERC20 `transferFrom` credited at the requested `amount` without measuring the received balance delta |
+| SOL-141 | `wrong-rounding-direction` | High | upward rounding for assets/shares paid to the user or downward rounding for required inputs/burned shares; plain floor division in exact-output/mint paths |
+| SOL-142 | `asymmetric-scaling-or-decimal-truncation` | High | down-scaling decimals before debt/burn/invariant accounting without a zero check, or floor-scaling the required input of an exact-output swap |
+| SOL-143 | `unchecked-zero-truncation-in-fee-or-index` | Medium | dust fee rounds to zero and bypasses protocol revenue, or a reward/index increment truncates to zero while the timestamp still advances |
 
 ## Inline suppressions
 
@@ -551,7 +554,8 @@ authorized executor must stay out of `ci` and remain Medium in `audit`.
 Coverage includes semantic-model unit tests, detector tests (including native
 transfer, inequality, ecrecover, initializer, slippage, oracle, arbitrary-from,
 upgradeable storage, transient storage and ERC4626 negatives, read-only
-reentrancy, proxy slot collisions, and fee-on-transfer balance deltas), a
+reentrancy, proxy slot collisions, fee-on-transfer balance deltas, rounding
+direction, decimal scaling, and dust fee/index truncation), a
 Foundry workspace fixture with cross-file OpenZeppelin inheritance and Yul,
 SARIF and Markdown assertions, confidence profiles (`ci`/`default`/`audit`) and
 `--min-confidence`, lexer-aware parser shim tests, AI response-cache reuse and

@@ -4,6 +4,7 @@ mod arbitrary_external_call;
 mod arbitrary_from_erc20;
 mod callback_auth;
 mod cross_contract_reentrancy;
+mod decimal_scaling;
 mod delegate_storage;
 mod divide_before_multiply;
 mod donation_attack;
@@ -15,6 +16,7 @@ mod msg_value_loop;
 mod permit_deadline;
 mod read_only_reentrancy;
 mod reentrancy;
+mod rounding_direction;
 mod stale_oracle;
 mod storage_collision_upgradeable;
 mod transient_storage;
@@ -25,6 +27,7 @@ mod unprotected_call;
 mod unprotected_initializer;
 mod unsafe_ecrecover;
 mod weak_randomness;
+mod zero_truncation;
 
 use crate::detector::Detector;
 
@@ -32,6 +35,7 @@ pub use arbitrary_external_call::ArbitraryExternalCallDetector;
 pub use arbitrary_from_erc20::ArbitraryFromErc20Detector;
 pub use callback_auth::UnprotectedCallbackDetector;
 pub use cross_contract_reentrancy::CrossContractReentrancyDetector;
+pub use decimal_scaling::DecimalScalingDetector;
 pub use delegate_storage::DelegateStorageDetector;
 pub use divide_before_multiply::DivideBeforeMultiplyDetector;
 pub use donation_attack::DonationAttackDetector;
@@ -43,6 +47,7 @@ pub use msg_value_loop::MsgValueInLoopDetector;
 pub use permit_deadline::UnsafePermitOrInfiniteDeadlineDetector;
 pub use read_only_reentrancy::ReadOnlyReentrancyDetector;
 pub use reentrancy::ReentrancyDetector;
+pub use rounding_direction::WrongRoundingDirectionDetector;
 pub use stale_oracle::StaleOraclePriceDetector;
 pub use storage_collision_upgradeable::StorageCollisionUpgradeableDetector;
 pub use transient_storage::TransientStorageNotClearedDetector;
@@ -53,6 +58,7 @@ pub use unprotected_call::UnprotectedCallDetector;
 pub use unprotected_initializer::UnprotectedInitializerDetector;
 pub use unsafe_ecrecover::UnsafeEcrecoverDetector;
 pub use weak_randomness::WeakRandomnessDetector;
+pub use zero_truncation::ZeroTruncationDetector;
 
 /// All detectors enabled by the scanner.
 ///
@@ -85,5 +91,8 @@ pub fn default_detectors() -> Vec<Box<dyn Detector>> {
         Box::new(ReadOnlyReentrancyDetector),
         Box::new(DelegateStorageDetector),
         Box::new(FeeOnTransferDetector),
+        Box::new(WrongRoundingDirectionDetector),
+        Box::new(DecimalScalingDetector),
+        Box::new(ZeroTruncationDetector),
     ]
 }
