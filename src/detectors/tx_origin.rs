@@ -202,6 +202,9 @@ impl TxOriginWalker<'_, '_> {
     fn expression(&mut self, expression: &Expression) {
         match expression {
             Expression::Equal(_, left, right) | Expression::NotEqual(_, left, right) => {
+                if is_sender_origin_comparison(expression) {
+                    return;
+                }
                 self.report_all(left, Usage::Comparison);
                 self.report_all(right, Usage::Comparison);
             }
@@ -212,6 +215,12 @@ impl TxOriginWalker<'_, '_> {
     /// Reports each `tx.origin` below `expression`, de-duplicating by byte
     /// offset so nested guards/comparisons still produce one finding per use.
     fn report_all(&mut self, expression: &Expression, usage: Usage) {
+        // `msg.sender == tx.origin` is an EIP-7702 assumption (SOL-134), not
+        // phishing-based owner authorization (SOL-115).
+        if is_sender_origin_comparison(expression) {
+            return;
+        }
+
         if let Some(loc) = tx_origin_loc(expression) {
             self.report(loc, usage);
             return;
@@ -256,6 +265,29 @@ fn tx_origin_loc(expression: &Expression) -> Option<Loc> {
             Some(*loc)
         }
         _ => None,
+    }
+}
+
+/// True for `msg.sender == tx.origin` (and the mirrored order). SOL-134 owns
+/// this EIP-7702 pattern; SOL-115 must not duplicate it.
+fn is_sender_origin_comparison(expression: &Expression) -> bool {
+    match expression {
+        Expression::Equal(_, left, right) => {
+            (is_msg_sender(left) && tx_origin_loc(right).is_some())
+                || (tx_origin_loc(left).is_some() && is_msg_sender(right))
+        }
+        Expression::Parenthesis(_, inner) => is_sender_origin_comparison(inner),
+        _ => false,
+    }
+}
+
+fn is_msg_sender(expression: &Expression) -> bool {
+    match expression {
+        Expression::MemberAccess(_, base, member) if member.name == "sender" => {
+            matches!(base.as_ref(), Expression::Variable(identifier) if identifier.name == "msg")
+        }
+        Expression::Parenthesis(_, inner) => is_msg_sender(inner),
+        _ => false,
     }
 }
 
@@ -315,6 +347,10 @@ mod tests {
 
                 function harmless() external view returns (address) {
                     return tx.origin;
+                }
+
+                function eip7702() external view {
+                    require(msg.sender == tx.origin, "eoa");
                 }
             }
         "#;

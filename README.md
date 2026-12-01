@@ -189,7 +189,7 @@ The semantic layer walks `Statement::Assembly` and models:
 | --- | --- | --- | --- |
 | SOL-105 | `unprotected-selfdestruct-or-delegatecall` | Critical | unprotected `selfdestruct`/`delegatecall` to a parameter/mutable-state/caller-controlled target, including Yul |
 | SOL-107 | `reentrancy-state-change` | Critical | CEI violation: state write after an external call, directly or through the call graph; view/static calls and custom storage lock/unlock guards are ignored |
-| SOL-115 | `tx-origin-authorization` | Critical | `tx.origin` in `require`/`assert`, `if`/loop conditions, or comparisons |
+| SOL-115 | `tx-origin-authorization` | Critical | `tx.origin` in `require`/`assert`, `if`/loop conditions, or comparisons; `msg.sender == tx.origin` is routed to SOL-134 instead |
 | SOL-104 | `unchecked-low-level-call` | High | ignored Solidity or Yul low-level call result; Yul precompiles and calls whose return data is observed are excluded, remaining staticcalls are Low |
 | SOL-120 | `msg-value-in-loop` | High | `msg.value`/`callvalue()` in a loop or in an internal function called from a loop |
 | SOL-121 | `divide-before-multiply` | Medium | integer division before multiplication, ignoring constant-only math |
@@ -204,6 +204,9 @@ The semantic layer walks `Statement::Assembly` and models:
 | SOL-130 | `storage-collision-upgradeable` | Critical | upgradeable base without a final `uint256[N] private __gap`, malformed gap order, or unprotected `_authorizeUpgrade`; abstract/leaf/mock bases are skipped |
 | SOL-131 | `transient-storage-not-cleared` | High | public `tstore` writes without a final zero write, leaking state across multicall calls |
 | SOL-132 | `erc4626-inflation-or-rounding` | High | direct `balanceOf(address(this))` share pricing without virtual offsets, or user-favouring withdraw/redeem rounding |
+| SOL-133 | `unprotected-callback-or-hook` | Critical | exposed Uniswap v3/v4, Algebra/Pancake callback or flash-loan hook with a state write/external call and no `msg.sender`/modifier/validator check |
+| SOL-134 | `eip7702-broken-eoa-assumption` | High | `msg.sender == tx.origin` or `msg.sender.code.length == 0` as an EOA check; Yul `caller()`/`origin()`/`extcodesize` equivalents |
+| SOL-135 | `unsafe-permit-or-infinite-deadline` | Medium | external `permit` outside `try/catch` followed by `transferFrom`/`deposit`, or `type(uint256).max` deadline passed to a swap/permit |
 
 ## Inline suppressions
 

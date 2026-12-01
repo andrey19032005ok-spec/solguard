@@ -1,11 +1,14 @@
 //! Detector registry.
 
 mod arbitrary_from_erc20;
+mod callback_auth;
 mod divide_before_multiply;
 mod donation_attack;
+mod eip7702;
 mod erc4626_inflation;
 mod missing_slippage;
 mod msg_value_loop;
+mod permit_deadline;
 mod reentrancy;
 mod stale_oracle;
 mod storage_collision_upgradeable;
@@ -21,11 +24,14 @@ mod weak_randomness;
 use crate::detector::Detector;
 
 pub use arbitrary_from_erc20::ArbitraryFromErc20Detector;
+pub use callback_auth::UnprotectedCallbackDetector;
 pub use divide_before_multiply::DivideBeforeMultiplyDetector;
 pub use donation_attack::DonationAttackDetector;
+pub use eip7702::Eip7702BrokenEoaAssumptionDetector;
 pub use erc4626_inflation::Erc4626InflationDetector;
 pub use missing_slippage::MissingSlippageDetector;
 pub use msg_value_loop::MsgValueInLoopDetector;
+pub use permit_deadline::UnsafePermitOrInfiniteDeadlineDetector;
 pub use reentrancy::ReentrancyDetector;
 pub use stale_oracle::StaleOraclePriceDetector;
 pub use storage_collision_upgradeable::StorageCollisionUpgradeableDetector;
@@ -45,6 +51,7 @@ pub use weak_randomness::WeakRandomnessDetector;
 pub fn default_detectors() -> Vec<Box<dyn Detector>> {
     vec![
         Box::new(TxOriginDetector),
+        Box::new(Eip7702BrokenEoaAssumptionDetector),
         Box::new(UncheckedCallDetector),
         Box::new(ReentrancyDetector),
         Box::new(UnprotectedCallDetector),
@@ -61,5 +68,7 @@ pub fn default_detectors() -> Vec<Box<dyn Detector>> {
         Box::new(StorageCollisionUpgradeableDetector),
         Box::new(TransientStorageNotClearedDetector),
         Box::new(Erc4626InflationDetector),
+        Box::new(UnprotectedCallbackDetector),
+        Box::new(UnsafePermitOrInfiniteDeadlineDetector),
     ]
 }
