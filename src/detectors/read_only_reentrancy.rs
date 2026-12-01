@@ -143,11 +143,7 @@ fn unsafe_writes_after_calls(function: &FunctionInfo) -> Vec<UnsafeWrite> {
                 call.kind,
                 ExternalCallKind::LowLevel | ExternalCallKind::Send
             );
-        for write in function
-            .state_writes
-            .iter()
-            .chain(function.transitive_write_sites.iter())
-        {
+        for write in function.state_writes.iter() {
             let Some((write_start, _)) = source::loc_span(write.loc) else {
                 continue;
             };
@@ -400,6 +396,39 @@ mod tests {
             }
         "#;
         let (dir, context) = workspace_context("unlocked", source);
+        assert!(ReadOnlyReentrancyDetector.check(&context).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn ignores_writes_from_helpers_called_before_the_external_call() {
+        let source = r#"
+            pragma solidity ^0.8.20;
+            contract AccessManager {
+                mapping(bytes32 => uint256) private _schedules;
+                bytes32 private _executionId;
+                modifier nonReentrant() { _; }
+                function execute(address target, bytes calldata data) external payable nonReentrant {
+                    _consume(data);
+                    (bool ok, ) = target.call(data);
+                    require(ok, "call");
+                    _executionId = bytes32(0);
+                }
+                function _consume(bytes calldata data) internal {
+                    _schedules[keccak256(data)] = 0;
+                }
+                function getNonce(bytes32 id) external view returns (uint256) {
+                    return _schedules[id];
+                }
+            }
+            contract Consumer {
+                AccessManager public manager;
+                function nonce(bytes32 id) external view returns (uint256) {
+                    return manager.getNonce(id);
+                }
+            }
+        "#;
+        let (dir, context) = workspace_context("helper-before-call", source);
         assert!(ReadOnlyReentrancyDetector.check(&context).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }

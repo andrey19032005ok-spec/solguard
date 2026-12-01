@@ -30,6 +30,45 @@ hygiene, proxy-aware delegatecall handling, confidence tuning for explicit Yul
 ERC6551-style executor rule. `tests/precision_gate.rs` locks all reduced
 patterns in.
 
+### Benchmark (395 files)
+
+Reproducible release benchmark on the pinned corpus in
+[`benchmarks/corpus.lock.json`](benchmarks/corpus.lock.json): OpenZeppelin
+contracts v5.0.2 (`contracts` + `certora`, mocks excluded), Solady v0.1.27
+(`src`), Uniswap v3-periphery `24ccf01` (`contracts`, tests excluded) and
+Uniswap v4-periphery `c6e4754` (`src`). Repositories are scanned separately so
+duplicate contract names cannot collide in the workspace index.
+
+Environment: Windows 11 Pro 10.0.26300, AMD Ryzen 5 6600H, 15.2 GB RAM,
+`solguard 0.4.0` release build (thin LTO, stripped).
+
+| Repository | Files | First scan | Warm scan (median) | Peak RSS | `default` | `ci` | `audit` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| OpenZeppelin v5.0.2 | 159 | 0.33 s | 0.29 s | 91.8 MB | 7 | 0 | 7 |
+| Solady v0.1.27 | 114 | 0.79 s | 0.73 s | 207.4 MB | 12 | 0 | 13 |
+| Uniswap v3-periphery | 53 | 0.19 s | 0.10 s | 28.1 MB | 7 | 0 | 7 |
+| Uniswap v4-periphery | 69 | 0.22 s | 0.15 s | 40.2 MB | 4 | 1 | 4 |
+| **Total** | **395** | **1.52 s** | **1.27 s** | **207.9 MB** | **30** | **1** | **31** |
+
+Process startup (`--version`): cold **86.3 ms**, warm median **39.6 ms**
+(5 warm runs). "First scan" is the first SolGuard run after corpus assembly;
+on hosts where the OS file cache cannot be dropped it can be close to the warm
+median. For a strict cold measurement pass `-DropCacheCommand` (for example
+`RAMMap.exe -Es` from an elevated shell) to `scripts/benchmark.ps1`.
+Timings are from one representative run and vary by a few percent.
+
+Reproduce with:
+
+```powershell
+cargo build --release
+.\scripts\benchmark.ps1 -Download -Runs 5
+```
+
+The script clones the pinned commits into `benchmarks/.cache`, assembles the
+395-file corpus in `benchmarks/.corpus`, verifies the file count, measures
+cold/warm startup, per-repository scan time and peak working set, and writes
+`benchmarks/results.json`.
+
 ## Build and run
 
 ```powershell

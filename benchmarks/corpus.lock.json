@@ -1,0 +1,41 @@
+{
+  "total_files": 395,
+  "repositories": [
+    {
+      "name": "openzeppelin-v5",
+      "source_dir": "openzeppelin-v5",
+      "url": "https://github.com/OpenZeppelin/openzeppelin-contracts.git",
+      "commit": "dbb6104ce834628e473d2173bbc9d47f81a9eec3",
+      "tag": "v5.0.2",
+      "include": ["contracts", "certora"],
+      "exclude": ["contracts/mocks"]
+    },
+    {
+      "name": "solady",
+      "source_dir": "solady",
+      "url": "https://github.com/Vectorized/solady.git",
+      "commit": "ca783f241435e5c4662b0175a1fae58f8cf7e3c5",
+      "tag": "v0.1.27",
+      "include": ["src"],
+      "exclude": []
+    },
+    {
+      "name": "uniswap-v3-periphery",
+      "source_dir": "uniswap-v3-periphery",
+      "url": "https://github.com/Uniswap/v3-periphery.git",
+      "commit": "24ccf014fe7f81d74a14c1689d6fdf123f280e45",
+      "tag": "",
+      "include": ["contracts"],
+      "exclude": ["contracts/test"]
+    },
+    {
+      "name": "uniswap-v4-periphery",
+      "source_dir": "uniswap-v4-periphery",
+      "url": "https://github.com/Uniswap/v4-periphery.git",
+      "commit": "c6e4754dab11bd38c6f08ac51c3c868569e93d64",
+      "tag": "",
+      "include": ["src"],
+      "exclude": []
+    }
+  ]
+}

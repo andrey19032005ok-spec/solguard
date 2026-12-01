@@ -3,8 +3,28 @@ name = "solguard"
 version = "0.4.0"
 edition = "2021"
 rust-version = "1.80"
-description = "Static analyzer for Solidity smart contracts"
-license = "MIT OR Apache-2.0"
+description = "Semantic static analyzer for Solidity smart contracts"
+license = "MIT"
+repository = "https://github.com/andrey19032005ok-spec/solguard"
+homepage = "https://github.com/andrey19032005ok-spec/solguard#readme"
+readme = "README.md"
+keywords = ["solidity", "security", "static-analysis", "ethereum", "audit"]
+categories = ["command-line-utilities", "development-tools"]
+exclude = [
+    "editors/",
+    "examples/",
+    "tests/",
+    "contracts/",
+    "demo/",
+    "scripts/",
+    "benchmarks/",
+    ".github/",
+    "action.yml",
+    "*.vsix",
+    "SOLGUARD_REPORT.md",
+    "STAGE6_REPORT.md",
+    "RELEASE_NOTES_*.md",
+]
 
 [[bin]]
 name = "solguard"

@@ -1,3 +1,6 @@
 /target
 /.solguard-cache
 *.vsix
+/benchmarks/.corpus/
+/benchmarks/.cache/
+/benchmarks/results.json
