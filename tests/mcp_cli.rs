@@ -1,5 +1,6 @@
 //! Stage 11.1: end-to-end MCP stdio lifecycle and tool calls.
 
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
@@ -308,11 +309,32 @@ fn mcp_call_graph_and_scan_are_structured() {
 }
 
 #[test]
-fn mcp_verify_poc_fails_closed_without_forge() {
-    let mut client = McpClient::start(&fixture(), Some("solguard-mcp-forge-missing"));
+fn mcp_verify_poc_uses_sandboxed_mock_forge_and_fails_closed() {
+    let forge = mock_forge_script();
+    let mut client = McpClient::start(&fixture(), Some(forge.to_str().expect("forge path")));
     client.initialize();
     let (is_error, result) = client.call_tool(
         40,
+        "solguard_verify_poc",
+        json!({
+            "path": ".",
+            "test_name": "ExploitTest",
+            "solidity_test_code": "pragma solidity ^0.8.20; contract ExploitTest { function testExploit() public {} }"
+        }),
+    );
+    assert!(!is_error, "{result}");
+    assert_eq!(result["passed"], true, "{result}");
+    assert_eq!(result["gas_used"], 12345, "{result}");
+    assert!(result["compiler_error"].is_null(), "{result}");
+    assert!(result["stdout_trace"]
+        .as_str()
+        .is_some_and(|trace| trace.contains("[PASS]")));
+    let _ = fs::remove_file(forge);
+
+    let mut missing = McpClient::start(&fixture(), Some("solguard-mcp-forge-missing"));
+    missing.initialize();
+    let (is_error, result) = missing.call_tool(
+        41,
         "solguard_verify_poc",
         json!({
             "path": ".",
@@ -327,4 +349,38 @@ fn mcp_verify_poc_fails_closed_without_forge() {
             .is_some_and(|error| error.contains("Foundry") || error.contains("cannot run")),
         "{result}"
     );
+}
+
+#[cfg(windows)]
+fn mock_forge_script() -> PathBuf {
+    let path = std::env::temp_dir().join(format!("solguard-mock-forge-{}.cmd", std::process::id()));
+    fs::write(
+        &path,
+        "@echo off\r\n\
+         if \"%~1\"==\"--version\" goto version\r\n\
+         echo [PASS] testExploit() (gas: 12345)\r\n\
+         exit /b 0\r\n\
+         :version\r\n\
+         echo forge 0.2.0 (mock)\r\n\
+         exit /b 0\r\n",
+    )
+    .expect("write mock forge");
+    path
+}
+
+#[cfg(not(windows))]
+fn mock_forge_script() -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = std::env::temp_dir().join(format!("solguard-mock-forge-{}.sh", std::process::id()));
+    fs::write(
+        &path,
+        "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then echo \"forge 0.2.0 (mock)\"; exit 0; fi\n\
+         echo \"[PASS] testExploit() (gas: 12345)\"\n\
+         exit 0\n",
+    )
+    .expect("write mock forge");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod mock forge");
+    path
 }

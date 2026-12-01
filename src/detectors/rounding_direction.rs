@@ -525,6 +525,40 @@ mod tests {
     }
 
     #[test]
+    fn accepts_math_rounding_ceil_on_inputs_and_floor_on_outputs() {
+        let source = r#"
+            pragma solidity ^0.8.20;
+            library Math {
+                enum Rounding { Floor, Ceil, Up, Down }
+                function mulDiv(uint256 a, uint256 b, uint256 c, Rounding)
+                    internal pure returns (uint256)
+                {
+                    return a * b / c;
+                }
+            }
+            contract Vault {
+                uint256 public totalSupply;
+                uint256 public totalAssets;
+                function withdraw(uint256 assets) external view returns (uint256 shares) {
+                    shares = Math.mulDiv(assets, totalSupply, totalAssets, Math.Rounding.Ceil);
+                }
+                function mint(uint256 shares) external view returns (uint256 assets) {
+                    assets = Math.mulDiv(shares, totalAssets, totalSupply, Math.Rounding.Ceil);
+                }
+                function deposit(uint256 assets) external view returns (uint256 shares) {
+                    shares = Math.mulDiv(assets, totalSupply, totalAssets, Math.Rounding.Floor);
+                }
+                function redeem(uint256 shares) external view returns (uint256 assets) {
+                    assets = Math.mulDiv(shares, totalAssets, totalSupply, Math.Rounding.Floor);
+                }
+            }
+        "#;
+        assert!(WrongRoundingDirectionDetector
+            .check(&context(source))
+            .is_empty());
+    }
+
+    #[test]
     fn skips_library_contracts() {
         let source = r#"
             pragma solidity ^0.8.20;

@@ -30,6 +30,14 @@ hygiene, proxy-aware delegatecall handling, confidence tuning for explicit Yul
 ERC6551-style executor rule. `tests/precision_gate.rs` locks all reduced
 patterns in.
 
+Stage 11.3 precision gate re-ran the 395-file corpus (`ci` = **1**, unchanged)
+and the reference math libraries — OpenZeppelin `Math.sol`/`ERC4626.sol`,
+Uniswap v3/v4 `FullMath.sol`/`SqrtPriceMath.sol`, Solady
+`FixedPointMathLib.sol` — with **0 findings** at `ci`. The rounding fixture
+`tests/cases/step11_rounding.sol` also verifies that correct `Ceil` on
+withdraw/mint and `Floor` on deposit/redeem stays quiet while swapped
+directions are reported.
+
 ### Benchmark (395 files)
 
 Reproducible release benchmark on the pinned corpus in
@@ -373,18 +381,43 @@ Five tools give an AI auditor compact semantic slices instead of whole files:
 | `solguard_storage_layout` | C3-ordered inherited and own state variables, `__gap` sizes, ERC-7201 markers and constant/immutable/mutable classification |
 | `solguard_verify_poc` | Runs an agent-supplied Foundry test in the hardened PoC sandbox (no `--ffi`, timeout enforced) and returns pass/fail, compiler error, trace and gas used |
 
-Example client configuration:
+### Connect in 10 seconds
+
+Install the binary so `solguard` is on `PATH`:
+
+```powershell
+cargo install --path .
+```
+
+Then add this to the client's MCP configuration:
 
 ```json
 {
   "mcpServers": {
     "solguard": {
       "command": "solguard",
-      "args": ["mcp", "--root", "/absolute/path/to/project"]
+      "args": ["mcp"]
     }
   }
 }
 ```
+
+Restart the client and ask it to run `solguard_scan` on the project.
+
+Config locations:
+
+- **Claude Desktop** — `claude_desktop_config.json`
+  (Windows: `%APPDATA%\Claude\claude_desktop_config.json`;
+  macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`).
+- **Claude Code** — `.mcp.json` in the project root, or `claude mcp add`.
+- **Cursor** — `.cursor/mcp.json` in the project (or `~/.cursor/mcp.json`).
+
+`command` must resolve on `PATH`; use an absolute binary path if needed. The
+server defaults to the client's working directory; add
+`--root /path/to/project` only when the client starts elsewhere.
+
+> **Use code with caution.** Findings and generated PoCs are hypotheses, not a
+> substitute for a manual audit.
 
 ## GitHub Action
 

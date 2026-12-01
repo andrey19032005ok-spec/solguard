@@ -4,7 +4,7 @@
 **Версия:** 0.4.0  
 **Период разработки:** 27 ноября – 1 декабря 2026  
 **Дата отчёта:** 1 декабря 2026  
-**Статус:** Step 5, Stage 6.1–6.4, Stage 7.1–7.4, Stage 8.1–8.4, Stage 9.1–9.4, Stage 10.1–10.3, Stage 11.1–11.2 завершены, все проверки пройдены
+**Статус:** Step 5, Stage 6.1–6.4, Stage 7.1–7.4, Stage 8.1–8.4, Stage 9.1–9.4, Stage 10.1–10.3, Stage 11.1–11.3 завершены, все проверки пройдены
 
 > Отчёт описывает весь путь проекта: от ядра анализатора и первых детекторов до веб-студии, AI-аудита, on-chain сканирования, LSP, VS Code и GitHub Action.
 
@@ -14,7 +14,7 @@
 
 SolGuard — локальный анализатор безопасности Solidity-контрактов, написанный на Rust. Он не требует `solc`, Node.js или сторонних сервисов: исходники парсятся через `solang-parser`, после чего собственный семантический слой строит модель контрактов, функций, состояния, наследования и графа вызовов. На этой модели работают 28 детекторов уязвимостей.
 
-Практически работа включала: проектирование архитектуры и модели данных, реализацию парсера/семантики/графа вызовов, написание 28 детекторов с негативными тестами, интеграцию AI и on-chain источников, разработку Studio и отчётности, создание LSP/VS Code/GitHub Action, workspace-режим LSP с VFS и AST-кэшем, поддержку EIP-1153 и современных DeFi-интерфейсов, релизные бинарники, `--fail-on`, VSIX-упаковку, полевой стресс-тест, батчинг AI, хирургическую зачистку FP Stage 7.1, ось уверенности и профили `ci`/`default`/`audit` Stage 7.2, лексер-безопасный shim, дисковый AI-кэш и multi-root LSP Stage 7.3, precision-gate, CI-зачистку 22→1, живую проверку VS Code и GitHub rollout Stage 7.4, инкрементальный git-diff-скан Stage 8.1, три детектора EVM 2026 Stage 8.2, LSP-автофиксы Stage 8.3, межконтрактный граф Stage 9.1, лёгкий taint-анализ Stage 9.2, усиление SOL-105/129 и SOL-136/137 Stage 9.3, переименование бинарника Stage 9.4, верификацию PoC Stage 10.1, три семантических детектора Stage 10.2, crates.io-метаданные и воспроизводимый бенчмарк Stage 10.3, встроенный MCP-сервер Stage 11.1, три детектора округления и точности Stage 11.2, а также финальную проверку сборки, линтеров и 200 тестов.
+Практически работа включала: проектирование архитектуры и модели данных, реализацию парсера/семантики/графа вызовов, написание 28 детекторов с негативными тестами, интеграцию AI и on-chain источников, разработку Studio и отчётности, создание LSP/VS Code/GitHub Action, workspace-режим LSP с VFS и AST-кэшем, поддержку EIP-1153 и современных DeFi-интерфейсов, релизные бинарники, `--fail-on`, VSIX-упаковку, полевой стресс-тест, батчинг AI, хирургическую зачистку FP Stage 7.1, ось уверенности и профили `ci`/`default`/`audit` Stage 7.2, лексер-безопасный shim, дисковый AI-кэш и multi-root LSP Stage 7.3, precision-gate, CI-зачистку 22→1, живую проверку VS Code и GitHub rollout Stage 7.4, инкрементальный git-diff-скан Stage 8.1, три детектора EVM 2026 Stage 8.2, LSP-автофиксы Stage 8.3, межконтрактный граф Stage 9.1, лёгкий taint-анализ Stage 9.2, усиление SOL-105/129 и SOL-136/137 Stage 9.3, переименование бинарника Stage 9.4, верификацию PoC Stage 10.1, три семантических детектора Stage 10.2, crates.io-метаданные и воспроизводимый бенчмарк Stage 10.3, встроенный MCP-сервер Stage 11.1, три детектора округления и точности Stage 11.2, документацию и precision gate Stage 11.3, а также финальную проверку сборки, линтеров и 202 тестов.
 
 Вокруг ядра построена полноценная экосистема:
 
@@ -28,7 +28,7 @@ SolGuard — локальный анализатор безопасности So
 - персистентный AI-кэш `.solguard-cache/ai.json` для verify/fix/poc;
 - precision-gate на реальных FP-паттернах (Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate, balance snapshot, authorized execute, mocks/ext/wake);
 - composite GitHub Action с загрузкой SARIF, checksum-проверкой релиза и `fail_on`;
-- 200 автоматических тестов, чистые `fmt` и `clippy`.
+- 202 автоматических теста, чистые `fmt` и `clippy`.
 
 ### Ключевые цифры
 
@@ -36,11 +36,11 @@ SolGuard — локальный анализатор безопасности So
 | --- | ---: |
 | Детекторов | 28 |
 | MCP-инструментов | 5 |
-| Тестов | 200 (200 passed, 0 failed) |
-| Файлов в проекте | 114 |
-| Объём проекта | 1,28 МБ |
-| Rust-код | 28 370 строк (20 773 production + 7 597 тестов) |
-| `crates.io` пакет | 58 файлов, 204,0 КиБ compressed |
+| Тестов | 202 (202 passed, 0 failed) |
+| Файлов в проекте | 116 |
+| Объём проекта | 1,30 МБ |
+| Rust-код | 28 548 строк (20 789 production + 7 759 тестов) |
+| `crates.io` пакет | 58 файлов, 204,7 КиБ compressed |
 | Бенчмарк 395 файлов | 1,27 с warm, 207,9 МБ RSS, 30/1/31 |
 | UI (JS/HTML/CSS) | 1 326 строк |
 | VS Code extension | 327 строк |
@@ -112,7 +112,7 @@ SolGuard — локальный анализатор безопасности So
 | `src/mcp.rs` | MCP stdio JSON-RPC 2.0, 5 инструментов, C3 storage layout, taint summary, PoC sandbox |
 | `editors/vscode/` | Dependency-free VS Code client |
 | `action.yml` | Composite GitHub Action |
-| `tests/` | 15 интеграционных наборов + фикстуры |
+| `tests/` | 16 интеграционных наборов + фикстуры |
 
 ### 4.2 Поток анализа
 
@@ -787,6 +787,14 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - Тесты: 13 unit-тестов (4 SOL-141, 4 SOL-142, 5 SOL-143) + 4 CLI-теста `tests/stage11_2_cli.rs`; всего 200 тестов. Полевой бенчмарк 395 файлов остаётся 30/1/31, новых FP нет. `fmt`/`clippy` clean.
 - Пакет crates.io после трёх детекторов: 58 файлов, 977,2 КиБ (204,0 КиБ compressed); `cargo publish --dry-run` проходит.
 
+### 5.36 Stage 11.3 — документация и Stage 11 tests
+
+- README: готовый `mcpServers`-конфиг для Claude Desktop / Claude Code / Cursor (`args: ["mcp"]`), пути `claude_desktop_config.json`, `.mcp.json` и `.cursor/mcp.json`, `cargo install --path .` и предупреждение «Use code with caution».
+- `tests/mcp_cli.rs`: 5 интеграционных тестов полного цикла — lifecycle/JSON-RPC errors, `tools/list`, `solguard_scan`, `solguard_inspect_function` (унаследованный `onlyOwner` + taint summary), `solguard_call_graph`, `solguard_storage_layout` (gap/ERC-7201) и `solguard_verify_poc` с mock-forge (`[PASS]`, gas 12345) плюс fail-closed при отсутствии forge.
+- `tests/cases/step11_rounding.sol` + `tests/stage11_3_cli.rs`: ровно 2 находки SOL-141 (только `WrongRounding`), 2 SOL-142 (`ScalingBad`) и 2 SOL-143 (`FeeBad`/`IndexBad`); корректные `Math.Rounding.Ceil` на withdraw/mint и `Floor` на deposit/redeem, zero-guard и `mulDivUp` не дают находок. Добавлен unit-тест на `Math.Rounding`.
+- Precision gate / поле: полный 395-файловый корпус — `ci` ровно **1**; OpenZeppelin `Math.sol`/`ERC4626.sol`, Uniswap v3-core `5ea68a7` и v4-core `e50237c` `FullMath.sol`/`SqrtPriceMath.sol`, Solady `FixedPointMathLib.sol` — **0 находок** в `ci`.
+- Тесты: +1 unit (`Math.Rounding`) и +1 CLI (`stage11_3_cli`); всего 202 теста. `fmt`/`clippy` clean.
+
 ---
 
 ## 6. Хронология разработки
@@ -823,6 +831,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | 01.12 | Stage 10.3 — crates.io + benchmark | MIT metadata, LICENSE, `cargo publish --dry-run`, pinned 395-file corpus, `scripts/benchmark.ps1` (cold/warm startup, RSS, findings), 174 теста |
 | 01.12 | Stage 11.1 — MCP server | `solguard mcp --root`, newline-delimited JSON-RPC 2.0, 5 tools (scan/inspect/call graph/storage/PoC), inherited modifiers, taint summary, C3 storage layout, sandboxed verify; 183 теста |
 | 01.12 | Stage 11.2 — rounding/precision detectors | SOL-141 wrong rounding direction, SOL-142 decimal scaling/exact-output truncation, SOL-143 dust fee/index precision; libraries skipped, SOL-132 dedupe; 200 тестов |
+| 01.12 | Stage 11.3 — docs + Stage 11 tests | Claude Desktop/Code/Cursor `mcp.json`, mock-forge verify, `step11_rounding.sol` (2/2/2), Math.Rounding unit test, precision gate 395 files ci=1, math libraries 0; 202 теста |
 
 ---
 
@@ -832,7 +841,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 
 | Набор | Что проверяет | Тестов |
 | --- | --- | ---: |
-| Unit (`src`) | семантическая модель, 28 детекторов, fingerprint, HTML-конвертер, парсинг, LSP changes, VSIX ZIP, lexer-safe parser shim, Stage 7.1 guards, confidence, AI cache path, workspace/proxy/Yul-pop/balance-snapshot/authorized-execute heuristics, git diff parser, callback/EIP-7702/permit heuristics, LSP autofix ranges, cross-contract index/cycles, taint summaries/sanitizers, SOL-136/137, PoC runner, read-only reentrancy, proxy slot collisions, fee-on-transfer, MCP C3/taint masks, rounding/scaling/zero-truncation | 140 |
+| Unit (`src`) | семантическая модель, 28 детекторов, fingerprint, HTML-конвертер, парсинг, LSP changes, VSIX ZIP, lexer-safe parser shim, Stage 7.1 guards, confidence, AI cache path, workspace/proxy/Yul-pop/balance-snapshot/authorized-execute heuristics, git diff parser, callback/EIP-7702/permit heuristics, LSP autofix ranges, cross-contract index/cycles, taint summaries/sanitizers, SOL-136/137, PoC runner, read-only reentrancy, proxy slot collisions, fee-on-transfer, MCP C3/taint masks, rounding/scaling/zero-truncation, Math.Rounding | 141 |
 | `ai_cli` | verify/deep/fix/poc, параллельный verify, retry 429, дисковый кэш, `--no-ai-cache` и markdown-обёртки через mock HTTP | 10 |
 | `baseline_cli` | сдвиг строк и пустые строки не воскрешают находки | 1 |
 | `cli` | форматы, exit codes, suppressions, правила, `--fail-on`, профили/`--min-confidence`, SARIF precision, Step 6.2 fixture | 9 |
@@ -849,7 +858,8 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | `crates_io_metadata` | license/keywords/categories/exclude, repository/homepage and LICENSE for crates.io | 1 |
 | `mcp_cli` | MCP lifecycle/JSON-RPC errors, tool schemas, inspect with inherited modifier and taint, storage gap/ERC-7201, call graph, scan and fail-closed PoC | 5 |
 | `stage11_2_cli` | SOL-141..SOL-143 end-to-end, safe rounding/scaling/guards and library exclusion | 4 |
-| **Итого** | | **200** |
+| `stage11_3_cli` | `step11_rounding.sol` positive/negative contracts, correct `Math.Rounding.Ceil`/`Floor` stay quiet | 1 |
+| **Итого** | | **202** |
 
 ### 7.2 Проверки
 
@@ -857,7 +867,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | --- | --- |
 | `cargo fmt --all -- --check` | pass |
 | `cargo clippy --all-targets` | pass, 0 warnings |
-| `cargo test` | 200 passed, 0 failed |
+| `cargo test` | 202 passed, 0 failed |
 | `node --check src/ui/app.js` | pass |
 | `node --check editors/vscode/extension.js` | pass |
 | `package.json` parse | pass |
@@ -1029,7 +1039,7 @@ git push -u origin main --tags
 - precision-gate на Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate и path hygiene;
 - GitHub Action с checksum-загрузкой релиза, SARIF и `fail_on`;
 - release workflow на четыре target с `SHA256SUMS`;
-- 200 тестов, чистые `fmt`/`clippy`, проверенные JS и YAML.
+- 202 теста, чистые `fmt`/`clippy`, проверенные JS и YAML.
 
 Stage 7.4 закрыт для локальной, GitHub- и live AI-части: precision-gate, CI-зачистка 22→1, release/VSIX 0.3.0, зелёная release-матрица на 4 таргета, Code Scanning, живая проверка VS Code и Gemini live smoke выполнены. Stage 8.4 закрывает v0.4.0: self-scan main зелёный, release `v0.4.0` на 4 таргета, VSIX 0.4.0 проверен live, PR #2 подтвердил `diff_base` (1 новый SOL-115). Единственная оставшаяся high-confidence CI-находка — `SOL-122` в `PermissionedPositionManager._sweep` (намеренно оставлена как реальный пропущенный SafeERC20).
 
