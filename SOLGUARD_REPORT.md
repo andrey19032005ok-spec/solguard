@@ -39,7 +39,7 @@ SolGuard — локальный анализатор безопасности So
 | Файлов в проекте | 108 |
 | Объём проекта | 1,15 МБ |
 | Rust-код | 24 727 строк (18 005 production + 6 722 теста) |
-| `crates.io` пакет | 54 файла, 182,7 КиБ compressed |
+| `crates.io` пакет | 54 файла, 183,4 КиБ compressed |
 | Бенчмарк 395 файлов | 1,27 с warm, 207,9 МБ RSS, 30/1/31 |
 | UI (JS/HTML/CSS) | 1 326 строк |
 | VS Code extension | 327 строк |
@@ -752,7 +752,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 ### 5.33 Stage 10.3 — crates.io и финальный бенчмарк
 
 - `Cargo.toml`: `license = "MIT"`, `repository`, `homepage`, `readme`, `keywords = ["solidity", "security", "static-analysis", "ethereum", "audit"]`, `categories = ["command-line-utilities", "development-tools"]`, `exclude = ["editors/", "examples/", "tests/", ...]`; добавлен `LICENSE` (MIT).
-- `cargo publish --dry-run` проверен на GNU-тулчейне (в окружении нет MSVC `link.exe`): пакет — 54 файла, 864,6 КиБ, 182,7 КиБ в сжатом виде; сборка пакета успешна, upload остановлен dry-run. Имя `solguard` на crates.io свободно (API вернул 404).
+- `cargo publish --dry-run` проверен на GNU-тулчейне (в окружении нет MSVC `link.exe`): пакет — 54 файла, 866,5 КиБ, 183,4 КиБ в сжатом виде; сборка пакета успешна, upload остановлен dry-run. Имя `solguard` на crates.io свободно (API вернул 404).
 - `benchmarks/corpus.lock.json` фиксирует 395-файловый корпус: OpenZeppelin v5.0.2 `dbb6104` (`contracts` + `certora`, без `mocks`) — 159, Solady v0.1.27 `ca783f2` (`src`) — 114, Uniswap v3-periphery `24ccf01` (`contracts`, без `test`) — 53, Uniswap v4-periphery `c6e4754` (`src`) — 69.
 - `scripts/benchmark.ps1`: `-Download`/`-SourceRoot`, `-RefreshCorpus`, `-Runs`, `-DropCacheCommand`; собирает корпус, проверяет ровно 395 файлов, измеряет cold/warm startup, first/warm scan, peak working set и findings, пишет `benchmarks/results.json`.
 - Результаты release-сборки (Windows 11, Ryzen 5 6600H, 15,2 ГБ): startup 86,3 мс cold / 39,6 мс warm median; 395 файлов — 1,27 с warm median; peak RSS 207,9 МБ; findings `default` 30, `ci` 1, `audit` 31. Полевой `ci` остаётся 1, новых FP нет.
