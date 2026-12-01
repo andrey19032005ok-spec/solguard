@@ -620,6 +620,8 @@ fn offline_config(
             deep: false,
             fix: false,
             poc: false,
+            provider: None,
+            base_url: None,
             model: "deepseek-chat".to_owned(),
             show_filtered: false,
             cache: true,

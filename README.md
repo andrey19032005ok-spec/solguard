@@ -115,7 +115,8 @@ Options:
   touches a line changed by `git diff <REV>` (see below).
 - `--save-baseline <FILE>` — save current findings as a baseline.
 - `--baseline <FILE>` — hide findings already present in a baseline.
-- `--ai-verify`, `--ai-deep`, `--ai-fix`, `--ai-poc`, `--ai-model`,
+- `--ai-verify`, `--ai-deep`, `--ai-fix`, `--ai-poc`, `--ai-provider`,
+  `--ai-model`,
   `--show-filtered`, `--no-ai-cache` — optional DeepSeek hybrid audit (see below).
 - `--verify-poc` — run `forge test` against generated or cached Foundry PoCs.
 - `--only-verified-poc` — keep only findings whose PoC passed `forge test`.
@@ -381,6 +382,11 @@ Five tools give an AI auditor compact semantic slices instead of whole files:
 | `solguard_storage_layout` | C3-ordered inherited and own state variables, `__gap` sizes, ERC-7201 markers and constant/immutable/mutable classification |
 | `solguard_verify_poc` | Runs an agent-supplied Foundry test in the hardened PoC sandbox (no `--ffi`, timeout enforced) and returns pass/fail, compiler error, trace and gas used |
 
+The server also exposes MCP prompts `audit-workspace`, `prove-finding` and
+`review-pr-diff`, plus the on-demand resource `solguard://rules` containing all
+28 rules with severity and fix examples. `initialize` advertises
+`capabilities.prompts`, `capabilities.resources` and `capabilities.tools`.
+
 ### One-command setup
 
 ```powershell
@@ -520,15 +526,39 @@ fixture: preferred `msg.sender`/`require(...)` edits were offered with
 `isPreferred: true`, and suppress actions stayed second with `isPreferred:
 false`.
 
-## Optional AI audit (DeepSeek)
+## Optional AI audit (DeepSeek / Gemini / Ollama)
 
-Set the key and, optionally, a base URL:
+Built-in providers:
 
 ```powershell
+# DeepSeek
 $env:DEEPSEEK_API_KEY = "sk-..."
-# optional:
-$env:DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1"
+# Gemini (auto-selected when GEMINI_API_KEY is set and DEEPSEEK_API_KEY is not)
+$env:GEMINI_API_KEY = "..."
+# Ollama: no key, fully local
 ```
+
+Use `--ai-provider <deepseek|gemini|ollama|custom>` and optionally
+`--ai-model <MODEL>`. The provider can also be pinned in `solguard.toml`:
+
+```toml
+[ai]
+provider = "gemini"
+model = "gemini-3.1-flash-lite-preview"
+# base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+```
+
+Defaults:
+- Gemini uses the Google AI Studio OpenAI-compatible endpoint
+  (`https://generativelanguage.googleapis.com/v1beta/openai`), the
+  `gemini-3.1-flash-lite-preview` model, and `GEMINI_API_KEY`.
+- Ollama uses `http://127.0.0.1:11434/v1`, needs no key, and defaults to
+  `llama3.1`; override with `SOLGUARD_OLLAMA_BASE_URL` / `OLLAMA_HOST`.
+- DeepSeek keeps `https://api.deepseek.com/v1` and `deepseek-chat`.
+- Custom uses `SOLGUARD_AI_BASE_URL` (or `DEEPSEEK_BASE_URL`) and optional
+  `SOLGUARD_AI_API_KEY` (or `DEEPSEEK_API_KEY`).
+- `SOLGUARD_GEMINI_BASE_URL` and `SOLGUARD_AI_TIMEOUT_SECS` override the
+  Gemini base URL and timeout.
 
 Then:
 
@@ -537,6 +567,8 @@ cargo run --quiet -- scan . --ai-verify
 cargo run --quiet -- scan . --ai-deep
 cargo run --quiet -- scan examples/demo_vulnerable.sol --ai-fix
 cargo run --quiet -- scan examples/demo_vulnerable.sol --ai-poc
+cargo run --quiet -- scan . --ai-provider gemini --ai-verify
+cargo run --quiet -- scan . --ai-provider ollama --ai-verify
 ```
 
 - `--ai-verify` sends a compact function/call-graph/state context per finding,
@@ -554,7 +586,11 @@ cargo run --quiet -- scan examples/demo_vulnerable.sol --ai-poc
   with a reason. `--only-verified-poc` filters unverified findings.
 - `--fork-url <RPC_URL>` switches verification from `--offline` to a fork RPC.
   Without `forge` in `PATH`, explicit `--verify-poc` exits with code `2`.
-- `--ai-model <MODEL>` defaults to `deepseek-chat`.
+- `--ai-provider <deepseek|gemini|ollama|custom>` selects the backend; without
+  it Gemini is auto-selected only when `GEMINI_API_KEY` is present and
+  `DEEPSEEK_API_KEY` is absent.
+- `--ai-model <MODEL>` defaults to the provider's model (`deepseek-chat`,
+  `gemini-3.1-flash-lite-preview`, or `llama3.1`).
 - `--ai-verify` batches findings through a bounded pool (default 4 threads,
   `SOLGUARD_AI_THREADS` to override), with `SOLGUARD_AI_TIMEOUT_SECS` and
   automatic retries for HTTP 429/5xx.

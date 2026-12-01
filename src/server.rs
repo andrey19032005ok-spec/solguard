@@ -137,6 +137,8 @@ fn route(request: &mut Request) -> Result<Reply> {
                         .as_deref()
                         .unwrap_or("deepseek-chat")
                         .to_owned(),
+                    provider: None,
+                    base_url: None,
                     fork_url: request.fork_url.clone(),
                     cache_root: Some(cache_root.clone()),
                     ..PocVerifyOptions::default()
@@ -238,7 +240,9 @@ fn config_from_web(ai: Option<WebAi>) -> ScanConfig {
             deep: ai.deep,
             fix: ai.fix,
             poc: ai.poc,
-            model: ai.model.unwrap_or_else(|| "deepseek-chat".to_owned()),
+            provider: None,
+            base_url: None,
+            model: ai.model.unwrap_or_default(),
             show_filtered: ai.show_filtered,
             cache: true,
             cache_root: None,

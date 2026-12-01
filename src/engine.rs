@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use rayon::prelude::*;
 
 use crate::ai::{self, AiOptions};
-use crate::config::{self, Baseline, Profile, SolguardConfig};
+use crate::config::{self, AiConfig, Baseline, Profile, SolguardConfig};
 use crate::detector::{Confidence, Detector, Finding, Severity, Summary};
 use crate::detectors;
 use crate::git::DiffMap;
@@ -54,6 +54,8 @@ pub fn scan_workspace(path: &Path, config: &ScanConfig) -> Result<ScanOutput> {
     let started = Instant::now();
     let root = config::root_for(path);
     let file_config = SolguardConfig::load(&root)?;
+    let mut config = config.clone();
+    merge_ai_config(&mut config.ai, &file_config.ai);
     let profile = config
         .profile
         .or(file_config.profile)
@@ -93,7 +95,7 @@ pub fn scan_workspace(path: &Path, config: &ScanConfig) -> Result<ScanOutput> {
     finalize(
         &mut scanned,
         &FinalizeOptions {
-            config,
+            config: &config,
             min_severity,
             min_confidence,
             disabled: &disabled,
@@ -152,6 +154,20 @@ struct FinalizeOptions<'a> {
     git_diff: Option<&'a DiffMap>,
 }
 
+fn merge_ai_config(ai: &mut AiOptions, file: &AiConfig) {
+    if ai.provider.is_none() {
+        ai.provider = file.provider;
+    }
+    if ai.model.trim().is_empty() {
+        if let Some(model) = &file.model {
+            ai.model = model.clone();
+        }
+    }
+    if ai.base_url.is_none() {
+        ai.base_url = file.base_url.clone();
+    }
+}
+
 fn finalize(
     scanned: &mut Vec<ScannedFile>,
     options: &FinalizeOptions<'_>,
@@ -159,6 +175,7 @@ fn finalize(
 ) -> Result<ScanOutput> {
     enrich_findings(scanned, options.root);
     let mut ai_options = options.config.ai.clone();
+    ai_options.model = ai::resolved_model(ai_options.provider, &ai_options.model);
     if ai_options.cache_root.is_none() {
         ai_options.cache_root = Some(options.root.to_path_buf());
     }
@@ -167,7 +184,9 @@ fn finalize(
     if options.config.verify_poc || options.config.only_verified_poc {
         let poc_options = PocVerifyOptions {
             root: options.root.to_path_buf(),
-            model: options.config.ai.model.clone(),
+            model: ai_options.model.clone(),
+            provider: ai_options.provider,
+            base_url: ai_options.base_url.clone(),
             fork_url: options.config.fork_url.clone(),
             cache_root: Some(options.root.to_path_buf()),
             ..PocVerifyOptions::default()

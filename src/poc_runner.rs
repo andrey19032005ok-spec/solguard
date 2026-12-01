@@ -12,7 +12,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use walkdir::WalkDir;
 
-use crate::ai;
+use crate::ai::{self, AiProvider};
 use crate::detector::{Finding, Severity};
 use crate::reporter::ScannedFile;
 use crate::sema::AnalysisContext;
@@ -21,6 +21,8 @@ use crate::sema::AnalysisContext;
 pub struct PocVerifyOptions {
     pub root: PathBuf,
     pub model: String,
+    pub provider: Option<AiProvider>,
+    pub base_url: Option<String>,
     pub fork_url: Option<String>,
     pub cache_root: Option<PathBuf>,
     pub timeout_secs: u64,
@@ -32,6 +34,8 @@ impl Default for PocVerifyOptions {
         Self {
             root: PathBuf::new(),
             model: "deepseek-chat".to_owned(),
+            provider: None,
+            base_url: None,
             fork_url: None,
             cache_root: None,
             timeout_secs: std::env::var("SOLGUARD_FORGE_TIMEOUT_SECS")
@@ -247,7 +251,14 @@ fn verify_one(finding: &Finding, poc: &str, options: &PocVerifyOptions) -> Resul
 
     // Exactly one compiler-error repair attempt.
     let errors = first.error_excerpt();
-    let repaired = ai::repair_poc(&options.model, finding, &current, &errors);
+    let repaired = ai::repair_poc(
+        &options.model,
+        options.provider,
+        options.base_url.as_deref(),
+        finding,
+        &current,
+        &errors,
+    );
     let Ok(repaired) = repaired else {
         let outcome = PocOutcome {
             verified: false,

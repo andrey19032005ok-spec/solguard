@@ -1,3 +1,9 @@
 # The repository self-scan stays green: the intentionally vulnerable demo is
 # kept in examples/ and is only scanned when passed explicitly as a file.
 exclude_paths = ["examples"]
+
+# Optional AI provider configuration (CLI --ai-provider/--ai-model override it):
+# [ai]
+# provider = "gemini" # deepseek | gemini | ollama | custom
+# model = "gemini-3.1-flash-lite-preview"
+# base_url = "https://generativelanguage.googleapis.com/v1beta/openai"

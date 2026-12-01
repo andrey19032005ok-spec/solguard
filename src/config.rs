@@ -8,6 +8,7 @@ use anyhow::{bail, Context, Result};
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
+use crate::ai::AiProvider;
 use crate::detector::{Confidence, Finding, Severity};
 use crate::workspace;
 
@@ -31,6 +32,17 @@ impl Profile {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
+pub struct AiConfig {
+    /// `deepseek`, `gemini`, `ollama`, or `custom`.
+    pub provider: Option<AiProvider>,
+    /// Provider model override. When absent the provider default is used.
+    pub model: Option<String>,
+    /// Provider-specific OpenAI-compatible base URL.
+    pub base_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
 pub struct SolguardConfig {
     /// `ci`, `default`, or `audit`.
     pub profile: Option<Profile>,
@@ -41,6 +53,7 @@ pub struct SolguardConfig {
     pub disabled_rules: Vec<String>,
     pub exclude_paths: Vec<String>,
     pub remappings: Vec<String>,
+    pub ai: AiConfig,
 }
 
 impl SolguardConfig {

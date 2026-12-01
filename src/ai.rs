@@ -12,6 +12,7 @@ use std::thread::sleep;
 use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
+use clap::ValueEnum;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -25,7 +26,40 @@ use crate::source;
 
 const DEFAULT_BASE_URL: &str = "https://api.deepseek.com/v1";
 const DEFAULT_MODEL: &str = "deepseek-chat";
+const GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/openai";
+const GEMINI_DEFAULT_MODEL: &str = "gemini-3.1-flash-lite-preview";
+const OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434/v1";
+const OLLAMA_DEFAULT_MODEL: &str = "llama3.1";
 const CACHE_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum AiProvider {
+    Deepseek,
+    Gemini,
+    Ollama,
+    Custom,
+}
+
+impl AiProvider {
+    pub fn default_model(self) -> &'static str {
+        match self {
+            Self::Deepseek => DEFAULT_MODEL,
+            Self::Gemini => GEMINI_DEFAULT_MODEL,
+            Self::Ollama => OLLAMA_DEFAULT_MODEL,
+            Self::Custom => DEFAULT_MODEL,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Deepseek => "DeepSeek",
+            Self::Gemini => "Gemini",
+            Self::Ollama => "Ollama",
+            Self::Custom => "custom AI",
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct AiOptions {
@@ -33,6 +67,12 @@ pub struct AiOptions {
     pub deep: bool,
     pub fix: bool,
     pub poc: bool,
+    /// `None` selects Gemini when only `GEMINI_API_KEY` is present, otherwise
+    /// DeepSeek.
+    pub provider: Option<AiProvider>,
+    /// Provider-specific base URL override. Environment overrides are still
+    /// consulted when this is `None`.
+    pub base_url: Option<String>,
     pub model: String,
     pub show_filtered: bool,
     /// Read cached AI responses. When false, responses are refreshed and the
@@ -66,7 +106,7 @@ fn run_with_cache(
     options: &AiOptions,
     cache: &mut AiCache,
 ) -> Result<()> {
-    let client = client_from_options(&options.model)?;
+    let client = client_from_options(options)?;
 
     if options.deep {
         for file in files.iter_mut() {
@@ -718,6 +758,8 @@ pub fn cached_poc(
         deep: false,
         fix: false,
         poc: true,
+        provider: None,
+        base_url: None,
         model: model.to_owned(),
         show_filtered: false,
         cache: true,
@@ -731,11 +773,25 @@ pub fn cached_poc(
 /// Sends one compact compiler-error repair request for a generated PoC.
 pub fn repair_poc(
     model: &str,
+    provider: Option<AiProvider>,
+    base_url: Option<&str>,
     finding: &Finding,
     poc: &str,
     compiler_errors: &str,
 ) -> Result<String> {
-    let client = client_from_options(model)?;
+    let options = AiOptions {
+        verify: false,
+        deep: false,
+        fix: false,
+        poc: true,
+        provider,
+        base_url: base_url.map(str::to_owned),
+        model: model.to_owned(),
+        show_filtered: false,
+        cache: false,
+        cache_root: None,
+    };
+    let client = client_from_options(&options)?;
     let system = "You repair Foundry exploit tests. Keep the assertion that proves the \
                   vulnerability, fix only compiler/import/type errors, and reply with STRICT \
                   JSON only: {\"poc\":\"...solidity...\"}. Do not add --ffi, network calls, or \
@@ -764,13 +820,15 @@ pub fn apply_action(
         deep: false,
         fix: false,
         poc: false,
+        provider: None,
+        base_url: None,
         model: model.to_owned(),
         show_filtered: false,
         cache: true,
         cache_root: cache_root.map(Path::to_path_buf),
     };
     let mut cache = AiCache::load(&options);
-    let client = client_from_options(model)?;
+    let client = client_from_options(&options)?;
     let result = match action {
         "verify" => verify_finding(&client, context, finding, &mut cache),
         "fix" => generate_fix(&client, context, finding, &mut cache),
@@ -783,22 +841,115 @@ pub fn apply_action(
     result
 }
 
-fn client_from_options(model: &str) -> Result<AiClient> {
-    let api_key = env::var("DEEPSEEK_API_KEY").map_err(|_| {
-        anyhow::anyhow!(
-            "AI actions require DEEPSEEK_API_KEY.\n\
-             Set it first, e.g. in PowerShell:\n\
-             $env:DEEPSEEK_API_KEY = \"sk-...\"\n\
-             Optional: $env:DEEPSEEK_BASE_URL = \"https://api.deepseek.com/v1\""
-        )
-    })?;
-    let base_url = env::var("DEEPSEEK_BASE_URL").unwrap_or_else(|_| DEFAULT_BASE_URL.to_owned());
-    let model = if model.trim().is_empty() {
-        DEFAULT_MODEL.to_owned()
+fn client_from_options(options: &AiOptions) -> Result<AiClient> {
+    let provider = resolve_provider(options.provider);
+    let api_key = provider_api_key(provider)?;
+    let base_url = provider_base_url(provider, options.base_url.as_deref())?;
+    let model = resolved_model(options.provider, &options.model);
+    AiClient::new(api_key, base_url, model, provider)
+}
+
+/// Resolves the provider default when no model was explicitly configured.
+/// Cache keys use the resolved model so cached PoCs and verdicts survive
+/// provider-default changes.
+pub fn resolved_model(provider: Option<AiProvider>, model: &str) -> String {
+    if model.trim().is_empty() {
+        resolve_provider(provider).default_model().to_owned()
     } else {
-        model.to_owned()
+        model.trim().to_owned()
+    }
+}
+
+fn resolve_provider(explicit: Option<AiProvider>) -> AiProvider {
+    select_provider(
+        explicit,
+        env::var_os("GEMINI_API_KEY").is_some(),
+        env::var_os("DEEPSEEK_API_KEY").is_some(),
+    )
+}
+
+fn select_provider(
+    explicit: Option<AiProvider>,
+    gemini_key: bool,
+    deepseek_key: bool,
+) -> AiProvider {
+    if let Some(provider) = explicit {
+        return provider;
+    }
+    if gemini_key && !deepseek_key {
+        AiProvider::Gemini
+    } else {
+        AiProvider::Deepseek
+    }
+}
+
+fn provider_api_key(provider: AiProvider) -> Result<Option<String>> {
+    match provider {
+        AiProvider::Deepseek => env::var("DEEPSEEK_API_KEY").map(Some).map_err(|_| {
+            anyhow::anyhow!(
+                "AI actions require DEEPSEEK_API_KEY.\n\
+                     Set it first, e.g. in PowerShell:\n\
+                     $env:DEEPSEEK_API_KEY = \"sk-...\"\n\
+                     Optional: $env:DEEPSEEK_BASE_URL = \"https://api.deepseek.com/v1\""
+            )
+        }),
+        AiProvider::Gemini => env::var("GEMINI_API_KEY")
+            .or_else(|_| env::var("GOOGLE_API_KEY"))
+            .map(Some)
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "Gemini actions require GEMINI_API_KEY.\n\
+                     Set it first, e.g. in PowerShell:\n\
+                     $env:GEMINI_API_KEY = \"...\""
+                )
+            }),
+        AiProvider::Ollama => Ok(None),
+        AiProvider::Custom => Ok(env::var("SOLGUARD_AI_API_KEY")
+            .ok()
+            .or_else(|| env::var("DEEPSEEK_API_KEY").ok())
+            .filter(|key| !key.trim().is_empty())),
+    }
+}
+
+fn provider_base_url(provider: AiProvider, override_url: Option<&str>) -> Result<String> {
+    if let Some(url) = override_url.filter(|url| !url.trim().is_empty()) {
+        return Ok(url.trim().to_owned());
+    }
+    let url = match provider {
+        AiProvider::Deepseek => env::var("DEEPSEEK_BASE_URL").ok(),
+        AiProvider::Gemini => env::var("SOLGUARD_GEMINI_BASE_URL")
+            .ok()
+            .or_else(|| env::var("GEMINI_BASE_URL").ok()),
+        AiProvider::Ollama => env::var("SOLGUARD_OLLAMA_BASE_URL").ok().or_else(|| {
+            env::var("OLLAMA_HOST").ok().map(|host| {
+                let host = host.trim();
+                let base = if host.starts_with("http://") || host.starts_with("https://") {
+                    host.to_owned()
+                } else {
+                    format!("http://{host}")
+                };
+                if base.ends_with("/v1") {
+                    base
+                } else {
+                    format!("{base}/v1")
+                }
+            })
+        }),
+        AiProvider::Custom => env::var("SOLGUARD_AI_BASE_URL")
+            .ok()
+            .or_else(|| env::var("DEEPSEEK_BASE_URL").ok()),
     };
-    AiClient::new(api_key, base_url, model)
+    if let Some(url) = url {
+        return Ok(url);
+    }
+    match provider {
+        AiProvider::Deepseek => Ok(DEFAULT_BASE_URL.to_owned()),
+        AiProvider::Gemini => Ok(GEMINI_BASE_URL.to_owned()),
+        AiProvider::Ollama => Ok(OLLAMA_BASE_URL.to_owned()),
+        AiProvider::Custom => {
+            bail!("custom AI provider requires SOLGUARD_AI_BASE_URL (or DEEPSEEK_BASE_URL)")
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -807,13 +958,19 @@ fn client_from_options(model: &str) -> Result<AiClient> {
 
 struct AiClient {
     agent: ureq::Agent,
-    api_key: String,
+    api_key: Option<String>,
     endpoint: String,
     model: String,
+    provider: AiProvider,
 }
 
 impl AiClient {
-    fn new(api_key: String, base_url: String, model: String) -> Result<Self> {
+    fn new(
+        api_key: Option<String>,
+        base_url: String,
+        model: String,
+        provider: AiProvider,
+    ) -> Result<Self> {
         let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
         let timeout_secs = env::var("SOLGUARD_AI_TIMEOUT_SECS")
             .ok()
@@ -828,6 +985,7 @@ impl AiClient {
             api_key,
             endpoint,
             model,
+            provider,
         })
     }
 
@@ -843,18 +1001,20 @@ impl AiClient {
 
         const MAX_ATTEMPTS: usize = 4;
         for attempt in 1..=MAX_ATTEMPTS {
-            let response = self
+            let mut request = self
                 .agent
                 .post(&self.endpoint)
-                .set("Authorization", &format!("Bearer {}", self.api_key))
-                .set("Content-Type", "application/json")
-                .send_json(payload.clone());
+                .set("Content-Type", "application/json");
+            if let Some(api_key) = &self.api_key {
+                request = request.set("Authorization", &format!("Bearer {api_key}"));
+            }
+            let response = request.send_json(payload.clone());
 
             match response {
                 Ok(response) => {
-                    let body = response
-                        .into_string()
-                        .context("cannot read DeepSeek response body")?;
+                    let body = response.into_string().with_context(|| {
+                        format!("cannot read {} response body", self.provider.label())
+                    })?;
                     return chat_content(&body);
                 }
                 Err(ureq::Error::Status(code, response)) => {
@@ -870,14 +1030,18 @@ impl AiClient {
                     }
                     let body = response.into_string().unwrap_or_default();
                     bail!(
-                        "DeepSeek API returned HTTP {code}: {}",
+                        "{} API returned HTTP {code}: {}",
+                        self.provider.label(),
                         truncate(body, 2_000)
                     );
                 }
-                Err(error) => bail!("DeepSeek request failed: {error}"),
+                Err(error) => bail!("{} request failed: {error}", self.provider.label()),
             }
         }
-        bail!("DeepSeek request failed after {MAX_ATTEMPTS} attempts")
+        bail!(
+            "{} request failed after {MAX_ATTEMPTS} attempts",
+            self.provider.label()
+        )
     }
 }
 
@@ -901,7 +1065,7 @@ fn chat_content(body: &str) -> Result<String> {
         .and_then(|message| message.get("content"))
         .and_then(Value::as_str)
         .map(str::to_owned)
-        .context("DeepSeek response is missing choices[0].message.content")
+        .context("AI response is missing choices[0].message.content")
 }
 
 // ---------------------------------------------------------------------------
@@ -964,7 +1128,10 @@ fn truncate(mut text: String, max: usize) -> String {
 mod tests {
     use std::path::Path;
 
-    use super::{cache_path_for_root, parse_json_text, parse_patch, parse_poc, parse_severity};
+    use super::{
+        cache_path_for_root, parse_json_text, parse_patch, parse_poc, parse_severity,
+        select_provider, AiProvider,
+    };
     use crate::detector::Severity;
 
     #[test]
@@ -973,6 +1140,22 @@ mod tests {
             cache_path_for_root(Path::new("demo")),
             Path::new("demo").join(".solguard-cache").join("ai.json")
         );
+    }
+
+    #[test]
+    fn provider_defaults_and_auto_detection() {
+        assert_eq!(select_provider(None, true, false), AiProvider::Gemini);
+        assert_eq!(select_provider(None, true, true), AiProvider::Deepseek);
+        assert_eq!(select_provider(None, false, false), AiProvider::Deepseek);
+        assert_eq!(
+            select_provider(Some(AiProvider::Ollama), true, false),
+            AiProvider::Ollama
+        );
+        assert_eq!(
+            AiProvider::Gemini.default_model(),
+            "gemini-3.1-flash-lite-preview"
+        );
+        assert_eq!(AiProvider::Ollama.default_model(), "llama3.1");
     }
 
     #[test]

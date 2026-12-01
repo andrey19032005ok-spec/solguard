@@ -26,7 +26,7 @@ use anyhow::Result;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use colored::Colorize;
 
-use crate::ai::AiOptions;
+use crate::ai::{AiOptions, AiProvider};
 use crate::config::Profile;
 use crate::detector::{Confidence, Severity};
 use crate::engine::{ScanConfig, ScanOutput};
@@ -180,9 +180,13 @@ struct CommonScanArgs {
     #[arg(long)]
     ai_poc: bool,
 
-    /// DeepSeek model name
-    #[arg(long, default_value = "deepseek-chat")]
-    ai_model: String,
+    /// AI provider: deepseek, gemini, ollama, or custom
+    #[arg(long, value_enum)]
+    ai_provider: Option<AiProvider>,
+
+    /// Model name (provider default when omitted)
+    #[arg(long)]
+    ai_model: Option<String>,
 
     /// Show findings rejected by AI verification
     #[arg(long)]
@@ -224,7 +228,9 @@ impl CommonScanArgs {
                 deep: self.ai_deep,
                 fix: self.ai_fix,
                 poc: self.ai_poc,
-                model: self.ai_model.clone(),
+                provider: self.ai_provider,
+                base_url: None,
+                model: self.ai_model.clone().unwrap_or_default(),
                 show_filtered: self.show_filtered,
                 cache: !self.no_ai_cache,
                 cache_root: None,

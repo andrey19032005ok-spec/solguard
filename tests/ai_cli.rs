@@ -300,6 +300,106 @@ fn ai_flags_require_api_key() {
 }
 
 #[test]
+fn gemini_provider_and_auto_detection_work() {
+    let base = mock_deepseek(r#"{"confirmed":true,"reason":"gemini provider"}"#);
+    let cache = test_cache_dir();
+    let output = Command::new(env!("CARGO_BIN_EXE_solguard"))
+        .arg("scan")
+        .arg(manifest_path("tests/cases/ai.sol"))
+        .args([
+            "--format",
+            "json",
+            "--ai-verify",
+            "--ai-provider",
+            "gemini",
+            "--no-ai-cache",
+        ])
+        .env("GEMINI_API_KEY", "test-key")
+        .env("SOLGUARD_GEMINI_BASE_URL", &base)
+        .env_remove("DEEPSEEK_API_KEY")
+        .env("SOLGUARD_AI_CACHE_DIR", &cache)
+        .output()
+        .expect("run gemini");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let report = json(&output);
+    assert_eq!(report["findings"][0]["ai_status"], "confirmed");
+
+    let base = mock_deepseek(r#"{"confirmed":true,"reason":"auto gemini"}"#);
+    let cache = test_cache_dir();
+    let output = Command::new(env!("CARGO_BIN_EXE_solguard"))
+        .arg("scan")
+        .arg(manifest_path("tests/cases/ai.sol"))
+        .args(["--format", "json", "--ai-verify", "--no-ai-cache"])
+        .env("GEMINI_API_KEY", "test-key")
+        .env("SOLGUARD_GEMINI_BASE_URL", &base)
+        .env_remove("DEEPSEEK_API_KEY")
+        .env("SOLGUARD_AI_CACHE_DIR", &cache)
+        .output()
+        .expect("run auto gemini");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(json(&output)["findings"][0]["ai_status"], "confirmed");
+}
+
+#[test]
+fn ollama_provider_needs_no_api_key() {
+    let base = mock_deepseek(r#"{"confirmed":true,"reason":"local ollama"}"#);
+    let cache = test_cache_dir();
+    let output = Command::new(env!("CARGO_BIN_EXE_solguard"))
+        .arg("scan")
+        .arg(manifest_path("tests/cases/ai.sol"))
+        .args([
+            "--format",
+            "json",
+            "--ai-verify",
+            "--ai-provider",
+            "ollama",
+            "--no-ai-cache",
+        ])
+        .env("SOLGUARD_OLLAMA_BASE_URL", &base)
+        .env_remove("DEEPSEEK_API_KEY")
+        .env_remove("GEMINI_API_KEY")
+        .env("SOLGUARD_AI_CACHE_DIR", &cache)
+        .output()
+        .expect("run ollama");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(json(&output)["findings"][0]["ai_status"], "confirmed");
+}
+
+#[test]
+fn solguard_toml_ai_section_selects_gemini() {
+    let dir = std::env::temp_dir().join(format!(
+        "solguard-ai-config-{}-{}",
+        std::process::id(),
+        CACHE_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).expect("config project");
+    fs::write(
+        dir.join("solguard.toml"),
+        "[ai]\nprovider = \"gemini\"\nmodel = \"gemini-3.1-flash-lite-preview\"\n",
+    )
+    .expect("config");
+    fs::copy(manifest_path("tests/cases/ai.sol"), dir.join("ai.sol")).expect("copy source");
+
+    let base = mock_deepseek(r#"{"confirmed":true,"reason":"config gemini"}"#);
+    let cache = test_cache_dir();
+    let output = Command::new(env!("CARGO_BIN_EXE_solguard"))
+        .arg("scan")
+        .arg(dir.join("ai.sol"))
+        .args(["--format", "json", "--ai-verify", "--no-ai-cache"])
+        .env("GEMINI_API_KEY", "test-key")
+        .env("SOLGUARD_GEMINI_BASE_URL", &base)
+        .env("DEEPSEEK_API_KEY", "wrong-key")
+        .env("DEEPSEEK_BASE_URL", "http://127.0.0.1:1/v1")
+        .env("SOLGUARD_AI_CACHE_DIR", &cache)
+        .output()
+        .expect("run config gemini");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert_eq!(json(&output)["findings"][0]["ai_status"], "confirmed");
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
 fn verify_marks_confirmed_and_filters_rejected_findings() {
     let base = mock_deepseek(r#"{"confirmed":true,"reason":"real unchecked call"}"#);
     let output = run_ai(&["--format", "json", "--ai-verify"], &base);

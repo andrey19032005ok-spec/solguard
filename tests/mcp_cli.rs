@@ -161,6 +161,49 @@ fn mcp_lifecycle_tools_and_jsonrpc_errors() {
 }
 
 #[test]
+fn mcp_prompts_and_rules_resource() {
+    let mut client = McpClient::start(&fixture(), None);
+    let init = client.initialize();
+    assert!(init["result"]["capabilities"]["prompts"].is_object());
+    assert!(init["result"]["capabilities"]["resources"].is_object());
+
+    let prompts = client.request(50, "prompts/list", json!({}));
+    let prompts = prompts["result"]["prompts"].as_array().expect("prompts");
+    assert_eq!(prompts.len(), 3);
+    for expected in ["audit-workspace", "prove-finding", "review-pr-diff"] {
+        assert!(
+            prompts.iter().any(|prompt| prompt["name"] == expected),
+            "missing {expected}"
+        );
+    }
+
+    let prompt = client.request(
+        51,
+        "prompts/get",
+        json!({ "name": "audit-workspace", "arguments": { "path": "." } }),
+    );
+    let text = prompt["result"]["messages"][0]["content"]["text"]
+        .as_str()
+        .expect("prompt text");
+    assert!(text.contains("solguard_scan"));
+    assert!(text.contains("solguard_verify_poc"));
+
+    let resources = client.request(52, "resources/list", json!({}));
+    assert_eq!(
+        resources["result"]["resources"][0]["uri"],
+        "solguard://rules"
+    );
+
+    let resource = client.request(53, "resources/read", json!({ "uri": "solguard://rules" }));
+    let catalog = resource["result"]["contents"][0]["text"]
+        .as_str()
+        .expect("rules catalog");
+    assert!(catalog.contains("## SOL-104"));
+    assert!(catalog.contains("## SOL-143"));
+    assert_eq!(catalog.matches("## SOL-").count(), 28);
+}
+
+#[test]
 fn mcp_inspect_function_returns_inherited_modifier_and_taint() {
     let mut client = McpClient::start(&fixture(), None);
     client.initialize();

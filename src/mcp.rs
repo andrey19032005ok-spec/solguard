@@ -95,7 +95,7 @@ fn handle_request(root: &Path, out: &mut impl Write, request: Value) -> Result<(
                     id,
                     json!({
                         "protocolVersion": PROTOCOL_VERSION,
-                        "capabilities": { "tools": {} },
+                        "capabilities": { "tools": {}, "prompts": {}, "resources": {} },
                         "serverInfo": { "name": "solguard", "version": SERVER_VERSION }
                     }),
                 )?;
@@ -127,6 +127,32 @@ fn handle_request(root: &Path, out: &mut impl Write, request: Value) -> Result<(
                         id,
                         tool_content(json!({ "error": format!("{error:#}") }), true),
                     )?;
+                }
+            }
+        }
+        "prompts/list" => {
+            if let Some(id) = id {
+                write_result(out, id, prompts_list())?;
+            }
+        }
+        "prompts/get" => {
+            if let Some(id) = id {
+                match prompt_get(&params) {
+                    Ok(value) => write_result(out, id, value)?,
+                    Err(error) => write_error(out, id, -32602, &format!("{error:#}"))?,
+                }
+            }
+        }
+        "resources/list" => {
+            if let Some(id) = id {
+                write_result(out, id, resources_list())?;
+            }
+        }
+        "resources/read" => {
+            if let Some(id) = id {
+                match resource_read(&params) {
+                    Ok(value) => write_result(out, id, value)?,
+                    Err(error) => write_error(out, id, -32602, &format!("{error:#}"))?,
                 }
             }
         }
@@ -273,6 +299,123 @@ fn tools_list() -> Value {
     })
 }
 
+fn prompts_list() -> Value {
+    json!({
+        "prompts": [
+            {
+                "name": "audit-workspace",
+                "description": "Full multi-step SolGuard audit with false-positive triage.",
+                "arguments": [
+                    { "name": "path", "description": "Project path (default: .)", "required": false },
+                    { "name": "profile", "description": "ci, default or audit", "required": false }
+                ]
+            },
+            {
+                "name": "prove-finding",
+                "description": "Strictly generate and verify a Foundry exploit for one finding.",
+                "arguments": [
+                    { "name": "contract", "description": "Contract name", "required": true },
+                    { "name": "function", "description": "Function name", "required": true }
+                ]
+            },
+            {
+                "name": "review-pr-diff",
+                "description": "Audit only branch-changed code and check invariants.",
+                "arguments": [
+                    { "name": "base", "description": "Git revision to diff against (default: HEAD~1)", "required": false },
+                    { "name": "path", "description": "Project path (default: .)", "required": false }
+                ]
+            }
+        ]
+    })
+}
+
+fn prompt_get(params: &Value) -> Result<Value> {
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .context("missing prompt name")?;
+    let arguments = params
+        .get("arguments")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let argument = |key: &str, fallback: &str| {
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or(fallback)
+            .to_owned()
+    };
+    let (description, text) = match name {
+        "audit-workspace" => {
+            let path = argument("path", ".");
+            let profile = argument("profile", "default");
+            (
+                "Full multi-step SolGuard audit",
+                AUDIT_WORKSPACE_PROMPT
+                    .replace("{path}", &path)
+                    .replace("{profile}", &profile),
+            )
+        }
+        "prove-finding" => {
+            let contract = argument("contract", "<contract>");
+            let function = argument("function", "<function>");
+            (
+                "Generate and verify a Foundry exploit",
+                PROVE_FINDING_PROMPT
+                    .replace("{contract}", &contract)
+                    .replace("{function}", &function),
+            )
+        }
+        "review-pr-diff" => {
+            let base = argument("base", "HEAD~1");
+            let path = argument("path", ".");
+            (
+                "Review only changed code",
+                REVIEW_PR_PROMPT
+                    .replace("{base}", &base)
+                    .replace("{path}", &path),
+            )
+        }
+        other => bail!("unknown prompt '{other}'"),
+    };
+    Ok(json!({
+        "description": description,
+        "messages": [{
+            "role": "user",
+            "content": { "type": "text", "text": text }
+        }]
+    }))
+}
+
+fn resources_list() -> Value {
+    json!({
+        "resources": [{
+            "uri": "solguard://rules",
+            "name": "SolGuard rule catalog",
+            "description": "All 28 SolGuard rules with severity and fix examples.",
+            "mimeType": "text/markdown"
+        }]
+    })
+}
+
+fn resource_read(params: &Value) -> Result<Value> {
+    let uri = params
+        .get("uri")
+        .and_then(Value::as_str)
+        .context("missing resource uri")?;
+    if uri != "solguard://rules" {
+        bail!("unknown resource '{uri}'");
+    }
+    Ok(json!({
+        "contents": [{
+            "uri": "solguard://rules",
+            "mimeType": "text/markdown",
+            "text": RULES_CATALOG
+        }]
+    }))
+}
+
 fn arg_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
     args.get(key)
         .and_then(Value::as_str)
@@ -333,7 +476,9 @@ fn tool_scan(root: &Path, args: &Value) -> Result<Value> {
             deep: false,
             fix: false,
             poc: false,
-            model: "deepseek-chat".to_owned(),
+            provider: None,
+            base_url: None,
+            model: String::new(),
             show_filtered: false,
             cache: false,
             cache_root: None,
@@ -1245,6 +1390,122 @@ fn erc7201_location(context: &AnalysisContext, contract: &IndexedContract) -> Op
     (!location.is_empty()).then(|| location.to_owned())
 }
 
+const AUDIT_WORKSPACE_PROMPT: &str = r#"Audit the Solidity workspace at `{path}` with the SolGuard MCP server.
+
+1. Call `solguard_scan` with `path` `{path}` and `profile` `{profile}`.
+2. For every High/Critical finding, call `solguard_inspect_function` with the reported contract and function. Do not read whole files, `lib/`, `node_modules/`, or generated artifacts.
+3. Use `solguard_call_graph` to trace Router/Vault/Hook attack chains and `solguard_storage_layout` for proxy/upgrade and invariant assumptions.
+4. For each suspected High/Critical, generate a minimal Foundry test and call `solguard_verify_poc`; inspect `compiler_error` and `stdout_trace`.
+5. Triage false positives: only report a finding when the code path is reachable or a PoC passed. Include rule id, `file:line`, attack path, and PoC status.
+6. Use code with caution: findings and PoCs are hypotheses, not a substitute for a manual audit."#;
+
+const PROVE_FINDING_PROMPT: &str = r#"Prove the Solidity finding in `{contract}.{function}`.
+
+1. Call `solguard_inspect_function` for `{contract}` / `{function}`; capture the exact source, inherited modifiers, state reads/writes, calls, and taint summary.
+2. Call `solguard_call_graph` to find the attacker-controlled entry point and any cross-contract path.
+3. Write a minimal Foundry test with a concrete exploit assertion (no `--ffi`, no network).
+4. Call `solguard_verify_poc` with the project root, a unique test name, and the Solidity test code.
+5. If compilation fails, fix only compiler/import/type errors from `compiler_error`, then retry exactly once. If the test still fails, report `stdout_trace`; never claim success.
+6. Report `passed`, `gas_used`, the assertion, and the affected invariant. Use code with caution."#;
+
+const REVIEW_PR_PROMPT: &str = r#"Review only the code changed in this branch relative to `{base}` under `{path}`.
+
+1. Call `solguard_scan` with `path` `{path}`, `profile` `default`, and `git_diff` `{base}`.
+2. For every changed High/Critical finding, call `solguard_inspect_function` and check the changed lines and their callers.
+3. Use `solguard_call_graph` for cross-contract effects and `solguard_storage_layout` for proxy/storage/invariant changes.
+4. Verify each suspected issue with `solguard_verify_poc`; do not report pre-existing findings outside the diff.
+5. Report only changed-code findings with rule id, `file:line`, invariant affected, and PoC result. Use code with caution."#;
+
+const RULES_CATALOG: &str = r#"# SolGuard rule catalog
+
+All 28 rules with severity and a safe fix pattern. Use `solguard_inspect_function` to confirm the code path before applying a fix.
+
+## SOL-104 — unchecked-low-level-call (High)
+**Fix:** capture `(bool ok, bytes memory data)` and check `ok` and the expected return data.
+
+## SOL-105 — unprotected-selfdestruct-or-delegatecall (Critical)
+**Fix:** require an owner/admin or an explicit allowlisted target before `selfdestruct`/`delegatecall`.
+
+## SOL-107 — reentrancy-state-change (Critical)
+**Fix:** follow checks-effects-interactions or add `nonReentrant`; update accounting before external calls.
+
+## SOL-115 — tx-origin-authorization (Critical)
+**Fix:** authorize with `msg.sender`, not `tx.origin`.
+
+## SOL-120 — msg-value-in-loop (High)
+**Fix:** move `msg.value` accounting outside the loop or track a per-iteration amount explicitly.
+
+## SOL-121 — divide-before-multiply (Medium)
+**Fix:** multiply first, then divide, or use a wide `mulDiv` helper.
+
+## SOL-122 — unchecked-erc20-return (High)
+**Fix:** use SafeERC20 or wrap `transfer`/`transferFrom`/`send` in `require`.
+
+## SOL-123 — weak-randomness (Medium)
+**Fix:** use a commit-reveal scheme or a verifiable randomness beacon; never block data alone.
+
+## SOL-124 — donation-attack-balance (High)
+**Fix:** do not gate logic on exact `address(this).balance`/`balanceOf(address(this))`; use internal accounting.
+
+## SOL-125 — unsafe-ecrecover-or-replay (High)
+**Fix:** reject `address(0)`, bind signatures to chain id and a nonce, and check the recovered signer.
+
+## SOL-126 — unprotected-initializer (Critical)
+**Fix:** add `initializer`/`reinitializer` or a one-time boolean guard to every exposed initializer.
+
+## SOL-127 — missing-slippage-protection (High)
+**Fix:** require a non-zero `amountOutMin`/`minShares`/`minOut` and pass it to the swap/deposit.
+
+## SOL-128 — stale-oracle-price (High)
+**Fix:** check `updatedAt` freshness, positive `answer`, and `answeredInRound`/`roundId`.
+
+## SOL-129 — arbitrary-from-erc20 (Critical)
+**Fix:** use `msg.sender` as `from`, or require `from == msg.sender`/an explicit allowance.
+
+## SOL-130 — storage-collision-upgradeable (Critical)
+**Fix:** add a final `uint256[N] private __gap`, preserve gap order, and protect `_authorizeUpgrade`.
+
+## SOL-131 — transient-storage-not-cleared (High)
+**Fix:** clear every `tstore` slot at the end of the transaction/multicall path.
+
+## SOL-132 — erc4626-inflation-or-rounding (High)
+**Fix:** use virtual shares/assets (`+1` or `10 ** _decimalsOffset()`), round shares up on withdraw/mint, and assets down on deposit/redeem.
+
+## SOL-133 — unprotected-callback-or-hook (Critical)
+**Fix:** authenticate the callback with `msg.sender`, a trusted factory/pool check, or a signed validator.
+
+## SOL-134 — eip7702-broken-eoa-assumption (High)
+**Fix:** do not treat `msg.sender == tx.origin` or `code.length == 0` as proof of an EOA; verify signatures explicitly.
+
+## SOL-135 — unsafe-permit-or-infinite-deadline (Medium)
+**Fix:** wrap `permit` in `try/catch` and bound deadlines to a short, explicit window.
+
+## SOL-136 — arbitrary-external-call-target (Critical)
+**Fix:** allowlist targets/selectors or require owner authorization; never forward calldata to an arbitrary address.
+
+## SOL-137 — cross-contract-reentrancy (Critical)
+**Fix:** share a reentrancy lock across the whole path and write caller state before the callee interaction.
+
+## SOL-138 — read-only-reentrancy (Critical)
+**Fix:** protect price/share views with the same lock or snapshot accounting before the external call; consumers must not price during a callback.
+
+## SOL-139 — delegate-storage-collision-or-uninitialized-impl (Critical)
+**Fix:** call `_disableInitializers()` in implementation constructors and use ERC-1967/ERC-7201 namespaced storage.
+
+## SOL-140 — fee-on-transfer-balance-assumption (High)
+**Fix:** measure `balanceAfter - balanceBefore` and credit only the received delta, or use a known immutable token.
+
+## SOL-141 — wrong-rounding-direction (High)
+**Fix:** round assets/shares paid to the user down; round required inputs/burned shares up with `mulDivUp`/ceil.
+
+## SOL-142 — asymmetric-scaling-or-decimal-truncation (High)
+**Fix:** reject zero after decimal down-scaling and round exact-output required inputs up.
+
+## SOL-143 — unchecked-zero-truncation-in-fee-or-index (Medium)
+**Fix:** enforce `minAmount`/`fee > 0` and guard accumulator increments before advancing timestamps.
+
+"#;
+
 #[cfg(test)]
 mod tests {
     use super::{linearize, taint_mask_names};
@@ -1286,5 +1547,12 @@ mod tests {
             vec!["calldata", "value"]
         );
         assert!(taint_mask_names(0).is_empty());
+    }
+
+    #[test]
+    fn rules_catalog_contains_all_28_rules() {
+        assert_eq!(super::RULES_CATALOG.matches("## SOL-").count(), 28);
+        assert!(super::RULES_CATALOG.contains("## SOL-104"));
+        assert!(super::RULES_CATALOG.contains("## SOL-143"));
     }
 }
