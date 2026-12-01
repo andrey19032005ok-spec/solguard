@@ -13,8 +13,8 @@ use std::sync::Arc;
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use solang_parser::pt::{
-    Comment, ContractPart, Expression, FunctionDefinition, FunctionTy, Import, Loc, SourceUnit,
-    SourceUnitPart, Statement, VariableDefinition,
+    Comment, ContractPart, Expression, FunctionAttribute, FunctionDefinition, FunctionTy, Import,
+    Loc, SourceUnit, SourceUnitPart, Statement, VariableDefinition, Visibility,
 };
 use walkdir::WalkDir;
 
@@ -863,6 +863,11 @@ fn build_workspace_index(
                 param_count,
                 direct_writes,
                 direct_external_calls,
+                definition: function.clone(),
+                state_names: state_types[id].keys().cloned().collect(),
+                exposed: function_is_exposed(function),
+                cross_calls: Vec::new(),
+                taint_summary: crate::taint::FuncTaintSummary::default(),
             });
             index.indexed_contracts[id].functions.push(function_id);
             index
@@ -916,7 +921,18 @@ fn build_workspace_index(
         }
     }
 
+    crate::taint::summarize_workspace(&mut index);
     index
+}
+
+fn function_is_exposed(function: &FunctionDefinition) -> bool {
+    function.attributes.iter().any(|attribute| {
+        matches!(
+            attribute,
+            FunctionAttribute::Visibility(Visibility::Public(_))
+                | FunctionAttribute::Visibility(Visibility::External(_))
+        )
+    })
 }
 
 fn add_state_types(
@@ -1658,6 +1674,55 @@ mod tests {
             .expect("A.ping");
         let effects = workspace.index.transitive_effects(ping.id);
         assert_eq!(effects.external_calls, 2, "{effects:?}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn taint_summaries_flow_through_cross_contract_calls() {
+        let dir = temp_dir("cross-taint");
+        let source = r#"pragma solidity ^0.8.20;
+            contract Helper {
+                function sink(address target) external {
+                    target.call("");
+                }
+            }
+            contract Caller {
+                Helper public helper;
+                function run(address target) external {
+                    helper.sink(target);
+                }
+            }
+        "#;
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/Taint.sol"), source).expect("source");
+
+        let workspace = Workspace::discover(&dir, false, false).expect("workspace");
+        let context = workspace
+            .context_for(&dir.join("src/Taint.sol"))
+            .expect("context");
+        let run = context
+            .functions
+            .iter()
+            .find(|function| function.name == "run")
+            .expect("run");
+        assert!(
+            run.taint_summary.param_to_sink.contains(&0),
+            "{:?}",
+            run.taint_summary
+        );
+
+        let sink = workspace
+            .index
+            .indexed_functions
+            .iter()
+            .find(|function| function.display_name == "Helper.sink")
+            .expect("Helper.sink");
+        assert!(
+            sink.taint_summary.param_to_sink.contains(&0),
+            "{:?}",
+            sink.taint_summary
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

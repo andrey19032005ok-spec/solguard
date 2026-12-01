@@ -11,6 +11,7 @@ mod reporter;
 mod sema;
 mod server;
 mod source;
+mod taint;
 mod vsix;
 mod workspace;
 

@@ -362,6 +362,12 @@ fn workspace_graph(files: &[ScannedFile]) -> Value {
                 "external": !function.external_calls.is_empty(),
                 "issues": function_findings.len(),
                 "max_severity": max_severity.map(|severity| severity.to_string().to_ascii_lowercase()),
+                "taint": {
+                    "param_to_return": function.taint_summary.param_to_return.iter().copied().collect::<Vec<_>>(),
+                    "param_to_sink": function.taint_summary.param_to_sink.iter().copied().collect::<Vec<_>>(),
+                    "return_mask": function.taint_summary.return_mask,
+                    "sink_mask": function.taint_summary.sink_mask,
+                },
                 "kind": "function",
             }));
         }

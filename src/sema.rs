@@ -25,6 +25,7 @@ use solang_parser::pt::{
 use crate::ast;
 use crate::detector::{Finding, RelatedSpan, Severity};
 use crate::source;
+use crate::taint::FuncTaintSummary;
 
 // ---------------------------------------------------------------------------
 // Public semantic model
@@ -219,6 +220,8 @@ pub struct FunctionInfo {
     /// Calls resolved to a concrete function in another contract by the
     /// project-wide [`WorkspaceIndex`].
     pub cross_contract_calls: Vec<CrossContractCall>,
+    /// Lightweight interprocedural taint summary.
+    pub taint_summary: FuncTaintSummary,
 
     pub has_auth_check: bool,
     pub auth_check_locs: Vec<Loc>,
@@ -369,6 +372,11 @@ pub struct IndexedFunction {
     pub param_count: usize,
     pub direct_writes: BTreeSet<String>,
     pub direct_external_calls: usize,
+    pub definition: FunctionDefinition,
+    pub state_names: HashSet<String>,
+    pub exposed: bool,
+    pub cross_calls: Vec<CrossContractCall>,
+    pub taint_summary: FuncTaintSummary,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -428,6 +436,17 @@ impl WorkspaceIndex {
             .unwrap_or(&[])
     }
 
+    pub fn summary_for(&self, file: &Path, function: Loc) -> Option<FuncTaintSummary> {
+        let start = source::loc_span(function)?.0;
+        self.indexed_functions
+            .iter()
+            .find(|indexed| {
+                indexed.file == file
+                    && source::loc_span(indexed.loc).map(|(start, _)| start) == Some(start)
+            })
+            .map(|indexed| indexed.taint_summary.clone())
+    }
+
     pub fn register_edge(
         &mut self,
         file: &Path,
@@ -450,8 +469,12 @@ impl WorkspaceIndex {
         }) {
             return;
         }
-        entry.push(call);
+        entry.push(call.clone());
+        let from = indexed.from;
         self.edges.push(indexed);
+        if let Some(function) = self.indexed_functions.get_mut(from) {
+            function.cross_calls.push(call);
+        }
     }
 
     /// Cycle-safe transitive effects. `visited` is keyed by
@@ -702,6 +725,9 @@ impl AnalysisContext {
         context.collect_declarations(&inherited);
         context.attach_cross_contract_calls();
         context.analyze_function_bodies();
+        if context.workspace_index.is_none() {
+            context.compute_local_taint_summaries();
+        }
         context.apply_modifier_effects();
         context.build_call_graph();
         context.compute_transitive_semantics();
@@ -915,6 +941,37 @@ impl AnalysisContext {
                 continue;
             }
             function.cross_contract_calls = index.edges_for(&self.path, function.loc).to_vec();
+            function.taint_summary = index
+                .summary_for(&self.path, function.loc)
+                .unwrap_or_default();
+        }
+    }
+
+    fn compute_local_taint_summaries(&mut self) {
+        let state_names = self
+            .state_variables
+            .iter()
+            .map(|variable| variable.name.clone())
+            .collect::<HashSet<_>>();
+        let empty_index = WorkspaceIndex::default();
+        let snapshot = vec![FuncTaintSummary::default(); self.functions.len()];
+        let summaries = self
+            .functions
+            .iter()
+            .map(|function| {
+                crate::taint::summarize_function(
+                    &function.definition,
+                    function.is_exposed(),
+                    &state_names,
+                    &[],
+                    function.contract_index.unwrap_or(0),
+                    &empty_index,
+                    &snapshot,
+                )
+            })
+            .collect::<Vec<_>>();
+        for (function, summary) in self.functions.iter_mut().zip(summaries) {
+            function.taint_summary = summary;
         }
     }
 
@@ -2022,6 +2079,7 @@ fn function_info(
         internal_calls: Vec::new(),
         selfdestruct_calls: Vec::new(),
         cross_contract_calls: Vec::new(),
+        taint_summary: FuncTaintSummary::default(),
         has_auth_check: has_auth_modifier,
         auth_check_locs: Vec::new(),
         has_non_reentrant,

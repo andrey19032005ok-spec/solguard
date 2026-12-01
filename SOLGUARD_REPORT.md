@@ -14,7 +14,7 @@
 
 SolGuard — локальный анализатор безопасности Solidity-контрактов, написанный на Rust. Он не требует `solc`, Node.js или сторонних сервисов: исходники парсятся через `solang-parser`, после чего собственный семантический слой строит модель контрактов, функций, состояния, наследования и графа вызовов. На этой модели работают 20 детекторов уязвимостей.
 
-Практически работа включала: проектирование архитектуры и модели данных, реализацию парсера/семантики/графа вызовов, написание 20 детекторов с негативными тестами, интеграцию AI и on-chain источников, разработку Studio и отчётности, создание LSP/VS Code/GitHub Action, workspace-режим LSP с VFS и AST-кэшем, поддержку EIP-1153 и современных DeFi-интерфейсов, релизные бинарники, `--fail-on`, VSIX-упаковку, полевой стресс-тест, батчинг AI, хирургическую зачистку FP Stage 7.1, ось уверенности и профили `ci`/`default`/`audit` Stage 7.2, лексер-безопасный shim, дисковый AI-кэш и multi-root LSP Stage 7.3, precision-gate, CI-зачистку 22→1, живую проверку VS Code и GitHub rollout Stage 7.4, инкрементальный git-diff-скан Stage 8.1, три детектора EVM 2026 Stage 8.2, LSP-автофиксы Stage 8.3, межконтрактный граф Stage 9.1, а также финальную проверку сборки, линтеров и 137 тестов.
+Практически работа включала: проектирование архитектуры и модели данных, реализацию парсера/семантики/графа вызовов, написание 20 детекторов с негативными тестами, интеграцию AI и on-chain источников, разработку Studio и отчётности, создание LSP/VS Code/GitHub Action, workspace-режим LSP с VFS и AST-кэшем, поддержку EIP-1153 и современных DeFi-интерфейсов, релизные бинарники, `--fail-on`, VSIX-упаковку, полевой стресс-тест, батчинг AI, хирургическую зачистку FP Stage 7.1, ось уверенности и профили `ci`/`default`/`audit` Stage 7.2, лексер-безопасный shim, дисковый AI-кэш и multi-root LSP Stage 7.3, precision-gate, CI-зачистку 22→1, живую проверку VS Code и GitHub rollout Stage 7.4, инкрементальный git-diff-скан Stage 8.1, три детектора EVM 2026 Stage 8.2, LSP-автофиксы Stage 8.3, межконтрактный граф Stage 9.1, лёгкий taint-анализ Stage 9.2, а также финальную проверку сборки, линтеров и 145 тестов.
 
 Вокруг ядра построена полноценная экосистема:
 
@@ -28,17 +28,17 @@ SolGuard — локальный анализатор безопасности So
 - персистентный AI-кэш `.solguard-cache/ai.json` для verify/fix/poc;
 - precision-gate на реальных FP-паттернах (Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate, balance snapshot, authorized execute, mocks/ext/wake);
 - composite GitHub Action с загрузкой SARIF, checksum-проверкой релиза и `fail_on`;
-- 137 автоматических тестов, чистые `fmt` и `clippy`.
+- 145 автоматических тестов, чистые `fmt` и `clippy`.
 
 ### Ключевые цифры
 
 | Показатель | Значение |
 | --- | ---: |
 | Детекторов | 20 |
-| Тестов | 137 (137 passed, 0 failed) |
-| Файлов в проекте | 95 |
-| Объём проекта | 0,98 МБ |
-| Rust-код | 20 838 строк (15 302 production + 5 536 тестов) |
+| Тестов | 145 (145 passed, 0 failed) |
+| Файлов в проекте | 96 |
+| Объём проекта | 1,02 МБ |
+| Rust-код | 21 840 строк (16 095 production + 5 745 тестов) |
 | UI (JS/HTML/CSS) | 1 326 строк |
 | VS Code extension | 327 строк |
 | Release-бинарник | около 6,6 МБ |
@@ -695,6 +695,14 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - UI: cross-contract рёбра рисуются пунктирной фиолетовой линией, external — пунктирной циановой; клик по cross-target узлу переключает файл и подсвечивает целевую строку в code view.
 - Тесты: 2 unit-теста индекса (direct/unique/factory/opaque и цикл) + server test `workspace_graph`; всего 137 тестов. Полевой `ci` остаётся 1.
 
+### 5.28 Stage 9.2 — лёгкий taint-анализ
+
+- Новый `src/taint.rs`: `u8`-маски `TAINT_CALLDATA`, `TAINT_SENDER`, `TAINT_VALUE`, `TAINT_UNTRUSTED_RET`; распространение через присваивания, арифметику, касты, поля, индексацию и Yul `let`/`add`.
+- `FuncTaintSummary`: параметры, доходящие до `return` и до внешних sinks, включая путь через `CrossContractEdge`; summaries считаются фиксированной точкой за 3 прохода.
+- Санитайзеры: `require(x == msg.sender/constant/trusted state)`, `require(allowlisted[x])`, `if (x != trusted) revert`; `keccak256` снимает прямой контроль адреса для call/delegatecall-таргета.
+- Summaries прикреплены к `FunctionInfo.taint_summary`, доступны через `WorkspaceIndex` и отдаются в Studio graph nodes (`param_to_return`, `param_to_sink`, `return_mask`, `sink_mask`).
+- Тесты: 7 unit-тестов taint (sources, sanitizers, Yul, hash target, msg.value, external return) + cross-contract summary test; всего 145 тестов. Полевой `ci` остаётся 1.
+
 ---
 
 ## 6. Хронология разработки
@@ -723,6 +731,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | 01.12 | Stage 8.3 — LSP autofixes | preferred WorkspaceEdit для SOL-115/122/104, UTF-16 ranges, универсальный маппинг в extension.js; 2 unit + 1 LSP тест; 134 теста |
 | 01.12 | Stage 8.4 — v0.4.0 release | demo в examples/, self-scan green, версия 0.4.0, RELEASE_NOTES, 134 теста, field ci=1, VSIX, merge/tag/release и diff_base PR |
 | 01.12 | Stage 9.1 — cross-contract graph | `WorkspaceIndex`, direct/unique/factory resolution, cycle-safe transitive effects, Studio `workspace_graph` + dashed cross edges/click-through; 137 тестов |
+| 01.12 | Stage 9.2 — lightweight taint | bitmask sources, propagation, sanitizers, fixed-point `FuncTaintSummary` through cross-contract edges, Studio taint node data; 145 тестов |
 
 ---
 
@@ -732,7 +741,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 
 | Набор | Что проверяет | Тестов |
 | --- | --- | ---: |
-| Unit (`src`) | семантическая модель, 20 детекторов, fingerprint, HTML-конвертер, парсинг, LSP changes, VSIX ZIP, lexer-safe parser shim, Stage 7.1 guards, confidence, AI cache path, workspace/proxy/Yul-pop/balance-snapshot/authorized-execute heuristics, git diff parser, callback/EIP-7702/permit heuristics, LSP autofix ranges, cross-contract index/cycles | 92 |
+| Unit (`src`) | семантическая модель, 20 детекторов, fingerprint, HTML-конвертер, парсинг, LSP changes, VSIX ZIP, lexer-safe parser shim, Stage 7.1 guards, confidence, AI cache path, workspace/proxy/Yul-pop/balance-snapshot/authorized-execute heuristics, git diff parser, callback/EIP-7702/permit heuristics, LSP autofix ranges, cross-contract index/cycles, taint summaries/sanitizers | 100 |
 | `ai_cli` | verify/deep/fix/poc, параллельный verify, retry 429, дисковый кэш, `--no-ai-cache` и markdown-обёртки через mock HTTP | 10 |
 | `baseline_cli` | сдвиг строк и пустые строки не воскрешают находки | 1 |
 | `cli` | форматы, exit codes, suppressions, правила, `--fail-on`, профили/`--min-confidence`, SARIF precision, Step 6.2 fixture | 9 |
@@ -744,7 +753,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | `onchain_cli` | Sourcify/Etherscan mocks, chain aliases, cache | 2 |
 | `precision_gate` | true-negative fixtures (Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate, balance snapshot), path hygiene, contextual Yul pop and authorized executor CI/audit splits | 4 |
 | `server_cli` | Studio assets, REST, report payload, call graph, workspace cross-contract graph, confidence filter, AI action | 3 |
-| **Итого** | | **137** |
+| **Итого** | | **145** |
 
 ### 7.2 Проверки
 
@@ -752,7 +761,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | --- | --- |
 | `cargo fmt --all -- --check` | pass |
 | `cargo clippy --all-targets` | pass, 0 warnings |
-| `cargo test` | 137 passed, 0 failed |
+| `cargo test` | 145 passed, 0 failed |
 | `node --check src/ui/app.js` | pass |
 | `node --check editors/vscode/extension.js` | pass |
 | `package.json` parse | pass |
@@ -923,7 +932,7 @@ git push -u origin main --tags
 - precision-gate на Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate и path hygiene;
 - GitHub Action с checksum-загрузкой релиза, SARIF и `fail_on`;
 - release workflow на четыре target с `SHA256SUMS`;
-- 137 тестов, чистые `fmt`/`clippy`, проверенные JS и YAML.
+- 145 тестов, чистые `fmt`/`clippy`, проверенные JS и YAML.
 
 Stage 7.4 закрыт для локальной, GitHub- и live AI-части: precision-gate, CI-зачистка 22→1, release/VSIX 0.3.0, зелёная release-матрица на 4 таргета, Code Scanning, живая проверка VS Code и Gemini live smoke выполнены. Stage 8.4 закрывает v0.4.0: self-scan main зелёный, release `v0.4.0` на 4 таргета, VSIX 0.4.0 проверен live, PR #2 подтвердил `diff_base` (1 новый SOL-115). Единственная оставшаяся high-confidence CI-находка — `SOL-122` в `PermissionedPositionManager._sweep` (намеренно оставлена как реальный пропущенный SafeERC20).
 

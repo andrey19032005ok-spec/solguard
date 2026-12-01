@@ -193,6 +193,27 @@ The semantic layer walks `Statement::Assembly` and models:
 - `sstore(...)` as a storage write for SOL-107;
 - `tstore(...)`/`tload(...)` as transient storage writes/reads for SOL-107 and SOL-131.
 
+## Taint analysis
+
+`src/taint.rs` adds a deterministic bitmask dataflow on top of the semantic
+model:
+
+- sources: `TAINT_CALLDATA` (exposed parameters, Yul `calldataload`/
+  `calldatacopy`), `TAINT_SENDER` (`msg.sender`/`caller()`), `TAINT_VALUE`
+  (`msg.value`/`callvalue()`), and `TAINT_UNTRUSTED_RET` (external return data);
+- assignments, arithmetic, casts, struct fields, array indexing and Yul `let`
+  propagate the union of operand masks;
+- function summaries record which parameters reach `return` or an external
+  sink, including sinks reached through cross-contract edges;
+- `require(x == msg.sender)` / constant / trusted state and
+  `require(allowlisted[x])` sanitize the checked variable; `keccak256(...)`
+  removes direct address control for call/delegatecall targets;
+- summaries are computed to a fixed point and cycles terminate through a
+  `(ContractId, FuncId)` visited set.
+
+Summaries are attached to `FunctionInfo.taint_summary`, exposed on Studio graph
+nodes, and available through `WorkspaceIndex`.
+
 ## Detectors
 
 | Rule | Detector | Severity | What it finds |
