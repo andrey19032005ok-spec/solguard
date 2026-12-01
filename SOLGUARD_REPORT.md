@@ -40,7 +40,7 @@ SolGuard — локальный анализатор безопасности So
 | Файлов в проекте | 114 |
 | Объём проекта | 1,28 МБ |
 | Rust-код | 28 370 строк (20 773 production + 7 597 тестов) |
-| `crates.io` пакет | 58 файлов, 203,9 КиБ compressed |
+| `crates.io` пакет | 58 файлов, 204,0 КиБ compressed |
 | Бенчмарк 395 файлов | 1,27 с warm, 207,9 МБ RSS, 30/1/31 |
 | UI (JS/HTML/CSS) | 1 326 строк |
 | VS Code extension | 327 строк |
@@ -785,7 +785,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - **SOL-143 `unchecked-zero-truncation-in-fee-or-index`** (Medium): dust fee `fee = amount * feeBps / 10000` + `amount - fee` без `minAmount`/`fee > 0`; либо `index += reward * 1e18 / totalSupply` с последующим `lastUpdateTimestamp = block.timestamp` без `require(increment > 0)`.
 - Все три детектора пропускают `library`, abstract/interface; SOL-141 дополнительно не дублирует строки SOL-132.
 - Тесты: 13 unit-тестов (4 SOL-141, 4 SOL-142, 5 SOL-143) + 4 CLI-теста `tests/stage11_2_cli.rs`; всего 200 тестов. Полевой бенчмарк 395 файлов остаётся 30/1/31, новых FP нет. `fmt`/`clippy` clean.
-- Пакет crates.io после трёх детекторов: 58 файлов, 976,6 КиБ (203,9 КиБ compressed); `cargo publish --dry-run` проходит.
+- Пакет crates.io после трёх детекторов: 58 файлов, 977,2 КиБ (204,0 КиБ compressed); `cargo publish --dry-run` проходит.
 
 ---
 
