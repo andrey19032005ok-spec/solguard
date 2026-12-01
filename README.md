@@ -59,6 +59,8 @@ Options:
   defaults to `high`).
 - `--include-libs` — include `lib/` and `node_modules/` files in the report.
 - `--include-tests` — include test/script files.
+- `--git-diff <REV>` — report only findings whose primary or related span
+  touches a line changed by `git diff <REV>` (see below).
 - `--save-baseline <FILE>` — save current findings as a baseline.
 - `--baseline <FILE>` — hide findings already present in a baseline.
 - `--ai-verify`, `--ai-deep`, `--ai-fix`, `--ai-poc`, `--ai-model`,
@@ -91,6 +93,35 @@ so adding blank lines or moving code above a finding does not resurrect it:
 cargo run --quiet -- scan . --save-baseline solguard-baseline.json
 cargo run --quiet -- scan . --baseline solguard-baseline.json
 ```
+
+## Incremental PR scans (`--git-diff`)
+
+`--git-diff <REV>` keeps the full semantic model — imports, inheritance,
+modifiers and cross-file calls are still resolved for every file — and filters
+the findings only after detection. It runs:
+
+```text
+git -C <project> rev-parse --show-toplevel
+git -C <git-root> diff --unified=0 --no-color --no-ext-diff <REV>
+```
+
+Only findings whose primary span (`line..=end_line`) or a related span (for
+example the state write in SOL-107) intersects a changed range survive. Hunks
+that only delete lines contribute no range, so removing dead code does not
+resurrect old findings on neighbouring lines. `A..B` and `A...B` revisions work
+because they are passed to `git diff` unchanged.
+
+```powershell
+# Local: uncommitted changes and staged files versus HEAD
+cargo run --quiet -- scan . --git-diff HEAD
+
+# Pull request: everything the branch adds versus its merge base
+cargo run --quiet -- scan . --git-diff origin/main...HEAD --fail-on high
+```
+
+A missing git binary, a directory outside a repository, or an unknown revision
+exits with code `2`; it never silently reports zero findings. Untracked files
+are not part of `git diff` until they are staged.
 
 ## On-chain contracts
 
@@ -242,19 +273,27 @@ permissions:
 
 steps:
   - uses: actions/checkout@v4
+    with:
+      fetch-depth: 0
   - uses: owner/solguard@v1
     with:
       path: .
       profile: default
       fail_on: high
       sarif_file: solguard.sarif
+      diff_base: ${{ github.event.pull_request.base.sha }}
 ```
+
+`diff_base` is empty by default (full scan). When set, the action passes
+`--git-diff "$diff_base"` to the analyzer, so a PR only fails on findings that
+touch changed lines. Use `fetch-depth: 0` so the base SHA is available locally.
 
 Inputs: `path` (default `.`), `profile` (default `ci`; empty disables the
 preset), `min_severity` (default empty; uses the profile), `min_confidence`
 (default empty; uses the profile), `fail_on` (default `high`; use `none` for
 SARIF-only), `sarif_file` (default `solguard.sarif`), `version` (default
-`latest`), `repository`, and `args` for extra `scan` flags.
+`latest`), `repository`, `diff_base` (default empty; enables `--git-diff`), and
+`args` for extra `scan` flags.
 `build_from_source: true` is an optional fallback that compiles the analyzer
 instead of downloading a release. SARIF is always uploaded before the final
 threshold check.

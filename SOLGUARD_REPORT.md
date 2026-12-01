@@ -14,7 +14,7 @@
 
 SolGuard — локальный анализатор безопасности Solidity-контрактов, написанный на Rust. Он не требует `solc`, Node.js или сторонних сервисов: исходники парсятся через `solang-parser`, после чего собственный семантический слой строит модель контрактов, функций, состояния, наследования и графа вызовов. На этой модели работают 17 детекторов уязвимостей.
 
-Практически работа включала: проектирование архитектуры и модели данных, реализацию парсера/семантики/графа вызовов, написание 17 детекторов с негативными тестами, интеграцию AI и on-chain источников, разработку Studio и отчётности, создание LSP/VS Code/GitHub Action, workspace-режим LSP с VFS и AST-кэшем, поддержку EIP-1153 и современных DeFi-интерфейсов, релизные бинарники, `--fail-on`, VSIX-упаковку, полевой стресс-тест, батчинг AI, хирургическую зачистку FP Stage 7.1, ось уверенности и профили `ci`/`default`/`audit` Stage 7.2, лексер-безопасный shim, дисковый AI-кэш и multi-root LSP Stage 7.3, precision-gate, CI-зачистку 22→1, живую проверку VS Code и GitHub rollout Stage 7.4, а также финальную проверку сборки, линтеров и 111 тестов.
+Практически работа включала: проектирование архитектуры и модели данных, реализацию парсера/семантики/графа вызовов, написание 17 детекторов с негативными тестами, интеграцию AI и on-chain источников, разработку Studio и отчётности, создание LSP/VS Code/GitHub Action, workspace-режим LSP с VFS и AST-кэшем, поддержку EIP-1153 и современных DeFi-интерфейсов, релизные бинарники, `--fail-on`, VSIX-упаковку, полевой стресс-тест, батчинг AI, хирургическую зачистку FP Stage 7.1, ось уверенности и профили `ci`/`default`/`audit` Stage 7.2, лексер-безопасный shim, дисковый AI-кэш и multi-root LSP Stage 7.3, precision-gate, CI-зачистку 22→1, живую проверку VS Code и GitHub rollout Stage 7.4, инкрементальный git-diff-скан Stage 8.1, а также финальную проверку сборки, линтеров и 118 тестов.
 
 Вокруг ядра построена полноценная экосистема:
 
@@ -28,17 +28,17 @@ SolGuard — локальный анализатор безопасности So
 - персистентный AI-кэш `.solguard-cache/ai.json` для verify/fix/poc;
 - precision-gate на реальных FP-паттернах (Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate, balance snapshot, authorized execute, mocks/ext/wake);
 - composite GitHub Action с загрузкой SARIF, checksum-проверкой релиза и `fail_on`;
-- 111 автоматических тестов, чистые `fmt` и `clippy`.
+- 118 автоматических тестов, чистые `fmt` и `clippy`.
 
 ### Ключевые цифры
 
 | Показатель | Значение |
 | --- | ---: |
 | Детекторов | 17 |
-| Тестов | 111 (111 passed, 0 failed) |
-| Файлов в проекте | 84 |
-| Объём проекта | 0,81 МБ |
-| Rust-код | 17 101 строка (12 793 production + 4 308 тестов) |
+| Тестов | 118 (118 passed, 0 failed) |
+| Файлов в проекте | 86 |
+| Объём проекта | 0,84 МБ |
+| Rust-код | 17 631 строка (13 059 production + 4 572 тестов) |
 | UI (JS/HTML/CSS) | 1 326 строк |
 | VS Code extension | 304 строки |
 | Release-бинарник | около 6,6 МБ |
@@ -641,6 +641,17 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - Более крупные `gemini-3.8-flash`/`gemini-3.7-flash` периодически отдавали 503/TLS EOF на free tier; `3.1-flash-lite` оказался стабильным. Парсер корректно принял реальные ответы без markdown-обвязки.
 - Ключ не записан в репозиторий; после смоука его рекомендуется перевыпустить.
 
+### 5.23 Stage 8.1 — инкрементальный скан PR (`--git-diff`)
+
+- Новый модуль `src/git.rs`: системный `git` без libgit2. Сначала `rev-parse --show-toplevel`, затем `diff --unified=0 --no-color --no-ext-diff <rev>`.
+- Парсер понимает `@@ -old[,count] +new[,count] @@`, опущенный count (одна строка), `new_count == 0` (чистое удаление не даёт диапазона), `+++ /dev/null` и кавычки в путях.
+- Фильтр применяется в `engine.rs` после детекторов и AI, перед baseline и `Summary`: полная семантическая модель (remappings, наследование, модификаторы) строится как обычно.
+- Находка сохраняется при пересечении primary span или любого `secondary_spans` с изменённым диапазоном. Это ловит SOL-107, когда старый внешний вызов не менялся, а новая запись состояния добавлена ниже.
+- CLI: `scan . --git-diff <REV>`; поддерживаются `A..B` и `A...B`, потому что ревизия передаётся в `git diff` без изменений.
+- Action: новый input `diff_base` (по умолчанию пустой). При заданном значении добавляется `--git-diff "$diff_base"`; README показывает PR-пример с `fetch-depth: 0` и `github.event.pull_request.base.sha`.
+- Ошибки git (нет бинарника, не репозиторий, несуществующая ревизия) возвращают exit code `2`, а не пустой отчёт.
+- Тесты `tests/git_diff_cli.rs`: старый техдолг игнорируется, новый баг ловится, secondary-span сохраняет SOL-107, невалидный rev даёт exit 2. Плюс три unit-теста парсера диффа.
+
 ---
 
 ## 6. Хронология разработки
@@ -664,6 +675,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | 01.12 | Stage 7.3 — shim/cache/multi-root | Лексер-безопасный shim, `.solguard-cache/ai.json`, `--no-ai-cache`, `BTreeMap<PathBuf, WorkspaceState>` в LSP; 99 тестов |
 | 01.12 | Stage 7.4 — precision gate / VS Code | 4 negative fixtures, precision-gate test, VSIX 0.3.0, живая проверка диагностик/relatedInformation/Quick Fix, markdown-обёртки AI; 101 тест; GitHub live verified, DeepSeek blocked |
 | 01.12 | Stage 7.4b — CI precision cleanup | mocks/ext/wake path hygiene, proxy-aware SOL-105, Medium для explicit Yul pop, balance-snapshot и authorized execute; CI 22→1, default 40→27, audit 41→28; 111 тестов |
+| 01.12 | Stage 8.1 — incremental PR scan | `src/git.rs`, `--git-diff <REV>`, фильтр primary/secondary spans, `diff_base` в Action, 4 CLI-теста и 3 unit-теста парсера; 118 тестов |
 
 ---
 
@@ -673,17 +685,18 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 
 | Набор | Что проверяет | Тестов |
 | --- | --- | ---: |
-| Unit (`src`) | семантическая модель, 17 детекторов, fingerprint, HTML-конвертер, парсинг, LSP changes, VSIX ZIP, lexer-safe parser shim, Stage 7.1 guards, confidence, AI cache path, workspace/proxy/Yul-pop/balance-snapshot/authorized-execute heuristics | 74 |
+| Unit (`src`) | семантическая модель, 17 детекторов, fingerprint, HTML-конвертер, парсинг, LSP changes, VSIX ZIP, lexer-safe parser shim, Stage 7.1 guards, confidence, AI cache path, workspace/proxy/Yul-pop/balance-snapshot/authorized-execute heuristics, git diff parser | 77 |
 | `ai_cli` | verify/deep/fix/poc, параллельный verify, retry 429, дисковый кэш, `--no-ai-cache` и markdown-обёртки через mock HTTP | 10 |
 | `baseline_cli` | сдвиг строк и пустые строки не воскрешают находки | 1 |
 | `cli` | форматы, exit codes, suppressions, правила, `--fail-on`, профили/`--min-confidence`, SARIF precision, Step 6.2 fixture | 9 |
 | `config_cli` | discovery, min severity, disabled rules, excludes, `profile` presets | 2 |
+| `git_diff_cli` | игнорирование старого техдолга, новая находка, пересечение по secondary span, невалидный rev | 4 |
 | `lsp_cli` | framing, диагностика, relatedInformation, quick fix | 1 |
 | `lsp_workspace` | workspace root, VFS overlay, наследование из lib, watched config/remappings, multi-root и вложенные корни | 6 |
 | `onchain_cli` | Sourcify/Etherscan mocks, chain aliases, cache | 2 |
 | `precision_gate` | true-negative fixtures (Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate, balance snapshot), path hygiene, contextual Yul pop and authorized executor CI/audit splits | 4 |
 | `server_cli` | Studio assets, REST, report payload, call graph, confidence filter, AI action | 2 |
-| **Итого** | | **111** |
+| **Итого** | | **118** |
 
 ### 7.2 Проверки
 
@@ -691,7 +704,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | --- | --- |
 | `cargo fmt --all -- --check` | pass |
 | `cargo clippy --all-targets` | pass, 0 warnings |
-| `cargo test` | 111 passed, 0 failed |
+| `cargo test` | 118 passed, 0 failed |
 | `node --check src/ui/app.js` | pass |
 | `node --check editors/vscode/extension.js` | pass |
 | `package.json` parse | pass |
@@ -862,7 +875,7 @@ git push -u origin main --tags
 - precision-gate на Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate и path hygiene;
 - GitHub Action с checksum-загрузкой релиза, SARIF и `fail_on`;
 - release workflow на четыре target с `SHA256SUMS`;
-- 111 тестов, чистые `fmt`/`clippy`, проверенные JS и YAML.
+- 118 тестов, чистые `fmt`/`clippy`, проверенные JS и YAML.
 
 Stage 7.4 закрыт для локальной, GitHub- и live AI-части: precision-gate, CI-зачистка 22→1, release/VSIX 0.3.0, зелёная release-матрица на 4 таргета, Code Scanning, живая проверка VS Code и Gemini live smoke выполнены. Единственная оставшаяся high-confidence CI-находка — `SOL-122` в `PermissionedPositionManager._sweep` (намеренно оставлена как реальный пропущенный SafeERC20).
 

@@ -11,6 +11,7 @@ use crate::ai::{self, AiOptions};
 use crate::config::{self, Baseline, Profile, SolguardConfig};
 use crate::detector::{Confidence, Detector, Finding, Severity, Summary};
 use crate::detectors;
+use crate::git::DiffMap;
 use crate::reporter::ScannedFile;
 use crate::sema::AnalysisContext;
 use crate::source;
@@ -29,6 +30,8 @@ pub struct ScanConfig {
     pub ai: AiOptions,
     pub baseline: Option<PathBuf>,
     pub save_baseline: Option<PathBuf>,
+    /// Only report findings that touch lines changed since this git revision.
+    pub git_diff: Option<String>,
 }
 
 pub struct ScanOutput {
@@ -68,6 +71,11 @@ pub fn scan_workspace(path: &Path, config: &ScanConfig) -> Result<ScanOutput> {
         &file_config.exclude_paths,
     )?;
     let detectors = detectors::default_detectors();
+    let git_diff = config
+        .git_diff
+        .as_deref()
+        .map(|rev| DiffMap::load(&workspace.root, rev))
+        .transpose()?;
 
     let mut scanned = workspace
         .report_files
@@ -85,6 +93,7 @@ pub fn scan_workspace(path: &Path, config: &ScanConfig) -> Result<ScanOutput> {
             root: &workspace.root,
             started,
             profile,
+            git_diff: git_diff.as_ref(),
         },
         detectors,
     )
@@ -119,6 +128,7 @@ pub fn scan_source(name: &str, source_text: &str, config: &ScanConfig) -> Result
             root: &root,
             started,
             profile,
+            git_diff: None,
         },
         detectors,
     )
@@ -132,6 +142,7 @@ struct FinalizeOptions<'a> {
     root: &'a Path,
     started: Instant,
     profile: Profile,
+    git_diff: Option<&'a DiffMap>,
 }
 
 fn finalize(
@@ -151,6 +162,13 @@ fn finalize(
         options.min_confidence,
         options.disabled,
     );
+
+    if let Some(diff) = options.git_diff {
+        for file in scanned.iter_mut() {
+            file.findings
+                .retain(|finding| diff.matches_finding(finding));
+        }
+    }
 
     let old_baseline = options
         .config

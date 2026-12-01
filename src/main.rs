@@ -4,6 +4,7 @@ mod config;
 mod detector;
 mod detectors;
 mod engine;
+mod git;
 mod lsp;
 mod onchain;
 mod reporter;
@@ -32,7 +33,7 @@ use crate::engine::{ScanConfig, ScanOutput};
     bin_name = "analyzer",
     version,
     about = "Semantic Solidity auditor, on-chain scanner and interactive studio",
-    after_help = "Examples:\n  analyzer scan test.sol\n  analyzer scan . --format json\n  analyzer scan . --include-libs --include-tests\n  analyzer scan . --fail-on high\n  analyzer scan-address 0x... --chain base\n  analyzer serve --port 8080\n  analyzer package-vsix"
+    after_help = "Examples:\n  analyzer scan test.sol\n  analyzer scan . --format json\n  analyzer scan . --include-libs --include-tests\n  analyzer scan . --git-diff origin/main\n  analyzer scan . --fail-on high\n  analyzer scan-address 0x... --chain base\n  analyzer serve --port 8080\n  analyzer package-vsix"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -66,6 +67,10 @@ struct ScanArgs {
     /// Include test/ and script/ files (*.t.sol, *.s.sol) in the report
     #[arg(long)]
     include_tests: bool,
+
+    /// Only report findings on lines changed since this git revision
+    #[arg(long, value_name = "REV")]
+    git_diff: Option<String>,
 
     #[command(flatten)]
     common: CommonScanArgs,
@@ -172,6 +177,7 @@ impl CommonScanArgs {
             include_tests,
             baseline: self.baseline.clone(),
             save_baseline: self.save_baseline.clone(),
+            git_diff: None,
             ai: AiOptions {
                 verify: self.ai_verify,
                 deep: self.ai_deep,
@@ -231,7 +237,8 @@ fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Command::Scan(args) => {
             let target = args.path.display().to_string();
-            let config = args.common.config(args.include_libs, args.include_tests);
+            let mut config = args.common.config(args.include_libs, args.include_tests);
+            config.git_diff = args.git_diff;
             let output = engine::scan_workspace(&args.path, &config)?;
             finish(
                 output,

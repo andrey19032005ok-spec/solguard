@@ -610,6 +610,7 @@ fn offline_config(
         include_tests: false,
         baseline: None,
         save_baseline: None,
+        git_diff: None,
         ai: AiOptions {
             verify: false,
             deep: false,
