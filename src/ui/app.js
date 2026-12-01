@@ -696,6 +696,17 @@ function renderDetail() {
   const badge = finding.ai_status
     ? `<span class="ai-badge ${esc(finding.ai_status)}">AI ${esc(finding.ai_status.toUpperCase())}</span>`
     : "";
+  const pocBadge = finding.poc_verified === true
+    ? '<span class="poc-badge verified">POC VERIFIED</span>'
+    : finding.poc_verified === false
+      ? '<span class="poc-badge unverified">POC UNVERIFIED</span>'
+      : "";
+  const pocTrace = finding.poc_log
+    ? `<details class="poc-trace"><summary>forge test trace</summary><pre>${esc(finding.poc_log)}</pre></details>`
+    : "";
+  const pocReason = finding.poc_reason
+    ? `<div class="ai-reason"><b>PoC:</b> ${esc(finding.poc_reason)}</div>`
+    : "";
 
   const patch = finding.ai_patch ? `
     <div class="ai-output">
@@ -720,6 +731,7 @@ function renderDetail() {
         <span class="sev ${esc(finding.severity)}">${esc(finding.severity.toUpperCase())}</span>
         ${finding.confidence ? `<span class="conf ${esc(finding.confidence)}">${esc(finding.confidence.toUpperCase())} CONF</span>` : ""}
         ${badge}
+        ${pocBadge}
       </div>
     </div>
     <p>${esc(finding.description)}</p>
@@ -728,10 +740,13 @@ function renderDetail() {
       <button class="action-btn" data-action="verify">AI Verify</button>
       <button class="action-btn" data-action="fix">Generate Patch</button>
       <button class="action-btn" data-action="poc">Generate Foundry PoC</button>
+      <button class="action-btn" data-action="poc-verify">Run &amp; Verify PoC</button>
     </div>
     ${reason}
+    ${pocReason}
     ${patch}
-    ${poc}`;
+    ${poc}
+    ${pocTrace}`;
 
   node.querySelectorAll("[data-action]").forEach((button) => {
     button.addEventListener("click", () => runAiAction(button.dataset.action, button));
@@ -767,7 +782,7 @@ async function runAiAction(action, button) {
   }
   const original = button.textContent;
   button.disabled = true;
-  button.textContent = "Thinking…";
+  button.textContent = action === "poc-verify" ? "Verifying…" : "Thinking…";
   errorBanner("");
   try {
     const response = await fetch("/api/ai/action", {

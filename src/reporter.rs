@@ -122,6 +122,17 @@ pub fn print_pretty(
             if let Some(poc) = &finding.ai_poc {
                 render_poc(poc);
             }
+            if let Some(verified) = finding.poc_verified {
+                let badge = if verified {
+                    "[POC: VERIFIED]".green().bold().to_string()
+                } else {
+                    "[POC: UNVERIFIED]".red().bold().to_string()
+                };
+                println!("{badge}");
+                if let Some(reason) = &finding.poc_reason {
+                    println!("{} {}", "POC:".bold(), reason.dimmed());
+                }
+            }
         }
     }
 
@@ -502,6 +513,13 @@ pub fn build_markdown(
             let _ = writeln!(out, "| --- | --- |");
             let _ = writeln!(out, "| Severity | **{}** |", finding.severity);
             let _ = writeln!(out, "| Confidence | **{}** |", finding.confidence);
+            if let Some(verified) = finding.poc_verified {
+                let _ = writeln!(
+                    out,
+                    "| PoC | **{}** |",
+                    if verified { "VERIFIED" } else { "UNVERIFIED" }
+                );
+            }
             let _ = writeln!(
                 out,
                 "| Location | `{}:{}:{}` |",

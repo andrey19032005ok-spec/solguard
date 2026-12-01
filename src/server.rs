@@ -13,6 +13,7 @@ use crate::ai::{self, AiOptions};
 use crate::detector::{Finding, Severity};
 use crate::engine::{self, ScanConfig, ScanOutput};
 use crate::onchain;
+use crate::poc_runner::{self, PocVerifyOptions};
 use crate::reporter::{self, ScannedFile};
 use crate::source;
 
@@ -113,10 +114,36 @@ fn route(request: &mut Request) -> Result<Reply> {
             let context = engine::context_from_source(&path, &request.source)?;
             let mut finding = request.finding;
             let action = request.action.to_ascii_lowercase();
-            if action == "poc" && finding.severity < Severity::High {
+            if matches!(action.as_str(), "poc" | "poc-verify" | "verify-poc")
+                && finding.severity < Severity::High
+            {
                 bail!("Foundry PoCs are generated only for High/Critical findings");
             }
             let cache_root = crate::workspace::project_root(&context.path);
+            if action == "poc-verify" || action == "verify-poc" {
+                if finding.ai_poc.is_none() {
+                    ai::apply_action(
+                        &context,
+                        &mut finding,
+                        "poc",
+                        request.model.as_deref().unwrap_or("deepseek-chat"),
+                        Some(&cache_root),
+                    )?;
+                }
+                let options = PocVerifyOptions {
+                    root: cache_root.clone(),
+                    model: request
+                        .model
+                        .as_deref()
+                        .unwrap_or("deepseek-chat")
+                        .to_owned(),
+                    fork_url: request.fork_url.clone(),
+                    cache_root: Some(cache_root.clone()),
+                    ..PocVerifyOptions::default()
+                };
+                poc_runner::verify_finding(&context, &mut finding, &options)?;
+                return Ok(json_reply(200, json!({ "ok": true, "finding": finding })));
+            }
             ai::apply_action(
                 &context,
                 &mut finding,
@@ -184,6 +211,8 @@ struct AiActionRequest {
     finding: Finding,
     #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
+    fork_url: Option<String>,
 }
 
 fn default_chain() -> String {
@@ -201,6 +230,9 @@ fn config_from_web(ai: Option<WebAi>) -> ScanConfig {
         baseline: None,
         save_baseline: None,
         git_diff: None,
+        verify_poc: false,
+        only_verified_poc: false,
+        fork_url: None,
         ai: AiOptions {
             verify: ai.verify,
             deep: ai.deep,

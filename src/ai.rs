@@ -706,6 +706,48 @@ fn parse_poc(content: &str) -> Result<String> {
     bail!("AI PoC response did not contain a Solidity Foundry test")
 }
 
+/// Loads a previously generated PoC from the persistent AI cache.
+pub fn cached_poc(
+    context: &AnalysisContext,
+    finding: &Finding,
+    model: &str,
+    cache_root: Option<&Path>,
+) -> Option<String> {
+    let options = AiOptions {
+        verify: false,
+        deep: false,
+        fix: false,
+        poc: true,
+        model: model.to_owned(),
+        show_filtered: false,
+        cache: true,
+        cache_root: cache_root.map(Path::to_path_buf),
+    };
+    let cache = AiCache::load(&options);
+    let key = cache_key(context, finding, "poc", model);
+    cache.get(&key).and_then(|content| parse_poc(&content).ok())
+}
+
+/// Sends one compact compiler-error repair request for a generated PoC.
+pub fn repair_poc(
+    model: &str,
+    finding: &Finding,
+    poc: &str,
+    compiler_errors: &str,
+) -> Result<String> {
+    let client = client_from_options(model)?;
+    let system = "You repair Foundry exploit tests. Keep the assertion that proves the \
+                  vulnerability, fix only compiler/import/type errors, and reply with STRICT \
+                  JSON only: {\"poc\":\"...solidity...\"}. Do not add --ffi, network calls, or \
+                  unrelated contracts.";
+    let user = format!(
+        "Finding: {} ({})\nDescription: {}\n\nCompiler errors:\n{}\n\nCurrent test:\n{}",
+        finding.title, finding.rule_id, finding.description, compiler_errors, poc
+    );
+    let content = client.chat(system, &user)?;
+    parse_poc(&content)
+}
+
 // ---------------------------------------------------------------------------
 // One-shot action for the Web UI
 // ---------------------------------------------------------------------------

@@ -181,6 +181,9 @@ body::before {
 .finding-title { font-size: 12px; line-height: 1.35; margin-bottom: 5px; }
 .finding-loc { color: var(--dim); font-family: var(--mono); font-size: 9px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ai-badge { font-family: var(--mono); font-size: 8px; border-radius: 3px; padding: 2px 5px; }
+.poc-badge { font-family: var(--mono); font-size: 8px; border-radius: 3px; padding: 2px 5px; }
+.poc-badge.verified { color: var(--green); background: rgba(110,242,176,.12); border: 1px solid rgba(110,242,176,.35); }
+.poc-badge.unverified { color: #ff9cae; background: rgba(255,77,109,.08); border: 1px solid rgba(255,77,109,.3); }
 .ai-badge.confirmed { color: var(--green); background: rgba(110,242,176,.1); }
 .ai-badge.filtered { color: var(--muted); background: rgba(125,141,163,.12); }
 .conf { font-family: var(--mono); font-size: 8px; border-radius: 3px; padding: 2px 5px; border: 1px solid rgba(125,141,163,.2); }
@@ -251,6 +254,9 @@ body::before {
 .diff .hunk { color: var(--cyan); }
 .diff .ctx { color: var(--muted); }
 .ai-reason { color: var(--muted); font-family: var(--mono); font-size: 10.5px; border: 1px solid var(--line); border-radius: 7px; padding: 9px 11px; background: rgba(255,255,255,.018); }
+.poc-trace { margin-top: 10px; color: var(--muted); font-family: var(--mono); font-size: 10px; }
+.poc-trace summary { cursor: pointer; color: var(--cyan); }
+.poc-trace pre { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: 7px; background: #060a0f; padding: 10px; white-space: pre-wrap; }
 .toast { position: fixed; bottom: 24px; right: 24px; z-index: 30; transform: translateY(20px); opacity: 0; pointer-events: none; border: 1px solid rgba(72,229,255,.3); background: #0c1720; color: var(--text); border-radius: 9px; padding: 11px 15px; font-family: var(--mono); font-size: 11px; box-shadow: 0 20px 60px rgba(0,0,0,.5); transition: .2s; }
 .toast.show { transform: none; opacity: 1; }
 .footer { position: relative; z-index: 1; text-align: center; color: #3e4c60; font-family: var(--mono); font-size: 9px; letter-spacing: .08em; padding: 20px 0 30px; }

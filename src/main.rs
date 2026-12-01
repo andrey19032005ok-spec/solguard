@@ -7,6 +7,7 @@ mod engine;
 mod git;
 mod lsp;
 mod onchain;
+mod poc_runner;
 mod reporter;
 mod sema;
 mod server;
@@ -34,7 +35,7 @@ use crate::engine::{ScanConfig, ScanOutput};
     bin_name = "solguard",
     version,
     about = "Semantic Solidity auditor, on-chain scanner and interactive studio",
-    after_help = "Examples:\n  solguard scan test.sol\n  solguard scan . --format json\n  solguard scan . --include-libs --include-tests\n  solguard scan . --git-diff origin/main\n  solguard scan . --fail-on high\n  solguard scan-address 0x... --chain base\n  solguard serve --port 8080\n  solguard package-vsix"
+    after_help = "Examples:\n  solguard scan test.sol\n  solguard scan . --format json\n  solguard scan . --include-libs --include-tests\n  solguard scan . --git-diff origin/main\n  solguard scan . --ai-poc --verify-poc\n  solguard scan . --fail-on high\n  solguard scan-address 0x... --chain base\n  solguard serve --port 8080\n  solguard package-vsix"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -166,6 +167,18 @@ struct CommonScanArgs {
     /// Ignore cached AI responses and refresh them
     #[arg(long)]
     no_ai_cache: bool,
+
+    /// Run forge test against generated or cached Foundry PoCs
+    #[arg(long)]
+    verify_poc: bool,
+
+    /// Keep only findings whose PoC passed forge test
+    #[arg(long)]
+    only_verified_poc: bool,
+
+    /// Optional RPC URL for fork-mode PoC verification
+    #[arg(long, value_name = "RPC_URL")]
+    fork_url: Option<String>,
 }
 
 impl CommonScanArgs {
@@ -179,6 +192,9 @@ impl CommonScanArgs {
             baseline: self.baseline.clone(),
             save_baseline: self.save_baseline.clone(),
             git_diff: None,
+            verify_poc: self.verify_poc || self.only_verified_poc,
+            only_verified_poc: self.only_verified_poc,
+            fork_url: self.fork_url.clone(),
             ai: AiOptions {
                 verify: self.ai_verify,
                 deep: self.ai_deep,

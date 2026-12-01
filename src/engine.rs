@@ -12,6 +12,7 @@ use crate::config::{self, Baseline, Profile, SolguardConfig};
 use crate::detector::{Confidence, Detector, Finding, Severity, Summary};
 use crate::detectors;
 use crate::git::DiffMap;
+use crate::poc_runner::{self, PocVerifyOptions};
 use crate::reporter::ScannedFile;
 use crate::sema::AnalysisContext;
 use crate::source;
@@ -32,6 +33,12 @@ pub struct ScanConfig {
     pub save_baseline: Option<PathBuf>,
     /// Only report findings that touch lines changed since this git revision.
     pub git_diff: Option<String>,
+    /// Run `forge test` against generated/cached PoCs.
+    pub verify_poc: bool,
+    /// Drop findings whose PoC is not verified.
+    pub only_verified_poc: bool,
+    /// Optional RPC URL for fork-mode PoC verification.
+    pub fork_url: Option<String>,
 }
 
 pub struct ScanOutput {
@@ -156,12 +163,31 @@ fn finalize(
         ai_options.cache_root = Some(options.root.to_path_buf());
     }
     ai::run(scanned, &ai_options)?;
+
+    if options.config.verify_poc || options.config.only_verified_poc {
+        let poc_options = PocVerifyOptions {
+            root: options.root.to_path_buf(),
+            model: options.config.ai.model.clone(),
+            fork_url: options.config.fork_url.clone(),
+            cache_root: Some(options.root.to_path_buf()),
+            ..PocVerifyOptions::default()
+        };
+        poc_runner::verify_findings(scanned, &poc_options)?;
+    }
+
     apply_final_filters(
         scanned,
         options.min_severity,
         options.min_confidence,
         options.disabled,
     );
+
+    if options.config.only_verified_poc {
+        for file in scanned.iter_mut() {
+            file.findings
+                .retain(|finding| finding.poc_verified == Some(true));
+        }
+    }
 
     if let Some(diff) = options.git_diff {
         for file in scanned.iter_mut() {

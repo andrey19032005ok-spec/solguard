@@ -70,6 +70,9 @@ Options:
 - `--baseline <FILE>` — hide findings already present in a baseline.
 - `--ai-verify`, `--ai-deep`, `--ai-fix`, `--ai-poc`, `--ai-model`,
   `--show-filtered`, `--no-ai-cache` — optional DeepSeek hybrid audit (see below).
+- `--verify-poc` — run `forge test` against generated or cached Foundry PoCs.
+- `--only-verified-poc` — keep only findings whose PoC passed `forge test`.
+- `--fork-url <RPC_URL>` — optional fork RPC for PoC verification.
 
 Exit codes: `0` clean (or below `--fail-on`), `1` findings at/above the
 threshold, `2` analysis/AI error. Without `--fail-on`, any finding returns 1.
@@ -403,6 +406,13 @@ cargo run --quiet -- scan examples/demo_vulnerable.sol --ai-poc
 - `--ai-fix` attaches and renders a unified diff.
 - `--ai-poc` generates a compilable Foundry `ExploitTest` for High/Critical
   findings (when combined with `--ai-verify`, only confirmed findings).
+- `--verify-poc` runs the generated or cached PoC through an isolated
+  `forge test` sandbox (`--offline`, no `--ffi`, 30s default timeout from
+  `SOLGUARD_FORGE_TIMEOUT_SECS`). Compiler failures get one AI repair attempt.
+  Verified findings show `[POC: VERIFIED]`; failures show `[POC: UNVERIFIED]`
+  with a reason. `--only-verified-poc` filters unverified findings.
+- `--fork-url <RPC_URL>` switches verification from `--offline` to a fork RPC.
+  Without `forge` in `PATH`, explicit `--verify-poc` exits with code `2`.
 - `--ai-model <MODEL>` defaults to `deepseek-chat`.
 - `--ai-verify` batches findings through a bounded pool (default 4 threads,
   `SOLGUARD_AI_THREADS` to override), with `SOLGUARD_AI_TIMEOUT_SECS` and
@@ -417,8 +427,10 @@ cargo run --quiet -- scan examples/demo_vulnerable.sol --ai-poc
   18-entry cache was reused with a dead API URL, confirming offline cache hits.
 
 The Studio's `/api/ai/action` applies verify/fix/poc to one selected finding
-without spending tokens on the whole project. Without `--ai-*`, the scanner is
-fully offline. With an AI flag but no key, it exits with a clear
+without spending tokens on the whole project. The PoC card also has
+`Run & Verify PoC`, a green `POC VERIFIED` badge and an expandable forge trace;
+the server action reuses the same sandboxed runner. Without `--ai-*`, the scanner
+is fully offline. With an AI flag but no key, it exits with a clear
 `DEEPSEEK_API_KEY` instruction. HTTP uses `ureq` + `rustls` (no OpenSSL).
 
 ## Field stress
