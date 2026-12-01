@@ -276,6 +276,9 @@ fn find_project_root(input: &Path) -> PathBuf {
     };
 
     for ancestor in start.ancestors() {
+        if ancestor.parent().is_none() {
+            break;
+        }
         if ancestor.join("foundry.toml").is_file()
             || ancestor.join("remappings.txt").is_file()
             || ancestor.join("solguard.toml").is_file()
@@ -1036,6 +1039,18 @@ mod tests {
         let with_tests = Workspace::discover(&dir, false, true).expect("workspace");
         assert_eq!(with_tests.report_files.len(), 5);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn project_root_does_not_climb_to_the_filesystem_root() {
+        let dir = temp_dir("root-discovery");
+        fs::create_dir_all(dir.join("src")).expect("src");
+        assert_eq!(
+            super::project_root(&dir),
+            super::normalize_path(&dir),
+            "project discovery must not treat the filesystem root as a project"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
