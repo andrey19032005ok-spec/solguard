@@ -99,6 +99,8 @@ runs:
         TMP="${RUNNER_TEMP}/solguard-download"
         rm -rf "$TMP"
         mkdir -p "$TMP" "${RUNNER_TEMP}/solguard-bin"
+        echo "TMP=[$TMP] RUNNER_TEMP=[$RUNNER_TEMP]"
+        ls -ld "$TMP" || true
 
         curl -fsSL --retry 3 "${BASE_URL}/SHA256SUMS" -o "${TMP}/SHA256SUMS"
         EXPECTED=$(awk -v name="$ARCHIVE" '$2 == name || $2 == "*" name { print $1; exit }' "${TMP}/SHA256SUMS")
