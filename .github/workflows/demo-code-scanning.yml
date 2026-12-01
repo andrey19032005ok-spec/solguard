@@ -1,0 +1,43 @@
+name: Demo SolGuard Code Scanning
+
+on:
+  pull_request:
+    paths:
+      - "examples/demo_vulnerable.sol"
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  solguard:
+    name: Incremental diff_base scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: SolGuard release action
+        uses: andrey19032005ok-spec/solguard@v0.4.0
+        with:
+          path: examples/demo_vulnerable.sol
+          profile: audit
+          fail_on: none
+          sarif_file: solguard-demo.sarif
+          diff_base: ${{ github.event.pull_request.base.sha }}
+
+      - name: Verify diff_base kept only the new finding
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          data = json.load(open("solguard-demo.sarif"))
+          results = data["runs"][0]["results"]
+          rules = [result["ruleId"] for result in results]
+          print("SARIF results:", len(results), rules)
+          if len(results) != 1:
+              raise SystemExit(f"expected exactly one changed-line finding, got {results}")
+          if rules[0] != "SOL-115":
+              raise SystemExit(f"expected SOL-115, got {rules[0]}")
+          PY

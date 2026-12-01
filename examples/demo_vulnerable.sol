@@ -167,4 +167,10 @@ contract VulnerableVault {
     function originAddress() external view returns (address) {
         return tx.origin;
     }
+
+    // PR-only diff: diff_base must keep this new SOL-115 finding and filter
+    // every unchanged finding above.
+    function diffOnly() external view returns (bool) {
+        return tx.origin == owner;
+    }
 }
