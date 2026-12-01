@@ -661,6 +661,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - **SOL-134 `eip7702-broken-eoa-assumption`** (High, High/Medium): `msg.sender == tx.origin` в `require`/`assert` и `if ... revert`, плюс Yul `iszero(eq(caller(), origin()))`; `msg.sender.code.length == 0` и Yul `iszero(extcodesize(caller()))` дают Medium. SOL-115 больше не дублирует `msg.sender == tx.origin`, но по-прежнему ловит `tx.origin == owner`. Исключения: проверка целевого контракта, ERC1271/SignatureChecker и low-level call по `msg.sender`.
 - **SOL-135 `unsafe-permit-or-infinite-deadline`** (Medium, Medium/High): внешний `permit` с параметрами `v/r/s`/`signature` вне `try/catch`, после которого идёт `transferFrom`/`safeTransferFrom`/`deposit` и нет проверки `allowance`; отдельно — `type(uint256).max` или all-`f` hex в deadline/expiration/sigDeadline для swap/permit/struct-параметров.
 - Регистрация: 20 детекторов в `default_detectors`; precision-корпус (Uniswap v4, OZ, Solady) не даёт новых срабатываний.
+- Полевой прогон новых правил: OpenZeppelin v5 — 159 файлов, 0; Solady — 114, 0; Uniswap v3-periphery — 53, 3 Medium `SOL-133` (реальные `uniswapV3*Callback` с `CallbackValidation.verifyCallback`, без явного `msg.sender`); Uniswap v4-periphery — 69, 0 новых, CI по-прежнему 1 (`SOL-122`).
 - Тесты: 11 unit-тестов новых детекторов и 2 интеграционных `tests/evm2026_cli.rs` (split SOL-115/SOL-134, безопасные callback/bounded deadline). Итого 131 тест.
 
 ---
