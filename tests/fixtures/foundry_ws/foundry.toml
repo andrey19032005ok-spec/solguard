@@ -1,0 +1,6 @@
+[profile.default]
+src = "src"
+test = "test"
+script = "script"
+libs = ["lib"]
+remappings = ["@openzeppelin/=lib/openzeppelin/"]

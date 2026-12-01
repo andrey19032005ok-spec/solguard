@@ -1,0 +1,54 @@
+{
+  "name": "solguard-vscode",
+  "displayName": "SolGuard",
+  "description": "Semantic Solidity security diagnostics and quick fixes from SolGuard",
+  "version": "0.3.0",
+  "publisher": "solguard",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Linters",
+    "Programming Languages"
+  ],
+  "activationEvents": [
+    "onLanguage:solidity",
+    "onCommand:solguard.restart"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      {
+        "command": "solguard.restart",
+        "title": "SolGuard: Restart Language Server"
+      }
+    ],
+    "configuration": {
+      "title": "SolGuard",
+      "properties": {
+        "solguard.executable": {
+          "type": "string",
+          "default": "analyzer",
+          "description": "Path to the analyzer binary (analyzer.exe on Windows)."
+        },
+        "solguard.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Extra arguments passed before the `lsp` command."
+        },
+        "solguard.enableRelatedInformation": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show secondary spans (state writes, loops, calls) as related diagnostics."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "check": "node --check extension.js"
+  },
+  "license": "MIT"
+}

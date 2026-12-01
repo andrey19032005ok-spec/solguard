@@ -1,0 +1,382 @@
+# solguard
+
+Semantic static analyzer for Solidity, written in Rust. It parses source with
+`solang-parser` (no `solc` required), builds a per-file semantic model plus an
+intra-contract call graph, resolves Foundry/Hardhat imports and inheritance, and
+reports findings with `ariadne`, JSON, SARIF v2.1.0, or client-ready Markdown.
+
+## Field results (v0.3.0)
+
+Control run on the same 495-file corpus (OpenZeppelin v5, Uniswap v3/v4
+periphery, Solady) with `--include-libs`, no parser panics:
+
+| Run | Findings |
+| --- | ---: |
+| v0.2.0 baseline | 114 (111 classified FP) |
+| v0.3.0 `default` (medium/medium) | **27** |
+| v0.3.0 `ci` (high/high) | **1** |
+| v0.3.0 `audit` (low/low) | **28** |
+
+The default profile is **−76%** versus the v0.2.0 baseline; the CI profile is
+**−99%**. The original Stage 7.1 triage of 41 findings classified 26 as false
+positives, 15 as context-dependent/trusted-call patterns, and 0 as confirmed
+exploits. The 22-finding CI dump was then reduced to **1** by workspace path
+hygiene, proxy-aware delegatecall handling, confidence tuning for explicit Yul
+`pop(call(...))`, the local balance-snapshot rule, and the authorized
+ERC6551-style executor rule. The remaining CI finding is the intentional
+`PermissionedPositionManager._sweep` unchecked ERC20 transfer.
+`tests/precision_gate.rs` locks all reduced patterns in.
+
+## Build and run
+
+```powershell
+cargo build
+cargo run --quiet -- scan test.sol --format pretty
+```
+
+Foundry/Hardhat workspace:
+
+```powershell
+cargo run --quiet -- scan . --format json
+cargo run --quiet -- scan . --include-libs --include-tests
+```
+
+By default the scanner excludes `lib/`, `node_modules/`, `test/`, `tests/`,
+`script/`, `*.t.sol`, and `*.s.sol` from the report. Imported libraries are
+still parsed and used for inheritance even when they are not reported.
+
+Options:
+
+- `--format <pretty|json|sarif|markdown>` — annotated source, JSON, SARIF
+  v2.1.0, or a client-ready audit report.
+- `--min-severity <low|medium|high|critical>` — hide lower-severity findings.
+- `--min-confidence <low|medium|high>` — hide lower-confidence findings.
+- `--profile <ci|default|audit>` — preset: CI (high/high), default
+  (medium/medium), audit (low/low); without a flag or config, `default`
+  applies.
+- `--fail-on <low|medium|high|critical|none>` — exit with code 1 only for
+  findings at or above this severity (default: any finding; `ci` profile
+  defaults to `high`).
+- `--include-libs` — include `lib/` and `node_modules/` files in the report.
+- `--include-tests` — include test/script files.
+- `--save-baseline <FILE>` — save current findings as a baseline.
+- `--baseline <FILE>` — hide findings already present in a baseline.
+- `--ai-verify`, `--ai-deep`, `--ai-fix`, `--ai-poc`, `--ai-model`,
+  `--show-filtered`, `--no-ai-cache` — optional DeepSeek hybrid audit (see below).
+
+Exit codes: `0` clean (or below `--fail-on`), `1` findings at/above the
+threshold, `2` analysis/AI error. Without `--fail-on`, any finding returns 1.
+
+## Configuration and baseline
+
+`solguard.toml` is discovered from the project root:
+
+```toml
+profile = "default"
+min_severity = "medium"
+min_confidence = "medium"
+disabled_rules = ["SOL-104"]
+exclude_paths = ["src/mocks", "test"]
+remappings = ["@oz/=lib/openzeppelin-contracts/"]
+```
+
+CLI `--min-severity` overrides the config. Excluded paths are not reported but
+imports are still parsed for inheritance.
+
+Baseline fingerprints use rule id, workspace-relative path, contract/function and
+a normalized source line. Line numbers and byte offsets are deliberately absent,
+so adding blank lines or moving code above a finding does not resurrect it:
+
+```powershell
+cargo run --quiet -- scan . --save-baseline solguard-baseline.json
+cargo run --quiet -- scan . --baseline solguard-baseline.json
+```
+
+## On-chain contracts
+
+```powershell
+cargo run --quiet -- scan-address 0x... --chain base --format pretty
+```
+
+Chain aliases: `ethereum`/`1`, `arbitrum`/`42161`, `base`/`8453`,
+`bsc`/`56`, `optimism`/`10`, `polygon`/`137`.
+
+Sources are fetched from Sourcify v2 first (no key), then Etherscan V2 when
+`ETHERSCAN_API_KEY` is set. Multi-file trees and metadata remappings are written
+to an on-chain cache workspace before the normal inheritance/Yul/AI pipeline
+runs. Optional base URL overrides for private gateways/tests:
+`SOURCIFY_BASE_URL`, `ETHERSCAN_BASE_URL`.
+
+## SolGuard Studio
+
+```powershell
+cargo run --quiet -- serve --port 8080
+```
+
+Open `http://127.0.0.1:8080`. The UI is embedded with `include_str!`; there are
+no CDN assets, npm steps, or OpenSSL dependencies. It provides:
+
+- paste / local workspace / on-chain tabs;
+- severity, rule and text filters;
+- split-view source with red primary and yellow secondary highlights;
+- per-finding AI Verify / Generate Patch / Generate Foundry PoC actions;
+- interactive SVG call-graph tab with wheel zoom, drag pan and reset;
+- confidence filter (high/medium/low) and confidence badges;
+- JSON, SARIF and Markdown export plus a print-ready Audit Report preview;
+- REST endpoints `/api/scan/source`, `/api/scan/path`,
+  `/api/scan/address`, `/api/ai/action`.
+
+## Workspace semantics
+
+`src/workspace.rs` finds the project root, reads `remappings.txt` and
+`foundry.toml`, resolves imports through remappings and `node_modules/`, and
+parses every transitive import. `AnalysisContext` receives inherited state
+variables, functions, modifiers, and `using`/library metadata.
+
+Consequences:
+
+- `contract Vault is Ownable, ReentrancyGuard` sees `_owner`, `_status`,
+  `onlyOwner`, `nonReentrant`, and inherited base functions in the call graph.
+- Local declarations override inherited ones.
+- Pure `using MathLib for uint256` calls such as `a.max(b)` are not external.
+- `SafeERC20.safeTransfer` is treated as a real external token interaction.
+
+## Yul / inline assembly
+
+The semantic layer walks `Statement::Assembly` and models:
+
+- `call`, `callcode`, `staticcall`, `delegatecall` as external interactions;
+- `pop(call(...))` and bare Yul calls as unchecked low-level calls;
+- `delegatecall` / `selfdestruct` for SOL-105;
+- `callvalue()` as `msg.value` for SOL-120;
+- `sstore(...)` as a storage write for SOL-107;
+- `tstore(...)`/`tload(...)` as transient storage writes/reads for SOL-107 and SOL-131.
+
+## Detectors
+
+| Rule | Detector | Severity | What it finds |
+| --- | --- | --- | --- |
+| SOL-105 | `unprotected-selfdestruct-or-delegatecall` | Critical | unprotected `selfdestruct`/`delegatecall` to a parameter/mutable-state/caller-controlled target, including Yul |
+| SOL-107 | `reentrancy-state-change` | Critical | CEI violation: state write after an external call, directly or through the call graph; view/static calls and custom storage lock/unlock guards are ignored |
+| SOL-115 | `tx-origin-authorization` | Critical | `tx.origin` in `require`/`assert`, `if`/loop conditions, or comparisons |
+| SOL-104 | `unchecked-low-level-call` | High | ignored Solidity or Yul low-level call result; Yul precompiles and calls whose return data is observed are excluded, remaining staticcalls are Low |
+| SOL-120 | `msg-value-in-loop` | High | `msg.value`/`callvalue()` in a loop or in an internal function called from a loop |
+| SOL-121 | `divide-before-multiply` | Medium | integer division before multiplication, ignoring constant-only math |
+| SOL-122 | `unchecked-erc20-return` | High | bare ERC20 `transfer` / `transferFrom`; native one-arg `transfer`, ERC721, `super`, Currency/WETH/V2-pair wrappers are excluded |
+| SOL-123 | `weak-randomness` | Medium | block timestamp/difficulty/prevrandao/blockhash in `keccak256` or modulo |
+| SOL-124 | `donation-attack-balance` | High | exact `address(this).balance` / ERC20 `balanceOf(address(this))` equality in guards |
+| SOL-125 | `unsafe-ecrecover-or-replay` | High | missing zero-signer check and missing chain-id/nonce replay protection |
+| SOL-126 | `unprotected-initializer` | Critical | exposed `initialize`/`init` writing state without `initializer` or boolean guard |
+| SOL-127 | `missing-slippage-protection` | High | DEX swaps/deposits with `amountOutMin` / `amountOutMinimum` / `minShares` equal to zero |
+| SOL-128 | `stale-oracle-price` | High | `latestRoundData()` without `updatedAt` freshness, positive `answer`, or `answeredInRound`/`roundId` checks |
+| SOL-129 | `arbitrary-from-erc20` | Critical | exposed `transferFrom`/`safeTransferFrom` with `from` taken from a parameter instead of `msg.sender` |
+| SOL-130 | `storage-collision-upgradeable` | Critical | upgradeable base without a final `uint256[N] private __gap`, malformed gap order, or unprotected `_authorizeUpgrade`; abstract/leaf/mock bases are skipped |
+| SOL-131 | `transient-storage-not-cleared` | High | public `tstore` writes without a final zero write, leaking state across multicall calls |
+| SOL-132 | `erc4626-inflation-or-rounding` | High | direct `balanceOf(address(this))` share pricing without virtual offsets, or user-favouring withdraw/redeem rounding |
+
+## Inline suppressions
+
+```solidity
+// solguard-disable-next-line SOL-104
+recipient.send(1 ether);
+
+// solguard-disable-next-line
+recipient.send(1 ether);
+```
+
+The directive applies to the next physical line. Without rule ids it suppresses
+everything on that line.
+
+## SARIF and audit reports
+
+```powershell
+cargo run --quiet -- scan . --format sarif > results.sarif
+cargo run --quiet -- scan . --format markdown > audit-report.md
+```
+
+SARIF contains rules, precise regions, severity levels, confidence in
+`properties.precision`, and related locations for multi-span findings. The
+Markdown report includes an executive summary, severity distribution, confidence,
+audited files, call chains, code context, recommendations, and any DeepSeek
+verdict/patch/PoC. SolGuard Studio renders the same report as a print-ready HTML
+preview and exports Markdown/JSON/SARIF.
+
+## LSP and VS Code
+
+```powershell
+cargo run --quiet -- lsp
+```
+
+The language server speaks JSON-RPC 2.0 over stdin/stdout with `Content-Length`
+framing. It builds one workspace per `rootUri`/`workspaceFolders` entry, resolves
+`solguard.toml`, `foundry.toml` and `remappings.txt` the same way the CLI does,
+and keeps an in-memory overlay for open/unsaved buffers. Each workspace has its
+own config, remappings and AST cache; for a file inside a monorepo package, the
+nearest parent root wins and a nested project root is discovered on open. Import
+resolution checks the overlay before the filesystem.
+
+Library ASTs under `lib/` and `node_modules/` are parsed once at startup and
+reused; `didChange` reparses the active buffer and rebuilds only its import
+chain. Diagnostics are published on open/change/save (including
+`relatedInformation`), with a quick fix that inserts
+`// solguard-disable-next-line <RULE_ID>`. `workspace/didChangeWatchedFiles`
+reloads configuration and re-analysis without restarting the server when
+`solguard.toml`, `foundry.toml` or `remappings.txt` changes.
+
+A dependency-free VS Code extension lives in `editors/vscode/`. Open it in VS
+Code, press F5, and set `solguard.executable` to the built `analyzer` binary.
+`solguard.args` passes extra flags before the `lsp` subcommand, and
+`solguard.enableRelatedInformation` toggles secondary spans.
+
+## GitHub Action
+
+The composite action in `action.yml` downloads the matching release archive
+(verifying `SHA256SUMS`), scans the target, uploads SARIF to GitHub Code
+Scanning, and only then fails the job when findings reach `fail_on`:
+
+```yaml
+permissions:
+  contents: read
+  security-events: write
+
+steps:
+  - uses: actions/checkout@v4
+  - uses: owner/solguard@v1
+    with:
+      path: .
+      profile: default
+      fail_on: high
+      sarif_file: solguard.sarif
+```
+
+Inputs: `path` (default `.`), `profile` (default `ci`; empty disables the
+preset), `min_severity` (default empty; uses the profile), `min_confidence`
+(default empty; uses the profile), `fail_on` (default `high`; use `none` for
+SARIF-only), `sarif_file` (default `solguard.sarif`), `version` (default
+`latest`), `repository`, and `args` for extra `scan` flags.
+`build_from_source: true` is an optional fallback that compiles the analyzer
+instead of downloading a release. SARIF is always uploaded before the final
+threshold check.
+
+## Release binaries and VSIX
+
+`.github/workflows/release.yml` runs on `v*` tags and builds archives for:
+
+- `x86_64-unknown-linux-musl` (static Linux);
+- `x86_64-pc-windows-gnu`;
+- `x86_64-apple-darwin`;
+- `aarch64-apple-darwin`.
+
+It publishes `SHA256SUMS` plus `solguard-<version>.vsix`. The release body comes
+from `RELEASE_NOTES_<tag>.md` (for example `RELEASE_NOTES_v0.3.0.md`). The VSIX is
+assembled by the dependency-free `package-vsix` command:
+
+```powershell
+cargo run --quiet -- package-vsix --source editors/vscode --output solguard-0.3.0.vsix
+```
+
+The command writes a normal ZIP/VSIX with `[Content_Types].xml`,
+`extension.vsixmanifest` and the extension payload; Node.js, npm and `vsce`
+are not required. Install it with:
+
+```powershell
+code --install-extension solguard-0.3.0.vsix
+```
+
+The extension passes every VS Code workspace folder to the multi-root LSP and
+supports diagnostics, related information and `solguard-disable-next-line`
+quick fixes. VSIX 0.3.0 was verified in VS Code 1.147.0 on a reentrancy +
+`tx.origin` fixture: both diagnostics appeared, SOL-107 exposed related
+information, and both quick fixes were offered.
+
+## Optional AI audit (DeepSeek)
+
+Set the key and, optionally, a base URL:
+
+```powershell
+$env:DEEPSEEK_API_KEY = "sk-..."
+# optional:
+$env:DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1"
+```
+
+Then:
+
+```powershell
+cargo run --quiet -- scan . --ai-verify
+cargo run --quiet -- scan . --ai-deep
+cargo run --quiet -- scan test.sol --ai-fix
+cargo run --quiet -- scan test.sol --ai-poc
+```
+
+- `--ai-verify` sends a compact function/call-graph/state context per finding,
+  asks for strict JSON `{confirmed, reason}`, hides rejected findings by default,
+  and marks confirmed ones `[AI: CONFIRMED]`.
+- `--show-filtered` keeps rejected findings marked `[AI: FILTERED]`.
+- `--ai-deep` adds economic/logic findings as `AI-LOGIC`.
+- `--ai-fix` attaches and renders a unified diff.
+- `--ai-poc` generates a compilable Foundry `ExploitTest` for High/Critical
+  findings (when combined with `--ai-verify`, only confirmed findings).
+- `--ai-model <MODEL>` defaults to `deepseek-chat`.
+- `--ai-verify` batches findings through a bounded pool (default 4 threads,
+  `SOLGUARD_AI_THREADS` to override), with `SOLGUARD_AI_TIMEOUT_SECS` and
+  automatic retries for HTTP 429/5xx.
+- AI responses for verify/fix/poc are cached in
+  `<project>/.solguard-cache/ai.json` under
+  `sha256(fingerprint + mode + model + normalized function body)`. Re-runs and
+  Studio actions reuse the cache; `--no-ai-cache` forces fresh requests and
+  refreshes the entries. `SOLGUARD_AI_CACHE_DIR` overrides the cache location.
+
+The Studio's `/api/ai/action` applies verify/fix/poc to one selected finding
+without spending tokens on the whole project. Without `--ai-*`, the scanner is
+fully offline. With an AI flag but no key, it exits with a clear
+`DEEPSEEK_API_KEY` instruction. HTTP uses `ureq` + `rustls` (no OpenSSL).
+
+## Field stress
+
+The Stage 7.1 field run (v0.2.0) covered OpenZeppelin v5, Uniswap v3/v4
+periphery and Solady: 495 files, **41 findings**, no parser panics. The four
+targeted noise sources fell from 98 to 21 findings (**−79%**), and overall
+findings fell from 114 to 41 (**−64%**). Manual triage classified 26 as false
+positives and 15 as context-dependent/trusted-call patterns; no confirmed
+exploits. Stage 7.2 re-ran the same corpus with confidence profiles: **`ci` 22**,
+**`default` 40**, **`audit` 41** findings. Stage 7.3 added the lexer-safe shim,
+AI cache and multi-root LSP. Stage 7.4b then cleaned the CI dump from **22 to 1**
+via path hygiene, proxy-aware delegatecall handling, explicit Yul-pop
+confidence, balance-snapshot detection and authorized smart-account executor
+confidence: final **`default` 27**, **`ci` 1**, **`audit` 28**. The remaining
+CI finding is the intentional SOL-122 in
+`PermissionedPositionManager._sweep` (missing SafeERC20 on
+`underlying.transfer(to, balance)`).
+
+Solang's parser reserves `instance`; the scanner applies a same-length
+compatibility shim before parsing. The shim is lexer-aware: it skips line/block
+comments and normal, `hex` and `unicode` string literals, so OZ/Solady sources
+using `instance` as an identifier are accepted without changing byte offsets or
+rewriting comments/messages.
+
+## Tests
+
+```powershell
+cargo test
+cargo clippy --all-targets
+cargo fmt --check
+```
+
+`tests/precision_gate.rs` locks in reduced real-world patterns from the field
+run: Solady Yul, OpenZeppelin `ReentrancyGuard`/ERC721, a Uniswap v4
+router/hook, proxy self-delegatecall, a local balance snapshot, an authorized
+ERC6551-style executor, and a mocks/`ext/wake` path-hygiene tree. True negatives
+must stay at zero findings at low/low; explicit Yul `pop(call(...))` and the
+authorized executor must stay out of `ci` and remain Medium in `audit`.
+
+Coverage includes semantic-model unit tests, detector tests (including native
+transfer, inequality, ecrecover, initializer, slippage, oracle, arbitrary-from,
+upgradeable storage, transient storage and ERC4626 negatives), a Foundry
+workspace fixture with cross-file OpenZeppelin inheritance and Yul, SARIF and
+Markdown assertions, confidence profiles (`ci`/`default`/`audit`) and
+`--min-confidence`, lexer-aware parser shim tests, AI response-cache reuse and
+`--no-ai-cache`, multi-root LSP workspace selection, baseline line-shift tests,
+config discovery tests, inline
+suppressions, on-chain Sourcify/Etherscan mocks, LSP framing plus workspace/VFS
+and watched-config tests, REST API tests, parser-shim tests, AI batching/429
+tests, and local mock DeepSeek HTTP tests for verify/deep/fix/poc.

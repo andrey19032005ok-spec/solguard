@@ -1,0 +1,201 @@
+name: SolGuard
+description: Semantic Solidity security scan with SARIF upload and release binaries
+author: solguard
+
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  path:
+    description: Solidity file or project directory to scan
+    required: false
+    default: "."
+  min_severity:
+    description: Minimum severity (low, medium, high, critical); empty uses the profile
+    required: false
+    default: ""
+  profile:
+    description: Built-in profile (ci, default, audit); empty disables the preset
+    required: false
+    default: ci
+  min_confidence:
+    description: Minimum confidence (low, medium, high); empty uses the profile
+    required: false
+    default: ""
+  fail_on:
+    description: Fail the job for findings at or above this severity (low, medium, high, critical, none)
+    required: false
+    default: high
+  sarif_file:
+    description: SARIF output path
+    required: false
+    default: solguard.sarif
+  version:
+    description: Release tag to download (for example v0.3.0), or latest
+    required: false
+    default: latest
+  repository:
+    description: Repository containing SolGuard releases (defaults to github.action_repository, then github.repository)
+    required: false
+    default: ""
+  build_from_source:
+    description: Build SolGuard from source instead of downloading a release binary
+    required: false
+    default: "false"
+  args:
+    description: Extra arguments passed to the analyzer scan command
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Download release binary
+      id: download
+      if: inputs.build_from_source != 'true'
+      shell: bash
+      env:
+        ACTION_REPO: ${{ github.action_repository }}
+        INPUT_REPO: ${{ inputs.repository }}
+        INPUT_VERSION: ${{ inputs.version }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        set -euo pipefail
+        REPO="${INPUT_REPO:-${ACTION_REPO:-$GITHUB_REPOSITORY}}"
+        VERSION="$INPUT_VERSION"
+        if [ "$VERSION" = "latest" ]; then
+          TAG=$(curl -fsSL --retry 3 \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            "https://api.github.com/repos/${REPO}/releases/latest" \
+            | grep -m1 '"tag_name"' | cut -d '"' -f4)
+        else
+          TAG="$VERSION"
+          case "$TAG" in
+            v*) ;;
+            *) TAG="v${TAG}" ;;
+          esac
+        fi
+        if [ -z "$TAG" ]; then
+          echo "::error::cannot resolve SolGuard release tag"
+          exit 1
+        fi
+        VERSION_NO_V="${TAG#v}"
+
+        case "${RUNNER_OS}-${RUNNER_ARCH}" in
+          Linux-X64) TARGET="x86_64-unknown-linux-musl" ;;
+          Windows-X64) TARGET="x86_64-pc-windows-gnu" ;;
+          macOS-X64) TARGET="x86_64-apple-darwin" ;;
+          macOS-ARM64) TARGET="aarch64-apple-darwin" ;;
+          *)
+            echo "::error::unsupported SolGuard platform: ${RUNNER_OS}-${RUNNER_ARCH}"
+            exit 1
+            ;;
+        esac
+
+        ARCHIVE="solguard-${VERSION_NO_V}-${TARGET}.tar.gz"
+        BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+        TMP="${RUNNER_TEMP}/solguard-download"
+        rm -rf "$TMP"
+        mkdir -p "$TMP" "${RUNNER_TEMP}/solguard-bin"
+
+        curl -fsSL --retry 3 "${BASE_URL}/SHA256SUMS" -o "${TMP}/SHA256SUMS"
+        EXPECTED=$(awk -v name="$ARCHIVE" '$2 == name || $2 == "*" name { print $1; exit }' "${TMP}/SHA256SUMS")
+        if [ -z "$EXPECTED" ]; then
+          echo "::error::SHA256SUMS does not contain ${ARCHIVE}"
+          exit 1
+        fi
+        curl -fsSL --retry 3 "${BASE_URL}/${ARCHIVE}" -o "${TMP}/${ARCHIVE}"
+
+        if command -v sha256sum >/dev/null 2>&1; then
+          ACTUAL=$(sha256sum "${TMP}/${ARCHIVE}" | awk '{print $1}')
+        else
+          ACTUAL=$(shasum -a 256 "${TMP}/${ARCHIVE}" | awk '{print $1}')
+        fi
+        if [ "$ACTUAL" != "$EXPECTED" ]; then
+          echo "::error::SHA-256 mismatch for ${ARCHIVE}"
+          exit 1
+        fi
+
+        tar -xzf "${TMP}/${ARCHIVE}" -C "${RUNNER_TEMP}/solguard-bin"
+        BIN="${RUNNER_TEMP}/solguard-bin/analyzer"
+        if [ -f "${BIN}.exe" ]; then BIN="${BIN}.exe"; fi
+        if [ ! -f "$BIN" ]; then
+          echo "::error::analyzer binary was not found in ${ARCHIVE}"
+          exit 1
+        fi
+        if [ "${RUNNER_OS}" != "Windows" ]; then chmod +x "$BIN"; fi
+        echo "binary=$BIN" >> "$GITHUB_OUTPUT"
+
+    - name: Build from source
+      if: inputs.build_from_source == 'true'
+      uses: dtolnay/rust-toolchain@stable
+
+    - name: Compile SolGuard
+      id: compile
+      if: inputs.build_from_source == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+        cargo build --release --locked --manifest-path "${ACTION_PATH}/Cargo.toml"
+        BIN="${ACTION_PATH}/target/release/analyzer"
+        if [ -f "${BIN}.exe" ]; then BIN="${BIN}.exe"; fi
+        echo "binary=$BIN" >> "$GITHUB_OUTPUT"
+
+    - name: Scan Solidity
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_MIN: ${{ inputs.min_severity }}
+        INPUT_PROFILE: ${{ inputs.profile }}
+        INPUT_CONFIDENCE: ${{ inputs.min_confidence }}
+        INPUT_FAIL: ${{ inputs.fail_on }}
+        INPUT_SARIF: ${{ inputs.sarif_file }}
+        INPUT_ARGS: ${{ inputs.args }}
+        BIN_DOWNLOAD: ${{ steps.download.outputs.binary }}
+        BIN_BUILD: ${{ steps.compile.outputs.binary }}
+        STATUS_FILE: ${{ runner.temp }}/solguard-exit-code
+      run: |
+        set -euo pipefail
+        BIN="$BIN_DOWNLOAD"
+        if [ -z "$BIN" ]; then BIN="$BIN_BUILD"; fi
+        if [ -z "$BIN" ] || [ ! -f "$BIN" ]; then
+          echo "::error::SolGuard binary is unavailable"
+          exit 1
+        fi
+        mkdir -p "$(dirname "$INPUT_SARIF")"
+        COMMAND=("$BIN" scan "$INPUT_PATH" --format sarif --fail-on "$INPUT_FAIL")
+        if [ -n "$INPUT_PROFILE" ]; then COMMAND+=(--profile "$INPUT_PROFILE"); fi
+        if [ -n "$INPUT_MIN" ]; then COMMAND+=(--min-severity "$INPUT_MIN"); fi
+        if [ -n "$INPUT_CONFIDENCE" ]; then COMMAND+=(--min-confidence "$INPUT_CONFIDENCE"); fi
+        set +e
+        "${COMMAND[@]}" $INPUT_ARGS > "$INPUT_SARIF"
+        STATUS=$?
+        set -e
+        echo "$STATUS" > "$STATUS_FILE"
+        echo "solguard exit code: $STATUS"
+        if [ "$STATUS" -gt 1 ]; then exit "$STATUS"; fi
+
+    - name: Upload SARIF
+      if: always() && hashFiles(inputs.sarif_file) != ''
+      uses: github/codeql-action/upload-sarif@v3
+      with:
+        sarif_file: ${{ inputs.sarif_file }}
+        category: solguard
+
+    - name: Enforce fail-on threshold
+      if: always()
+      shell: bash
+      env:
+        STATUS_FILE: ${{ runner.temp }}/solguard-exit-code
+        FAIL_ON: ${{ inputs.fail_on }}
+      run: |
+        if [ ! -f "$STATUS_FILE" ]; then exit 0; fi
+        STATUS=$(cat "$STATUS_FILE")
+        if [ "$STATUS" = "1" ]; then
+          echo "::error::SolGuard found findings at or above fail_on=${FAIL_ON}; see Code Scanning."
+          exit 1
+        fi

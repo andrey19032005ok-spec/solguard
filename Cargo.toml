@@ -1,0 +1,30 @@
+[package]
+name = "solguard"
+version = "0.3.0"
+edition = "2021"
+rust-version = "1.80"
+description = "Static analyzer for Solidity smart contracts"
+license = "MIT OR Apache-2.0"
+
+[[bin]]
+name = "analyzer"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+ariadne = "0.6"
+clap = { version = "4.6", features = ["derive"] }
+colored = "3.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+solang-parser = "0.3.5"
+walkdir = "2.5"
+rayon = "1.12"
+toml = "0.8"
+ureq = { version = "2.12", default-features = false, features = ["json", "tls"] }
+tiny_http = "0.12"
+
+[profile.release]
+lto = "thin"
+strip = true

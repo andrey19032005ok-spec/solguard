@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SolGuard Studio</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="ambient ambient-a"></div>
+  <div class="ambient ambient-b"></div>
+
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 32 32" fill="none">
+          <path d="M16 2.5 27 7v8.4c0 6.6-4.4 11.8-11 14.1-6.6-2.3-11-7.5-11-14.1V7L16 2.5Z" stroke="currentColor" stroke-width="1.7"/>
+          <path d="m10.5 16 3.4 3.4 7.6-8" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+      </span>
+      <div>
+        <div class="brand-name">SOLGUARD <span>STUDIO</span></div>
+        <div class="brand-sub">solidity intelligence // local-first</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span class="status-dot" id="engine-state"><i></i> engine ready</span>
+      <a class="ghost-link" href="/api/health" target="_blank" rel="noreferrer">API</a>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="hero">
+      <div class="eyebrow">SEMANTIC AUDIT CONSOLE</div>
+      <h1>Find the exploit <span>before</span> the attacker does.</h1>
+      <p>Paste Solidity, point at a Foundry workspace, or pull a verified contract on-chain. The engine resolves inheritance, walks Yul, and streams findings into a split-view auditor.</p>
+    </section>
+
+    <section class="input-card">
+      <div class="tabs" role="tablist">
+        <button class="tab active" data-mode="paste" role="tab">Paste Solidity</button>
+        <button class="tab" data-mode="path" role="tab">Local Workspace</button>
+        <button class="tab" data-mode="address" role="tab">On-Chain Address</button>
+      </div>
+
+      <div class="panel active" data-panel="paste">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">Raw source</div>
+            <div class="panel-hint">Single-file semantic scan. Imports are resolved when possible.</div>
+          </div>
+          <button class="mini-btn" id="load-demo">Load demo contract</button>
+        </div>
+        <div class="editor-wrap">
+          <div class="editor-gutter" aria-hidden="true">SOL</div>
+          <textarea id="source-editor" spellcheck="false" placeholder="pragma solidity ^0.8.20;&#10;&#10;contract Vault { ... }"></textarea>
+        </div>
+        <div class="field-row">
+          <label class="field"><span>Filename</span><input id="source-filename" value="Pasted.sol" spellcheck="false" /></label>
+        </div>
+      </div>
+
+      <div class="panel" data-panel="path">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">Local Foundry / Hardhat project</div>
+            <div class="panel-hint">Imports, remappings, node_modules and cross-file inheritance are resolved.</div>
+          </div>
+          <span class="chip">offline</span>
+        </div>
+        <label class="field"><span>Project or file path</span><input id="path-input" placeholder="C:\dev\protocol" spellcheck="false" /></label>
+        <div class="hint-grid">
+          <div><b>libs</b><span>lib/ + node_modules/ parsed for inheritance</span></div>
+          <div><b>tests</b><span>test/ and script/ excluded from the report</span></div>
+        </div>
+      </div>
+
+      <div class="panel" data-panel="address">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">Verified on-chain contract</div>
+            <div class="panel-hint">Sourcify first, Etherscan V2 fallback when a key is available.</div>
+          </div>
+          <span class="chip">sourcify + etherscan</span>
+        </div>
+        <div class="two-col">
+          <label class="field"><span>Address</span><input id="address-input" placeholder="0x..." spellcheck="false" /></label>
+          <label class="field"><span>Network</span>
+            <select id="chain-select">
+              <option value="1">Ethereum · 1</option>
+              <option value="42161">Arbitrum · 42161</option>
+              <option value="8453">Base · 8453</option>
+              <option value="56">BNB Chain · 56</option>
+              <option value="10">Optimism · 10</option>
+              <option value="137">Polygon · 137</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="ai-bar">
+        <div class="ai-title"><span class="spark">✦</span> Hybrid AI</div>
+        <label class="toggle"><input type="checkbox" id="ai-verify" /><span>Verify</span></label>
+        <label class="toggle"><input type="checkbox" id="ai-deep" /><span>Deep logic</span></label>
+        <label class="toggle"><input type="checkbox" id="ai-fix" /><span>Patch</span></label>
+        <label class="toggle"><input type="checkbox" id="ai-poc" /><span>Foundry PoC</span></label>
+        <label class="toggle"><input type="checkbox" id="show-filtered" /><span>Show filtered</span></label>
+        <label class="model-field"><span>model</span><input id="ai-model" value="deepseek-chat" spellcheck="false" /></label>
+        <button class="scan-btn" id="scan-btn"><span class="scan-icon">⌁</span> Run audit</button>
+      </div>
+
+      <div class="banner error hidden" id="error-banner"></div>
+    </section>
+
+    <section class="results" id="results" aria-live="polite">
+      <div class="stats" id="stats">
+        <div class="stat total"><span>Total findings</span><strong id="stat-total">—</strong></div>
+        <div class="stat critical"><span>Critical</span><strong id="stat-critical">—</strong></div>
+        <div class="stat high"><span>High</span><strong id="stat-high">—</strong></div>
+        <div class="stat medium"><span>Medium</span><strong id="stat-medium">—</strong></div>
+        <div class="stat low"><span>Low</span><strong id="stat-low">—</strong></div>
+        <div class="stat speed"><span>Scanned in</span><strong id="stat-speed">—</strong></div>
+      </div>
+
+      <div class="audit-grid">
+        <aside class="findings-pane">
+          <div class="pane-head">
+            <div>
+              <div class="pane-title">Findings</div>
+              <div class="pane-sub" id="findings-sub">waiting for a scan</div>
+            </div>
+            <div class="export-wrap">
+              <button class="mini-btn" id="export-json" disabled>JSON</button>
+              <button class="mini-btn" id="export-sarif" disabled>SARIF</button>
+              <button class="mini-btn" id="export-markdown" disabled>MD</button>
+              <button class="mini-btn" id="open-report" disabled>Audit Report</button>
+            </div>
+          </div>
+          <div class="filters">
+            <input id="finding-search" placeholder="Filter title / rule..." spellcheck="false" />
+            <select id="severity-filter">
+              <option value="all">All severities</option>
+              <option value="critical">Critical</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+            <select id="confidence-filter">
+              <option value="all">All confidence</option>
+              <option value="high">High confidence</option>
+              <option value="medium">Medium confidence</option>
+              <option value="low">Low confidence</option>
+            </select>
+            <select id="rule-filter"><option value="all">All rules</option></select>
+          </div>
+          <div class="finding-list" id="finding-list">
+            <div class="empty-state">
+              <div class="empty-orb"></div>
+              <b>No report yet</b>
+              <span>Run a scan to populate the auditor.</span>
+            </div>
+          </div>
+        </aside>
+
+        <section class="viewer-pane">
+          <div class="viewer-head">
+            <div class="file-select-wrap">
+              <span class="file-icon">{ }</span>
+              <select id="file-select" disabled><option>No file</option></select>
+            </div>
+            <div class="view-toggle">
+              <button class="view-btn active" id="view-code">Source</button>
+              <button class="view-btn" id="view-graph">Call graph</button>
+            </div>
+            <div class="viewer-meta" id="viewer-meta">—</div>
+          </div>
+          <div class="code-scroll" id="code-scroll">
+            <div class="code-empty">
+              <div class="terminal-mark">&gt;_</div>
+              <div>Source and highlighted spans will appear here.</div>
+            </div>
+          </div>
+          <div class="graph-panel hidden" id="graph-panel">
+            <div class="graph-controls">
+              <button class="mini-btn" id="graph-zoom-out" title="Zoom out">−</button>
+              <button class="mini-btn" id="graph-zoom-in" title="Zoom in">+</button>
+              <button class="mini-btn" id="graph-reset">Reset</button>
+            </div>
+            <div class="code-empty hidden" id="graph-empty">
+              <div class="terminal-mark">◇</div>
+              <div>No call graph nodes for this file.</div>
+            </div>
+            <svg id="call-graph" xmlns="http://www.w3.org/2000/svg"></svg>
+            <div class="graph-hint">Scroll to zoom · drag to pan · click a node to jump to its first finding. Cyan nodes make external calls; red/yellow nodes contain findings.</div>
+          </div>
+          <div class="detail hidden" id="detail"></div>
+        </section>
+      </div>
+    </section>
+  </main>
+
+  <div class="toast" id="toast"></div>
+  <div class="modal hidden" id="report-modal">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <div class="panel-title">Client Audit Report</div>
+          <div class="panel-hint">Print-ready HTML preview · AI verdicts, patches and PoCs included</div>
+        </div>
+        <div class="modal-actions">
+          <button class="mini-btn" id="print-report">Print / PDF</button>
+          <button class="mini-btn" id="close-report">Close</button>
+        </div>
+      </div>
+      <iframe id="report-frame" title="SolGuard audit report"></iframe>
+    </div>
+  </div>
+  <footer class="footer">SolGuard Studio · local-first semantic security · no telemetry</footer>
+
+  <script src="/app.js"></script>
+</body>
+</html>

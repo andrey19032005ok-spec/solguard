@@ -1,0 +1,29 @@
+name: SolGuard Security Scan
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  solguard:
+    name: Semantic Solidity audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: SolGuard
+        uses: ./
+        with:
+          path: .
+          profile: default
+          fail_on: high
+          sarif_file: solguard.sarif
+          # The repository may not have a release while developing; consumers
+          # normally leave this false and download the release binary.
+          build_from_source: true

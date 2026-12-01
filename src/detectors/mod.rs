@@ -1,0 +1,65 @@
+//! Detector registry.
+
+mod arbitrary_from_erc20;
+mod divide_before_multiply;
+mod donation_attack;
+mod erc4626_inflation;
+mod missing_slippage;
+mod msg_value_loop;
+mod reentrancy;
+mod stale_oracle;
+mod storage_collision_upgradeable;
+mod transient_storage;
+mod tx_origin;
+mod unchecked_call;
+mod unchecked_erc20;
+mod unprotected_call;
+mod unprotected_initializer;
+mod unsafe_ecrecover;
+mod weak_randomness;
+
+use crate::detector::Detector;
+
+pub use arbitrary_from_erc20::ArbitraryFromErc20Detector;
+pub use divide_before_multiply::DivideBeforeMultiplyDetector;
+pub use donation_attack::DonationAttackDetector;
+pub use erc4626_inflation::Erc4626InflationDetector;
+pub use missing_slippage::MissingSlippageDetector;
+pub use msg_value_loop::MsgValueInLoopDetector;
+pub use reentrancy::ReentrancyDetector;
+pub use stale_oracle::StaleOraclePriceDetector;
+pub use storage_collision_upgradeable::StorageCollisionUpgradeableDetector;
+pub use transient_storage::TransientStorageNotClearedDetector;
+pub use tx_origin::TxOriginDetector;
+pub use unchecked_call::UncheckedCallDetector;
+pub use unchecked_erc20::UncheckedErc20Detector;
+pub use unprotected_call::UnprotectedCallDetector;
+pub use unprotected_initializer::UnprotectedInitializerDetector;
+pub use unsafe_ecrecover::UnsafeEcrecoverDetector;
+pub use weak_randomness::WeakRandomnessDetector;
+
+/// All detectors enabled by the scanner.
+///
+/// Adding a detector is a one-line change: implement [`Detector`] and push an
+/// instance here.
+pub fn default_detectors() -> Vec<Box<dyn Detector>> {
+    vec![
+        Box::new(TxOriginDetector),
+        Box::new(UncheckedCallDetector),
+        Box::new(ReentrancyDetector),
+        Box::new(UnprotectedCallDetector),
+        Box::new(MsgValueInLoopDetector),
+        Box::new(DivideBeforeMultiplyDetector),
+        Box::new(UncheckedErc20Detector),
+        Box::new(WeakRandomnessDetector),
+        Box::new(DonationAttackDetector),
+        Box::new(UnsafeEcrecoverDetector),
+        Box::new(UnprotectedInitializerDetector),
+        Box::new(MissingSlippageDetector),
+        Box::new(StaleOraclePriceDetector),
+        Box::new(ArbitraryFromErc20Detector),
+        Box::new(StorageCollisionUpgradeableDetector),
+        Box::new(TransientStorageNotClearedDetector),
+        Box::new(Erc4626InflationDetector),
+    ]
+}

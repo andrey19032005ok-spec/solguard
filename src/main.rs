@@ -1,0 +1,314 @@
+mod ai;
+mod ast;
+mod config;
+mod detector;
+mod detectors;
+mod engine;
+mod lsp;
+mod onchain;
+mod reporter;
+mod sema;
+mod server;
+mod source;
+mod vsix;
+mod workspace;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::Duration;
+
+use anyhow::Result;
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use colored::Colorize;
+
+use crate::ai::AiOptions;
+use crate::config::Profile;
+use crate::detector::{Confidence, Severity};
+use crate::engine::{ScanConfig, ScanOutput};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "analyzer",
+    bin_name = "analyzer",
+    version,
+    about = "Semantic Solidity auditor, on-chain scanner and interactive studio",
+    after_help = "Examples:\n  analyzer scan test.sol\n  analyzer scan . --format json\n  analyzer scan . --include-libs --include-tests\n  analyzer scan . --fail-on high\n  analyzer scan-address 0x... --chain base\n  analyzer serve --port 8080\n  analyzer package-vsix"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Scan a Solidity file or a Foundry/Hardhat workspace
+    Scan(ScanArgs),
+    /// Fetch a verified contract from Sourcify/Etherscan and scan it
+    ScanAddress(ScanAddressArgs),
+    /// Start SolGuard Studio (local web UI)
+    Serve(ServeArgs),
+    /// Start the JSON-RPC Language Server on stdin/stdout
+    Lsp,
+    /// Build a VSIX package for the VS Code extension
+    PackageVsix(PackageVsixArgs),
+}
+
+#[derive(Debug, Args)]
+struct ScanArgs {
+    /// Path to a .sol file or a project directory
+    #[arg(value_name = "PATH")]
+    path: PathBuf,
+
+    /// Include lib/ and node_modules/ Solidity files in the report
+    #[arg(long)]
+    include_libs: bool,
+
+    /// Include test/ and script/ files (*.t.sol, *.s.sol) in the report
+    #[arg(long)]
+    include_tests: bool,
+
+    #[command(flatten)]
+    common: CommonScanArgs,
+}
+
+#[derive(Debug, Args)]
+struct ScanAddressArgs {
+    /// Verified contract address (0x...)
+    #[arg(value_name = "ADDRESS")]
+    address: String,
+
+    /// Chain id or alias: ethereum/1, arbitrum/42161, base/8453, bsc/56, optimism/10, polygon/137
+    #[arg(long, default_value = "1")]
+    chain: String,
+
+    #[command(flatten)]
+    common: CommonScanArgs,
+}
+
+#[derive(Debug, Args)]
+struct ServeArgs {
+    /// Local HTTP port for SolGuard Studio
+    #[arg(long, default_value_t = 8080)]
+    port: u16,
+}
+
+#[derive(Debug, Args)]
+struct PackageVsixArgs {
+    /// Directory containing the VS Code extension manifest and payload
+    #[arg(long, default_value = "editors/vscode")]
+    source: PathBuf,
+
+    /// Output path (defaults to solguard-<version>.vsix)
+    #[arg(long)]
+    output: Option<PathBuf>,
+}
+
+#[derive(Debug, Args, Clone)]
+struct CommonScanArgs {
+    /// Output format
+    #[arg(short, long, value_enum, default_value = "pretty")]
+    format: OutputFormat,
+
+    /// Only report findings at or above this severity (overrides solguard.toml)
+    #[arg(long, value_enum)]
+    min_severity: Option<Severity>,
+
+    /// Only report findings at or above this confidence
+    #[arg(long, value_enum)]
+    min_confidence: Option<Confidence>,
+
+    /// Built-in preset: ci (high/high), default (medium/medium), audit (low/low)
+    #[arg(long, value_enum)]
+    profile: Option<Profile>,
+
+    /// Exit with code 1 only for findings at or above this severity
+    #[arg(long, value_enum)]
+    fail_on: Option<FailOn>,
+
+    /// Suppress findings recorded in an existing baseline file
+    #[arg(long, value_name = "FILE")]
+    baseline: Option<PathBuf>,
+
+    /// Save all current findings as a baseline file
+    #[arg(long, value_name = "FILE")]
+    save_baseline: Option<PathBuf>,
+
+    /// Verify each finding with the DeepSeek API
+    #[arg(long)]
+    ai_verify: bool,
+
+    /// Ask the model to hunt for complex economic/logic bugs
+    #[arg(long)]
+    ai_deep: bool,
+
+    /// Generate unified-diff patches for findings
+    #[arg(long)]
+    ai_fix: bool,
+
+    /// Generate Foundry exploit tests for Critical/High findings
+    #[arg(long)]
+    ai_poc: bool,
+
+    /// DeepSeek model name
+    #[arg(long, default_value = "deepseek-chat")]
+    ai_model: String,
+
+    /// Show findings rejected by AI verification
+    #[arg(long)]
+    show_filtered: bool,
+
+    /// Ignore cached AI responses and refresh them
+    #[arg(long)]
+    no_ai_cache: bool,
+}
+
+impl CommonScanArgs {
+    fn config(&self, include_libs: bool, include_tests: bool) -> ScanConfig {
+        ScanConfig {
+            min_severity: self.min_severity,
+            min_confidence: self.min_confidence,
+            profile: self.profile,
+            include_libs,
+            include_tests,
+            baseline: self.baseline.clone(),
+            save_baseline: self.save_baseline.clone(),
+            ai: AiOptions {
+                verify: self.ai_verify,
+                deep: self.ai_deep,
+                fix: self.ai_fix,
+                poc: self.ai_poc,
+                model: self.ai_model.clone(),
+                show_filtered: self.show_filtered,
+                cache: !self.no_ai_cache,
+                cache_root: None,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum OutputFormat {
+    Pretty,
+    Json,
+    Sarif,
+    Markdown,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum FailOn {
+    None,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl FailOn {
+    fn severity(self) -> Option<Severity> {
+        match self {
+            Self::None => None,
+            Self::Low => Some(Severity::Low),
+            Self::Medium => Some(Severity::Medium),
+            Self::High => Some(Severity::High),
+            Self::Critical => Some(Severity::Critical),
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+
+    match run(cli) {
+        Ok(code) => code,
+        Err(error) => {
+            eprintln!("{} {error:#}", "error:".red().bold());
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<ExitCode> {
+    match cli.command {
+        Command::Scan(args) => {
+            let target = args.path.display().to_string();
+            let config = args.common.config(args.include_libs, args.include_tests);
+            let output = engine::scan_workspace(&args.path, &config)?;
+            finish(
+                output,
+                args.common.format,
+                Some(target),
+                args.common.fail_on,
+            )
+        }
+        Command::ScanAddress(args) => {
+            let config = args.common.config(true, true);
+            let scan = onchain::scan_address(&args.address, &args.chain, &config)?;
+            let target = format!(
+                "{} on chain {} via {}",
+                scan.address, scan.chain_id, scan.source
+            );
+            eprintln!(
+                "{} {} on chain {} via {}",
+                "onchain".bold().cyan(),
+                scan.address,
+                scan.chain_id,
+                scan.source
+            );
+            finish(
+                scan.output,
+                args.common.format,
+                Some(target),
+                args.common.fail_on,
+            )
+        }
+        Command::Serve(args) => server::run(args.port).map(|()| ExitCode::SUCCESS),
+        Command::Lsp => lsp::run().map(|()| ExitCode::SUCCESS),
+        Command::PackageVsix(args) => {
+            let path = vsix::package(&args.source, args.output.as_deref())?;
+            println!("{}", path.display());
+            Ok(ExitCode::SUCCESS)
+        }
+    }
+}
+
+fn finish(
+    output: ScanOutput,
+    format: OutputFormat,
+    target: Option<String>,
+    fail_on: Option<FailOn>,
+) -> Result<ExitCode> {
+    let profile = output.profile;
+    let summary = output.summary;
+    let elapsed = Duration::from_secs_f64(output.elapsed_ms / 1000.0);
+
+    match format {
+        OutputFormat::Pretty => {
+            reporter::print_pretty(&output.scanned, &summary, &output.detectors, elapsed)?
+        }
+        OutputFormat::Json => reporter::print_json(&output.scanned, &summary)?,
+        OutputFormat::Sarif => {
+            reporter::print_sarif(&output.scanned, &output.detectors, &output.root)?
+        }
+        OutputFormat::Markdown => reporter::print_markdown(
+            &output.scanned,
+            &summary,
+            elapsed,
+            target.as_deref(),
+            Some(&output.root),
+        )?,
+    }
+
+    let fail = match fail_on.or_else(|| (profile == Profile::Ci).then_some(FailOn::High)) {
+        None => summary.total > 0,
+        Some(FailOn::None) => false,
+        Some(flag) => flag
+            .severity()
+            .is_some_and(|severity| summary.has_at_least(severity)),
+    };
+
+    Ok(if fail {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
+}

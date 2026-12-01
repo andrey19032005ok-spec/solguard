@@ -1,0 +1,2 @@
+# Resolved by the workspace remapping parser.
+@local/=lib/local/

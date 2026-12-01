@@ -1,0 +1,119 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            toolchain: stable
+          - os: windows-latest
+            target: x86_64-pc-windows-gnu
+            toolchain: stable-x86_64-pc-windows-gnu
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            toolchain: stable
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            toolchain: stable
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Verify tag matches Cargo version
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+          test "v${VERSION}" = "${GITHUB_REF_NAME}"
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ matrix.toolchain }}
+          targets: ${{ matrix.target }}
+
+      - name: Install musl tools
+        if: matrix.target == 'x86_64-unknown-linux-musl'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - name: Build release binary
+        shell: bash
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          set -euo pipefail
+          cargo +${{ matrix.toolchain }} build --release --locked --target ${{ matrix.target }}
+
+      - name: Package archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p dist
+          BIN="target/${{ matrix.target }}/release/analyzer"
+          if [ -f "${BIN}.exe" ]; then BIN="${BIN}.exe"; fi
+          ARCHIVE="solguard-${VERSION}-${{ matrix.target }}.tar.gz"
+          tar -czf "dist/${ARCHIVE}" -C "$(dirname "$BIN")" "$(basename "$BIN")"
+          ls -lh "dist/${ARCHIVE}"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: solguard-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: publish release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Download binaries
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Package VSIX and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}"
+          mkdir -p "${RUNNER_TEMP}/solguard-bin"
+          tar -xzf "dist/solguard-${VERSION}-x86_64-unknown-linux-musl.tar.gz" \
+            -C "${RUNNER_TEMP}/solguard-bin"
+          chmod +x "${RUNNER_TEMP}/solguard-bin/analyzer"
+          "${RUNNER_TEMP}/solguard-bin/analyzer" package-vsix \
+            --source editors/vscode \
+            --output "dist/solguard-${VERSION}.vsix"
+          cd dist
+          sha256sum solguard-* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: RELEASE_NOTES_${{ github.ref_name }}.md
+          files: |
+            dist/*.tar.gz
+            dist/*.vsix
+            dist/SHA256SUMS
