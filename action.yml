@@ -65,11 +65,11 @@ runs:
         REPO="${INPUT_REPO:-${ACTION_REPO:-$GITHUB_REPOSITORY}}"
         VERSION="$INPUT_VERSION"
         if [ "$VERSION" = "latest" ]; then
-          TAG=$(curl -fsSL --retry 3 \
+          RELEASE_JSON=$(curl -fsSL --retry 3 \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${GH_TOKEN}" \
-            "https://api.github.com/repos/${REPO}/releases/latest" \
-            | grep -m1 '"tag_name"' | cut -d '"' -f4)
+            "https://api.github.com/repos/${REPO}/releases/latest")
+          TAG=$(printf '%s\n' "$RELEASE_JSON" | grep -m1 '"tag_name"' | cut -d '"' -f4)
         else
           TAG="$VERSION"
           case "$TAG" in
@@ -96,29 +96,29 @@ runs:
 
         ARCHIVE="solguard-${VERSION_NO_V}-${TARGET}.tar.gz"
         BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
-        TMP="${RUNNER_TEMP}/solguard-download"
-        rm -rf "$TMP"
-        mkdir -p "$TMP" "${RUNNER_TEMP}/solguard-bin"
+        DOWNLOAD_DIR="${RUNNER_TEMP}/solguard-download"
+        rm -rf "$DOWNLOAD_DIR"
+        mkdir -p "$DOWNLOAD_DIR" "${RUNNER_TEMP}/solguard-bin"
 
-        curl -fsSL --retry 3 "${BASE_URL}/SHA256SUMS" -o "${TMP}/SHA256SUMS"
-        EXPECTED=$(awk -v name="$ARCHIVE" '$2 == name || $2 == "*" name { print $1; exit }' "${TMP}/SHA256SUMS")
+        curl -fsSL --retry 3 --output "${DOWNLOAD_DIR}/SHA256SUMS" "${BASE_URL}/SHA256SUMS"
+        EXPECTED=$(awk -v name="$ARCHIVE" '$2 == name || $2 == "*" name { print $1; exit }' "${DOWNLOAD_DIR}/SHA256SUMS")
         if [ -z "$EXPECTED" ]; then
           echo "::error::SHA256SUMS does not contain ${ARCHIVE}"
           exit 1
         fi
-        curl -fsSL --retry 3 "${BASE_URL}/${ARCHIVE}" -o "${TMP}/${ARCHIVE}"
+        curl -fsSL --retry 3 --output "${DOWNLOAD_DIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
 
         if command -v sha256sum >/dev/null 2>&1; then
-          ACTUAL=$(sha256sum "${TMP}/${ARCHIVE}" | awk '{print $1}')
+          ACTUAL=$(sha256sum "${DOWNLOAD_DIR}/${ARCHIVE}" | awk '{print $1}')
         else
-          ACTUAL=$(shasum -a 256 "${TMP}/${ARCHIVE}" | awk '{print $1}')
+          ACTUAL=$(shasum -a 256 "${DOWNLOAD_DIR}/${ARCHIVE}" | awk '{print $1}')
         fi
         if [ "$ACTUAL" != "$EXPECTED" ]; then
           echo "::error::SHA-256 mismatch for ${ARCHIVE}"
           exit 1
         fi
 
-        tar -xzf "${TMP}/${ARCHIVE}" -C "${RUNNER_TEMP}/solguard-bin"
+        tar -xzf "${DOWNLOAD_DIR}/${ARCHIVE}" -C "${RUNNER_TEMP}/solguard-bin"
         BIN="${RUNNER_TEMP}/solguard-bin/analyzer"
         if [ -f "${BIN}.exe" ]; then BIN="${BIN}.exe"; fi
         if [ ! -f "$BIN" ]; then
