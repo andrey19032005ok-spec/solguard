@@ -1,5 +1,6 @@
 //! Local SolGuard Studio HTTP server (100% Rust, embedded UI).
 
+use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::PathBuf;
 
@@ -12,7 +13,8 @@ use crate::ai::{self, AiOptions};
 use crate::detector::{Finding, Severity};
 use crate::engine::{self, ScanConfig, ScanOutput};
 use crate::onchain;
-use crate::reporter;
+use crate::reporter::{self, ScannedFile};
+use crate::source;
 
 const INDEX_HTML: &str = include_str!("ui/index.html");
 const STYLES_CSS: &str = include_str!("ui/styles.css");
@@ -270,7 +272,7 @@ fn web_report(output: &ScanOutput, meta: Value) -> Value {
                 .flat_map(|(from, targets)| {
                     targets
                         .iter()
-                        .map(move |to| json!({ "from": from, "to": to }))
+                        .map(move |to| json!({ "from": from, "to": to, "kind": "internal" }))
                 })
                 .collect::<Vec<_>>();
             json!({
@@ -308,10 +310,172 @@ fn web_report(output: &ScanOutput, meta: Value) -> Value {
         "files": files,
         "findings": findings,
         "call_graph": call_graph,
+        "workspace_graph": workspace_graph(&output.scanned),
         "sarif": sarif,
         "markdown": markdown,
         "report_html": report_html,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Workspace graph (internal + cross-contract + external edges)
+// ---------------------------------------------------------------------------
+
+fn function_line(file: &ScannedFile, function: &crate::sema::FunctionInfo) -> usize {
+    source::loc_span(function.loc)
+        .map(|(start, _)| source::line_column(&file.source, start).0)
+        .unwrap_or(0)
+}
+
+fn workspace_graph(files: &[ScannedFile]) -> Value {
+    let mut nodes = Vec::<Value>::new();
+    let mut edges = Vec::<Value>::new();
+    let mut node_ids = HashMap::<(PathBuf, usize), String>::new();
+    let mut by_function = HashMap::<(PathBuf, String, usize), String>::new();
+    let mut known = HashSet::<String>::new();
+    let mut edge_keys = HashSet::<String>::new();
+
+    for file in files {
+        for (index, function) in file.context.functions.iter().enumerate() {
+            let id = format!("{}#{}", file.path.display(), index);
+            let line = function_line(file, function);
+            node_ids.insert((file.path.clone(), index), id.clone());
+            by_function.insert((file.path.clone(), function.name.clone(), line), id.clone());
+            known.insert(id.clone());
+            let function_findings = file
+                .findings
+                .iter()
+                .filter(|finding| finding.function.as_deref() == Some(function.name.as_str()))
+                .collect::<Vec<_>>();
+            let max_severity = function_findings
+                .iter()
+                .map(|finding| finding.severity)
+                .max();
+            nodes.push(json!({
+                "id": id,
+                "name": function.name,
+                "label": function.display_name,
+                "contract": function.contract_name,
+                "file": file.path.display().to_string(),
+                "line": line,
+                "inherited": function.inherited,
+                "external": !function.external_calls.is_empty(),
+                "issues": function_findings.len(),
+                "max_severity": max_severity.map(|severity| severity.to_string().to_ascii_lowercase()),
+                "kind": "function",
+            }));
+        }
+    }
+
+    for file in files {
+        for (index, function) in file.context.functions.iter().enumerate() {
+            let Some(from) = node_ids.get(&(file.path.clone(), index)).cloned() else {
+                continue;
+            };
+
+            for target in file.context.call_graph.callees(index) {
+                let Some(to) = node_ids.get(&(file.path.clone(), *target)).cloned() else {
+                    continue;
+                };
+                let key = format!("{from}|{to}|internal");
+                if edge_keys.insert(key) {
+                    edges.push(json!({ "from": from, "to": to, "kind": "internal" }));
+                }
+            }
+
+            let mut cross_starts = HashSet::new();
+            for call in &function.cross_contract_calls {
+                if let Some((start, _)) = source::loc_span(call.loc) {
+                    cross_starts.insert(start);
+                }
+                let target = by_function
+                    .get(&(
+                        call.target_file.clone(),
+                        call.target_function.clone(),
+                        call.target_line,
+                    ))
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let id = format!(
+                            "cross:{}#{}#{}",
+                            call.target_file.display(),
+                            call.target_function,
+                            call.target_line
+                        );
+                        if known.insert(id.clone()) {
+                            nodes.push(json!({
+                                "id": id,
+                                "name": call.target_function,
+                                "label": format!("{}.{}", call.target_contract, call.target_function),
+                                "contract": call.target_contract,
+                                "file": call.target_file.display().to_string(),
+                                "line": call.target_line,
+                                "inherited": false,
+                                "external": false,
+                                "issues": 0,
+                                "max_severity": null,
+                                "kind": "cross_target",
+                            }));
+                        }
+                        id
+                    });
+                let key = format!("{from}|{target}|cross_contract|{}", call.method);
+                if edge_keys.insert(key) {
+                    edges.push(json!({
+                        "from": from,
+                        "to": target,
+                        "kind": "cross_contract",
+                        "method": call.method,
+                        "resolution": match call.resolution {
+                            crate::sema::CrossContractResolution::DirectType => "direct_type",
+                            crate::sema::CrossContractResolution::UniqueImplementor => "unique_implementor",
+                            crate::sema::CrossContractResolution::Factory => "factory",
+                        },
+                    }));
+                }
+            }
+
+            for call in &function.external_calls {
+                let start = source::loc_span(call.loc).map(|(start, _)| start);
+                if start.is_some_and(|start| cross_starts.contains(&start)) {
+                    continue;
+                }
+                let id = format!(
+                    "external:{}#{}#{}#{}",
+                    file.path.display(),
+                    index,
+                    call.method,
+                    start.unwrap_or(0)
+                );
+                if known.insert(id.clone()) {
+                    nodes.push(json!({
+                        "id": id,
+                        "name": call.method,
+                        "label": format!("{} (external)", call.method),
+                        "contract": "external",
+                        "file": "",
+                        "line": 0,
+                        "inherited": false,
+                        "external": true,
+                        "issues": 0,
+                        "max_severity": null,
+                        "kind": "external",
+                    }));
+                }
+                let key = format!("{from}|{id}|external|{}", call.method);
+                if edge_keys.insert(key) {
+                    edges.push(json!({
+                        "from": from,
+                        "to": id,
+                        "kind": "external",
+                        "method": call.method,
+                    }));
+                }
+            }
+        }
+    }
+
+    json!({ "nodes": nodes, "edges": edges })
 }
 
 // ---------------------------------------------------------------------------

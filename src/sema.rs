@@ -12,7 +12,8 @@
 #![allow(dead_code)]
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use solang_parser::pt::{
     Base, CatchClause, CodeLocation, Comment, ContractPart, ContractTy, Expression,
@@ -215,6 +216,9 @@ pub struct FunctionInfo {
     pub external_calls: Vec<ExternalCallInfo>,
     pub internal_calls: Vec<InternalCallInfo>,
     pub selfdestruct_calls: Vec<SelfdestructInfo>,
+    /// Calls resolved to a concrete function in another contract by the
+    /// project-wide [`WorkspaceIndex`].
+    pub cross_contract_calls: Vec<CrossContractCall>,
 
     pub has_auth_check: bool,
     pub auth_check_locs: Vec<Loc>,
@@ -303,6 +307,179 @@ impl CallGraph {
             .get(function)
             .map(Vec::as_slice)
             .unwrap_or(&[])
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Workspace-wide cross-contract index
+// ---------------------------------------------------------------------------
+
+pub type ContractId = usize;
+pub type FuncId = usize;
+
+/// How a receiver was resolved to a concrete workspace contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CrossContractResolution {
+    /// The receiver has a concrete contract type, or was cast to one.
+    DirectType,
+    /// The receiver is an interface/abstract type with exactly one concrete
+    /// implementor in the reportable workspace.
+    UniqueImplementor,
+    /// The receiver came from `new Vault(...)`.
+    Factory,
+}
+
+/// One resolved `receiver.fn(...)` call that crosses a contract boundary.
+#[derive(Debug, Clone)]
+pub struct CrossContractCall {
+    pub method: String,
+    pub loc: Loc,
+    pub target_contract: String,
+    pub target_contract_id: ContractId,
+    pub target_function: String,
+    pub target_function_id: FuncId,
+    pub target_file: PathBuf,
+    pub target_line: usize,
+    pub resolution: CrossContractResolution,
+}
+
+#[derive(Debug, Clone)]
+pub struct IndexedContract {
+    pub id: ContractId,
+    pub name: String,
+    pub file: PathBuf,
+    pub kind: ContractKind,
+    pub loc: Loc,
+    pub bases: Vec<String>,
+    pub ancestors: Vec<ContractId>,
+    pub functions: Vec<FuncId>,
+    /// `(state variable name, rendered type)` including inherited variables.
+    pub state_variables: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct IndexedFunction {
+    pub id: FuncId,
+    pub contract: ContractId,
+    pub name: String,
+    pub display_name: String,
+    pub file: PathBuf,
+    pub loc: Loc,
+    pub line: usize,
+    pub param_count: usize,
+    pub direct_writes: BTreeSet<String>,
+    pub direct_external_calls: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GraphEdgeKind {
+    Internal,
+    CrossContract,
+    External,
+}
+
+#[derive(Debug, Clone)]
+pub struct IndexedEdge {
+    pub from: FuncId,
+    pub to: FuncId,
+    pub kind: GraphEdgeKind,
+    pub method: Option<String>,
+    pub resolution: Option<CrossContractResolution>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct TransitiveEffects {
+    pub writes: BTreeSet<String>,
+    pub external_calls: usize,
+}
+
+/// Project-wide contract/function index built once before detectors run.
+#[derive(Debug, Clone, Default)]
+pub struct WorkspaceIndex {
+    /// Concrete, non-interface, non-abstract contracts by name.
+    pub contracts: HashMap<String, ContractId>,
+    /// Interface/abstract/base name -> transitive concrete implementors.
+    pub implementors: HashMap<String, Vec<ContractId>>,
+    pub indexed_contracts: Vec<IndexedContract>,
+    pub indexed_functions: Vec<IndexedFunction>,
+    pub edges: Vec<IndexedEdge>,
+    /// `(contract, function name, parameter count)` -> function id.
+    pub(crate) function_lookup: HashMap<(ContractId, String, usize), FuncId>,
+    /// Source file + function definition start -> resolved calls.
+    edges_by_source: HashMap<(PathBuf, usize), Vec<CrossContractCall>>,
+}
+
+impl WorkspaceIndex {
+    pub fn contract(&self, id: ContractId) -> Option<&IndexedContract> {
+        self.indexed_contracts.get(id)
+    }
+
+    pub fn function(&self, id: FuncId) -> Option<&IndexedFunction> {
+        self.indexed_functions.get(id)
+    }
+
+    pub fn edges_for(&self, file: &Path, function: Loc) -> &[CrossContractCall] {
+        let Some((start, _)) = source::loc_span(function) else {
+            return &[];
+        };
+        self.edges_by_source
+            .get(&(file.to_path_buf(), start))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub fn register_edge(
+        &mut self,
+        file: &Path,
+        function: Loc,
+        call: CrossContractCall,
+        indexed: IndexedEdge,
+    ) {
+        let Some((start, _)) = source::loc_span(function) else {
+            return;
+        };
+        let entry = self
+            .edges_by_source
+            .entry((file.to_path_buf(), start))
+            .or_default();
+        if entry.iter().any(|existing| {
+            existing.method == call.method
+                && existing.target_function_id == call.target_function_id
+                && source::loc_span(existing.loc).map(|(start, _)| start)
+                    == source::loc_span(call.loc).map(|(start, _)| start)
+        }) {
+            return;
+        }
+        entry.push(call);
+        self.edges.push(indexed);
+    }
+
+    /// Cycle-safe transitive effects. `visited` is keyed by
+    /// `(ContractId, FuncId)` so Pool -> Hook -> Pool terminates.
+    pub fn transitive_effects(&self, start: FuncId) -> TransitiveEffects {
+        let mut effects = TransitiveEffects::default();
+        let mut visited = HashSet::new();
+        let mut stack = vec![start];
+
+        while let Some(function_id) = stack.pop() {
+            let Some(function) = self.function(function_id) else {
+                continue;
+            };
+            if !visited.insert((function.contract, function_id)) {
+                continue;
+            }
+            effects
+                .writes
+                .extend(function.direct_writes.iter().cloned());
+            effects.external_calls += function.direct_external_calls;
+            for edge in self.edges.iter().filter(|edge| edge.from == function_id) {
+                if edge.kind != GraphEdgeKind::External {
+                    stack.push(edge.to);
+                }
+            }
+        }
+
+        effects
     }
 }
 
@@ -456,6 +633,7 @@ pub struct AnalysisContext {
     pub state_variables: Vec<StateVariableInfo>,
     pub functions: Vec<FunctionInfo>,
     pub call_graph: CallGraph,
+    pub workspace_index: Option<Arc<WorkspaceIndex>>,
     suppressions: Vec<Suppression>,
     external_env: ExternalCallEnvironment,
 }
@@ -489,11 +667,12 @@ impl AnalysisContext {
             comments,
             inherited,
             ExternalCallEnvironment::default(),
+            None,
         )
     }
 
     /// Full workspace constructor: inheritance plus cross-file library/using
-    /// information.
+    /// information and the project-wide cross-contract index.
     pub fn new_with_environment(
         path: PathBuf,
         source: String,
@@ -501,6 +680,7 @@ impl AnalysisContext {
         comments: Vec<Comment>,
         inherited: HashMap<String, InheritedContract>,
         workspace_env: ExternalCallEnvironment,
+        workspace_index: Option<Arc<WorkspaceIndex>>,
     ) -> Self {
         let suppressions = collect_suppressions(&source, &comments);
         let mut external_env =
@@ -514,11 +694,13 @@ impl AnalysisContext {
             state_variables: Vec::new(),
             functions: Vec::new(),
             call_graph: CallGraph::default(),
+            workspace_index,
             suppressions,
             external_env,
         };
 
         context.collect_declarations(&inherited);
+        context.attach_cross_contract_calls();
         context.analyze_function_bodies();
         context.apply_modifier_effects();
         context.build_call_graph();
@@ -723,6 +905,18 @@ impl AnalysisContext {
     // -----------------------------------------------------------------------
     // Pass 2: per-function body semantics
     // -----------------------------------------------------------------------
+
+    fn attach_cross_contract_calls(&mut self) {
+        let Some(index) = self.workspace_index.clone() else {
+            return;
+        };
+        for function in &mut self.functions {
+            if function.inherited {
+                continue;
+            }
+            function.cross_contract_calls = index.edges_for(&self.path, function.loc).to_vec();
+        }
+    }
 
     fn analyze_function_bodies(&mut self) {
         let signatures = self
@@ -945,6 +1139,15 @@ impl AnalysisContext {
                     .unwrap_or(usize::MAX)
             });
             yul_tstore_locs.dedup();
+
+            // Cross-contract effects are merged with the same cycle-safe
+            // visited set used by the index traversal.
+            if let Some(workspace) = &self.workspace_index {
+                for call in &self.functions[index].cross_contract_calls {
+                    let effects = workspace.transitive_effects(call.target_function_id);
+                    writes.extend(effects.writes);
+                }
+            }
 
             let function = &mut self.functions[index];
             function.transitive_writes = writes;
@@ -1818,6 +2021,7 @@ fn function_info(
         external_calls: Vec::new(),
         internal_calls: Vec::new(),
         selfdestruct_calls: Vec::new(),
+        cross_contract_calls: Vec::new(),
         has_auth_check: has_auth_modifier,
         auth_check_locs: Vec::new(),
         has_non_reentrant,
@@ -2423,7 +2627,7 @@ fn looks_like_auth_name(name: &str) -> bool {
         .any(|needle| normalized.contains(needle))
 }
 
-fn render_type(expression: &Expression) -> String {
+pub(crate) fn render_type(expression: &Expression) -> String {
     match expression {
         Expression::Type(_, ty) => render_type_kind(ty),
         Expression::Variable(identifier) => identifier.name.clone(),

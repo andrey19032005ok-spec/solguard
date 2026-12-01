@@ -40,6 +40,7 @@ const state = {
   report: null,
   selected: null,
   filePath: null,
+  targetLine: 0,
   mode: "paste",
   view: "code",
   filter: { severity: "all", confidence: "all", rule: "all", query: "" },
@@ -282,6 +283,7 @@ function renderFileSelect() {
 
 $("file-select").addEventListener("change", (event) => {
   state.filePath = event.target.value;
+  state.targetLine = 0;
   const first = filteredFindings().find((finding) => findFile(finding)?.path === state.filePath);
   if (first) {
     state.selected = first;
@@ -313,8 +315,11 @@ function applyView() {
 function renderGraph() {
   const svg = $("call-graph");
   const empty = $("graph-empty");
-  const graph = state.report?.call_graph?.find((item) => item.file === state.filePath)
-    || state.report?.call_graph?.[0];
+  const workspaceGraph = state.report?.workspace_graph;
+  const graph = workspaceGraph?.nodes?.length
+    ? workspaceGraph
+    : (state.report?.call_graph?.find((item) => item.file === state.filePath)
+      || state.report?.call_graph?.[0]);
   if (!graph?.nodes?.length) {
     svg.innerHTML = "";
     graphView.key = null;
@@ -323,8 +328,9 @@ function renderGraph() {
     return;
   }
   empty.classList.add("hidden");
-  if (graphView.key !== graph.file) {
-    graphView.key = graph.file;
+  const graphKey = workspaceGraph?.nodes?.length ? "workspace" : graph.file;
+  if (graphView.key !== graphKey) {
+    graphView.key = graphKey;
     resetGraphView();
   }
 
@@ -380,18 +386,18 @@ function renderGraph() {
     const y1 = from.y + nodeHeight / 2;
     const x2 = to.x;
     const y2 = to.y + nodeHeight / 2;
-    return `<path class="edge" marker-end="url(#arrow)" d="M ${x1} ${y1} C ${x1 + 46} ${y1}, ${x2 - 46} ${y2}, ${x2} ${y2}"/>`;
+    return `<path class="edge ${esc(edge.kind || "internal")}" marker-end="url(#arrow)" d="M ${x1} ${y1} C ${x1 + 46} ${y1}, ${x2 - 46} ${y2}, ${x2} ${y2}"/>`;
   }).join("");
 
   const nodeHtml = nodes.map((node) => {
     const position = positions.get(node.id);
     const severity = (node.max_severity || "").toLowerCase();
-    const classes = ["node", severity, node.external ? "external" : ""].filter(Boolean).join(" ");
+    const classes = ["node", severity, node.external ? "external" : "", node.kind === "cross_target" ? "cross-target" : ""].filter(Boolean).join(" ");
     const label = String(node.label || node.name || "?").replace(/^.*\./, "");
     const truncated = label.length > 23 ? `${label.slice(0, 22)}…` : label;
     const sub = node.inherited ? "inherited" : (node.contract || "");
     const count = node.issues > 0 ? `${node.issues} issue${node.issues > 1 ? "s" : ""}` : (node.external ? "external call" : "");
-    return `<g class="${classes}" data-node="${node.id}" data-name="${esc(node.name)}" data-file="${esc(graph.file)}">
+    return `<g class="${classes}" data-node="${node.id}" data-name="${esc(node.name)}" data-file="${esc(node.file || graph.file)}" data-line="${node.line || 0}" data-kind="${esc(node.kind || "function")}">
       <title>${esc(node.label || node.name)} · ${esc(count)}</title>
       <rect x="${position.x}" y="${position.y}" width="${nodeWidth}" height="${nodeHeight}" rx="8"/>
       <text x="${position.x + 12}" y="${position.y + 17}">${esc(truncated)}</text>
@@ -405,9 +411,26 @@ function renderGraph() {
   svg.querySelectorAll(".node").forEach((node) => {
     node.addEventListener("click", () => {
       if (graphView.suppressClick) return;
+      const kind = node.dataset.kind;
+      const file = node.dataset.file;
+      const line = Number(node.dataset.line) || 0;
+      if ((kind === "cross_target" || kind === "external") && file) {
+        const targetFile = state.report.files.find((item) => item.path === file);
+        if (!targetFile) {
+          toast(`Contract file is not in the report: ${file}`);
+          return;
+        }
+        state.filePath = file;
+        state.targetLine = line;
+        state.selected = null;
+        state.view = "code";
+        applyView();
+        renderCode();
+        return;
+      }
       const name = node.dataset.name;
       const target = state.report.findings.find((finding) =>
-        finding.function === name && findFile(finding)?.path === node.dataset.file
+        finding.function === name && findFile(finding)?.path === file
       );
       if (target) selectFinding(target);
     });
@@ -556,6 +579,7 @@ function renderFindings() {
 
 function selectFinding(finding) {
   state.selected = finding;
+  state.targetLine = 0;
   state.view = "code";
   const file = findFile(finding);
   if (file) state.filePath = file.path;
@@ -619,11 +643,16 @@ function renderCode() {
       offset = end;
     }
     if (!content) content = " ";
-    return `<div class="code-line" id="line-${lineNo}"><span class="line-no">${lineNo}</span><span class="line-code">${content}</span></div>`;
+    return `<div class="code-line${lineNo === state.targetLine ? " target-line" : ""}" id="line-${lineNo}"><span class="line-no">${lineNo}</span><span class="line-code">${content}</span></div>`;
   }).join("");
 
   container.innerHTML = html;
   $("viewer-meta").textContent = `${lines.length} lines · UTF-8 · ${file.path.split(/[\\/]/).pop()}`;
+  if (state.targetLine > 0) {
+    requestAnimationFrame(() => {
+      document.getElementById(`line-${state.targetLine}`)?.scrollIntoView({ block: "center" });
+    });
+  }
 }
 
 function rangeFor(span, className, title, primary) {

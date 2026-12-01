@@ -88,6 +88,105 @@ fn ai_action_verifies_selected_finding() {
     let _ = fs::remove_dir_all(&cache);
 }
 
+#[test]
+fn workspace_graph_exposes_cross_contract_and_external_edges() {
+    let dir = std::env::temp_dir().join(format!(
+        "solguard-server-cross-{}-{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("time")
+            .as_nanos()
+    ));
+    fs::create_dir_all(dir.join("src")).expect("project");
+    fs::write(
+        dir.join("src/Cross.sol"),
+        r#"pragma solidity ^0.8.20;
+interface IVault { function deposit(uint256 amount) external; }
+interface IERC20 { function transfer(address to, uint256 amount) external returns (bool); }
+contract Vault is IVault {
+    uint256 public total;
+    function deposit(uint256 amount) external { total += amount; }
+}
+contract Caller {
+    IVault public vault;
+    function viaState(uint256 amount) external { vault.deposit(amount); }
+    function opaque(IERC20 token, address to, uint256 amount) external {
+        token.transfer(to, amount);
+    }
+}
+"#,
+    )
+    .expect("source");
+
+    let port = free_port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_analyzer"))
+        .arg("serve")
+        .arg("--port")
+        .arg(port.to_string())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("start server");
+    let base = format!("http://127.0.0.1:{port}");
+    let mut ready = false;
+    for _ in 0..60 {
+        if ureq::get(&format!("{base}/api/health")).call().is_ok() {
+            ready = true;
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    assert!(ready, "server did not start");
+
+    let report: Value = ureq::post(&format!("{base}/api/scan/path"))
+        .send_json(json!({
+            "path": dir.to_string_lossy(),
+            "ai": { "verify": false }
+        }))
+        .expect("scan path")
+        .into_string()
+        .map(|body| serde_json::from_str(&body).expect("json"))
+        .expect("body");
+
+    let edges = report["workspace_graph"]["edges"]
+        .as_array()
+        .expect("workspace graph edges");
+    assert!(
+        edges
+            .iter()
+            .any(|edge| { edge["kind"] == "cross_contract" && edge["method"] == "deposit" }),
+        "{edges:?}"
+    );
+    assert!(
+        edges.iter().any(|edge| edge["kind"] == "external"),
+        "{edges:?}"
+    );
+
+    let nodes = report["workspace_graph"]["nodes"]
+        .as_array()
+        .expect("workspace graph nodes");
+    assert!(
+        nodes.iter().any(|node| {
+            node["contract"] == "Vault"
+                && node["file"]
+                    .as_str()
+                    .is_some_and(|file| file.ends_with("Cross.sol"))
+                && node["line"].as_u64().unwrap_or(0) > 0
+        }),
+        "{nodes:?}"
+    );
+    assert!(report["call_graph"][0]["edges"]
+        .as_array()
+        .expect("call graph edges")
+        .iter()
+        .all(|edge| edge["kind"] == "internal"));
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 fn spawn_ai_mock(content: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind ai mock");
     let address = listener.local_addr().expect("ai address");

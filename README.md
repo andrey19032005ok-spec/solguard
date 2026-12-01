@@ -3,8 +3,9 @@
 [![SolGuard Security Scan](https://github.com/andrey19032005ok-spec/solguard/actions/workflows/solguard-action.yml/badge.svg?branch=main)](https://github.com/andrey19032005ok-spec/solguard/actions/workflows/solguard-action.yml)
 
 Semantic static analyzer for Solidity, written in Rust. It parses source with
-`solang-parser` (no `solc` required), builds a per-file semantic model plus an
-intra-contract call graph, resolves Foundry/Hardhat imports and inheritance, and
+`solang-parser` (no `solc` required), builds a per-file semantic model plus a
+workspace-wide call graph with internal, cross-contract and external edges,
+resolves Foundry/Hardhat imports and inheritance, and
 reports findings with `ariadne`, JSON, SARIF v2.1.0, or client-ready Markdown.
 
 ## Field results (v0.4.0)
@@ -153,7 +154,8 @@ no CDN assets, npm steps, or OpenSSL dependencies. It provides:
 - severity, rule and text filters;
 - split-view source with red primary and yellow secondary highlights;
 - per-finding AI Verify / Generate Patch / Generate Foundry PoC actions;
-- interactive SVG call-graph tab with wheel zoom, drag pan and reset;
+- interactive SVG call-graph tab with wheel zoom, drag pan and reset, including
+  dashed cross-contract edges and click-through to the target contract line;
 - confidence filter (high/medium/low) and confidence badges;
 - JSON, SARIF and Markdown export plus a print-ready Audit Report preview;
 - REST endpoints `/api/scan/source`, `/api/scan/path`,
@@ -173,6 +175,12 @@ Consequences:
 - Local declarations override inherited ones.
 - Pure `using MathLib for uint256` calls such as `a.max(b)` are not external.
 - `SafeERC20.safeTransfer` is treated as a real external token interaction.
+- `WorkspaceIndex` resolves `receiver.fn(...)` to a concrete contract when the
+  receiver has a direct contract type, when it is an interface with exactly one
+  reportable implementor, or when it comes from `new Vault(...)`. Ambiguous
+  tokens such as `IERC20(token).transfer(...)` stay opaque external calls.
+- Cross-contract transitive effects use a `(ContractId, FuncId)` visited set, so
+  Pool → Hook → Pool cycles terminate.
 
 ## Yul / inline assembly
 

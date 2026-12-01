@@ -204,6 +204,9 @@ body::before {
 #call-graph { display: block; min-width: 100%; cursor: grab; touch-action: none; }
 #call-graph.dragging { cursor: grabbing; }
 #call-graph .edge { fill: none; stroke: rgba(125,141,163,.32); stroke-width: 1.4; }
+#call-graph .edge.cross_contract { stroke: rgba(167,139,250,.85); stroke-width: 1.8; stroke-dasharray: 7 5; }
+#call-graph .edge.external { stroke: rgba(72,229,255,.55); stroke-width: 1.2; stroke-dasharray: 2 5; }
+#call-graph .node.cross-target rect { stroke: rgba(167,139,250,.8); fill: rgba(167,139,250,.09); }
 #call-graph .node { cursor: pointer; }
 #call-graph .node rect { fill: #111d2a; stroke: #2b4058; stroke-width: 1.2; rx: 8; }
 #call-graph .node:hover rect { stroke: var(--cyan); }
@@ -224,6 +227,7 @@ body::before {
 .terminal-mark { font-size: 24px; color: rgba(72,229,255,.6); }
 .code-line { display: flex; min-height: 21px; font-family: var(--mono); font-size: 11.5px; line-height: 21px; }
 .code-line:hover { background: rgba(255,255,255,.02); }
+.code-line.target-line { background: rgba(167,139,250,.12); box-shadow: inset 2px 0 0 rgba(167,139,250,.75); }
 .line-no { flex: 0 0 52px; text-align: right; padding-right: 15px; color: #3e4d61; user-select: none; }
 .line-code { white-space: pre; padding-right: 30px; color: #b8c9db; }
 .mark-primary { background: rgba(255,77,109,.17); box-shadow: inset 0 -1px 0 rgba(255,77,109,.65); color: #ffd7de; border-radius: 2px; }

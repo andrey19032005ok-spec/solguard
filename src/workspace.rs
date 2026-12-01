@@ -8,16 +8,23 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{bail, Context, Result};
 use rayon::prelude::*;
 use solang_parser::pt::{
-    Comment, ContractPart, FunctionDefinition, Import, SourceUnit, SourceUnitPart,
-    VariableDefinition,
+    Comment, ContractPart, Expression, FunctionDefinition, FunctionTy, Import, Loc, SourceUnit,
+    SourceUnitPart, Statement, VariableDefinition,
 };
 use walkdir::WalkDir;
 
-use crate::sema::{AnalysisContext, ExternalCallEnvironment, InheritedContract, InheritedFunction};
+use crate::ast::{for_each_expr_child, for_each_statement, for_each_statement_expression};
+
+use crate::sema::{
+    render_type, AnalysisContext, ContractId, ContractKind, CrossContractCall,
+    CrossContractResolution, ExternalCallEnvironment, FuncId, GraphEdgeKind, IndexedContract,
+    IndexedEdge, IndexedFunction, InheritedContract, InheritedFunction, WorkspaceIndex,
+};
 use crate::source;
 
 const ALWAYS_SKIP_DIRS: &[&str] = &[".git", "target"];
@@ -102,6 +109,7 @@ pub struct Workspace {
     files: HashMap<PathBuf, WorkspaceFile>,
     inherited: InheritanceMap,
     external_env: ExternalCallEnvironment,
+    pub index: Arc<WorkspaceIndex>,
 }
 
 type InheritanceMap = HashMap<PathBuf, HashMap<String, InheritedContract>>;
@@ -182,7 +190,7 @@ impl Workspace {
             }
         }
 
-        let (inherited, external_env) = build_inheritance(&files, &file_order)?;
+        let (inherited, external_env, index) = build_inheritance(&files, &file_order)?;
 
         Ok(Self {
             root,
@@ -190,6 +198,7 @@ impl Workspace {
             files,
             inherited,
             external_env,
+            index: Arc::new(index),
         })
     }
 
@@ -227,7 +236,7 @@ impl Workspace {
             files.insert(path, file);
         }
 
-        let (inherited, external_env) = build_inheritance(&files, &file_order)?;
+        let (inherited, external_env, index) = build_inheritance(&files, &file_order)?;
 
         Ok(Self {
             root,
@@ -235,6 +244,7 @@ impl Workspace {
             files,
             inherited,
             external_env,
+            index: Arc::new(index),
         })
     }
 
@@ -260,6 +270,7 @@ impl Workspace {
             file.comments.clone(),
             inherited,
             self.external_env.clone(),
+            Some(self.index.clone()),
         ))
     }
 }
@@ -654,7 +665,10 @@ fn parse_workspace_source(path: &Path, raw: &str) -> Result<WorkspaceFile> {
 
 struct ContractDecl {
     file: PathBuf,
+    source: String,
     name: String,
+    kind: ContractKind,
+    loc: Loc,
     bases: Vec<String>,
     state_variables: Vec<VariableDefinition>,
     functions: Vec<FunctionDefinition>,
@@ -663,7 +677,7 @@ struct ContractDecl {
 fn build_inheritance(
     files: &HashMap<PathBuf, WorkspaceFile>,
     file_order: &[PathBuf],
-) -> Result<(InheritanceMap, ExternalCallEnvironment)> {
+) -> Result<(InheritanceMap, ExternalCallEnvironment, WorkspaceIndex)> {
     let mut declarations = Vec::<ContractDecl>::new();
     let mut contract_keys = HashMap::<(PathBuf, String), usize>::new();
 
@@ -680,6 +694,12 @@ fn build_inheritance(
                 .as_ref()
                 .map(|identifier| identifier.name.clone())
                 .unwrap_or_else(|| format!("<anonymous_{}>", declarations.len()));
+            let kind = match contract.ty {
+                solang_parser::pt::ContractTy::Contract(_) => ContractKind::Contract,
+                solang_parser::pt::ContractTy::Abstract(_) => ContractKind::Abstract,
+                solang_parser::pt::ContractTy::Interface(_) => ContractKind::Interface,
+                solang_parser::pt::ContractTy::Library(_) => ContractKind::Library,
+            };
             let mut state_variables = Vec::new();
             let mut functions = Vec::new();
             for part in &contract.parts {
@@ -696,7 +716,10 @@ fn build_inheritance(
             contract_keys.insert((path.clone(), name.clone()), declarations.len());
             declarations.push(ContractDecl {
                 file: path.clone(),
+                source: file.source.clone(),
                 name,
+                kind,
+                loc: contract.loc,
                 bases: contract
                     .base
                     .iter()
@@ -718,6 +741,7 @@ fn build_inheritance(
         .collect::<HashMap<_, _>>();
 
     let mut inherited_by_file = HashMap::<PathBuf, HashMap<String, InheritedContract>>::new();
+    let mut ancestor_map = vec![Vec::new(); declarations.len()];
 
     for (index, declaration) in declarations.iter().enumerate() {
         let ancestors = collect_ancestors(
@@ -727,6 +751,7 @@ fn build_inheritance(
             &imports_by_file,
             &aliases_by_file,
         );
+        ancestor_map[index] = ancestors.clone();
 
         let mut local_state = declaration
             .state_variables
@@ -773,8 +798,497 @@ fn build_inheritance(
 
     let units = files.values().map(|file| &file.source_unit);
     let external_env = ExternalCallEnvironment::from_source_units(units);
+    let index = build_workspace_index(&declarations, &ancestor_map);
 
-    Ok((inherited_by_file, external_env))
+    Ok((inherited_by_file, external_env, index))
+}
+
+fn build_workspace_index(
+    declarations: &[ContractDecl],
+    ancestors: &[Vec<usize>],
+) -> WorkspaceIndex {
+    let mut index = WorkspaceIndex::default();
+    let mut state_types = Vec::<HashMap<String, String>>::with_capacity(declarations.len());
+
+    for (id, declaration) in declarations.iter().enumerate() {
+        let mut types = HashMap::<String, String>::new();
+        for ancestor in ancestors[id].iter().rev() {
+            add_state_types(&declarations[*ancestor], &mut types, false);
+        }
+        add_state_types(declaration, &mut types, true);
+
+        let mut variables = types
+            .iter()
+            .map(|(name, ty)| (name.clone(), ty.clone()))
+            .collect::<Vec<_>>();
+        variables.sort_by(|left, right| left.0.cmp(&right.0));
+        state_types.push(types);
+
+        index.indexed_contracts.push(IndexedContract {
+            id,
+            name: declaration.name.clone(),
+            file: declaration.file.clone(),
+            kind: declaration.kind,
+            loc: declaration.loc,
+            bases: declaration.bases.clone(),
+            ancestors: ancestors[id].clone(),
+            functions: Vec::new(),
+            state_variables: variables,
+        });
+
+        if declaration.kind == ContractKind::Contract {
+            index.contracts.insert(declaration.name.clone(), id);
+        }
+    }
+
+    let mut function_by_loc = HashMap::<(ContractId, usize), FuncId>::new();
+    for (id, declaration) in declarations.iter().enumerate() {
+        for function in &declaration.functions {
+            let function_id = index.indexed_functions.len();
+            let name = function_name(function);
+            let param_count = function.params.len();
+            let (line, _) = source::loc_span(function.loc)
+                .map(|(start, _)| source::line_column(&declaration.source, start))
+                .unwrap_or((0, 0));
+            let (direct_writes, direct_external_calls) = direct_effects(function, &state_types[id]);
+
+            index.indexed_functions.push(IndexedFunction {
+                id: function_id,
+                contract: id,
+                name: name.clone(),
+                display_name: format!("{}.{}", declaration.name, name),
+                file: declaration.file.clone(),
+                loc: function.loc,
+                line,
+                param_count,
+                direct_writes,
+                direct_external_calls,
+            });
+            index.indexed_contracts[id].functions.push(function_id);
+            index
+                .function_lookup
+                .insert((id, name, param_count), function_id);
+            if let Some((start, _)) = source::loc_span(function.loc) {
+                function_by_loc.insert((id, start), function_id);
+            }
+        }
+    }
+
+    for (id, declaration) in declarations.iter().enumerate() {
+        if declaration.kind != ContractKind::Contract {
+            continue;
+        }
+        for ancestor in &ancestors[id] {
+            if matches!(
+                declarations[*ancestor].kind,
+                ContractKind::Interface | ContractKind::Abstract
+            ) {
+                let implementors = index
+                    .implementors
+                    .entry(declarations[*ancestor].name.clone())
+                    .or_default();
+                if !implementors.contains(&id) {
+                    implementors.push(id);
+                }
+            }
+        }
+    }
+
+    for (id, declaration) in declarations.iter().enumerate() {
+        for function in &declaration.functions {
+            let Some((start, _)) = source::loc_span(function.loc) else {
+                continue;
+            };
+            let Some(from) = function_by_loc.get(&(id, start)).copied() else {
+                continue;
+            };
+            let mut env = TypeEnv::new(&state_types[id], function);
+            env.collect_locals(function);
+            let mut resolver = CallResolver {
+                index: &mut index,
+                env,
+                contract: id,
+                function: from,
+                file: declaration.file.clone(),
+                function_loc: function.loc,
+            };
+            resolver.function(function);
+        }
+    }
+
+    index
+}
+
+fn add_state_types(
+    declaration: &ContractDecl,
+    types: &mut HashMap<String, String>,
+    overwrite: bool,
+) {
+    for variable in &declaration.state_variables {
+        let Some(name) = variable.name.as_ref().map(|name| name.name.clone()) else {
+            continue;
+        };
+        if overwrite || !types.contains_key(&name) {
+            types.insert(name, render_type(&variable.ty));
+        }
+    }
+}
+
+fn function_name(function: &FunctionDefinition) -> String {
+    function
+        .name
+        .as_ref()
+        .map(|identifier| identifier.name.clone())
+        .unwrap_or_else(|| match function.ty {
+            FunctionTy::Constructor => "constructor".to_owned(),
+            FunctionTy::Fallback => "fallback".to_owned(),
+            FunctionTy::Receive => "receive".to_owned(),
+            FunctionTy::Modifier => "modifier".to_owned(),
+            FunctionTy::Function => "function".to_owned(),
+        })
+}
+
+fn direct_effects(
+    function: &FunctionDefinition,
+    state_names: &HashMap<String, String>,
+) -> (std::collections::BTreeSet<String>, usize) {
+    let mut writes = std::collections::BTreeSet::new();
+    let mut external_calls = 0;
+    let Some(body) = &function.body else {
+        return (writes, external_calls);
+    };
+
+    for_each_statement(body, &mut |statement| {
+        for_each_statement_expression(statement, &mut |expression| {
+            scan_direct_effects(expression, state_names, &mut writes, &mut external_calls);
+        });
+    });
+
+    (writes, external_calls)
+}
+
+fn scan_direct_effects(
+    expression: &Expression,
+    state_names: &HashMap<String, String>,
+    writes: &mut std::collections::BTreeSet<String>,
+    external_calls: &mut usize,
+) {
+    match expression {
+        Expression::Assign(_, left, _)
+        | Expression::AssignOr(_, left, _)
+        | Expression::AssignAnd(_, left, _)
+        | Expression::AssignXor(_, left, _)
+        | Expression::AssignShiftLeft(_, left, _)
+        | Expression::AssignShiftRight(_, left, _)
+        | Expression::AssignAdd(_, left, _)
+        | Expression::AssignSubtract(_, left, _)
+        | Expression::AssignMultiply(_, left, _)
+        | Expression::AssignDivide(_, left, _)
+        | Expression::AssignModulo(_, left, _) => {
+            if let Some(name) = root_name(left) {
+                if state_names.contains_key(name) {
+                    writes.insert(name.to_owned());
+                }
+            }
+        }
+        Expression::FunctionCall(_, callee, _) | Expression::FunctionCallBlock(_, callee, _) => {
+            if matches!(callee.as_ref(), Expression::MemberAccess(..)) {
+                *external_calls += 1;
+            }
+        }
+        _ => {}
+    }
+
+    for_each_expr_child(expression, &mut |child| {
+        scan_direct_effects(child, state_names, writes, external_calls)
+    });
+}
+
+fn root_name(expression: &Expression) -> Option<&str> {
+    match expression {
+        Expression::Variable(identifier) => Some(identifier.name.as_str()),
+        Expression::ArraySubscript(_, base, _) | Expression::ArraySlice(_, base, _, _) => {
+            root_name(base)
+        }
+        Expression::MemberAccess(_, base, _) => root_name(base),
+        Expression::Parenthesis(_, inner) => root_name(inner),
+        _ => None,
+    }
+}
+
+struct TypeEnv<'a> {
+    state: &'a HashMap<String, String>,
+    params: HashMap<String, String>,
+    locals: HashMap<String, String>,
+    factories: HashSet<String>,
+}
+
+impl<'a> TypeEnv<'a> {
+    fn new(state: &'a HashMap<String, String>, function: &FunctionDefinition) -> Self {
+        let mut params = HashMap::new();
+        for (_, parameter) in &function.params {
+            if let Some(parameter) = parameter {
+                if let Some(name) = parameter.name.as_ref() {
+                    params.insert(name.name.clone(), render_type(&parameter.ty));
+                }
+            }
+        }
+        Self {
+            state,
+            params,
+            locals: HashMap::new(),
+            factories: HashSet::new(),
+        }
+    }
+
+    fn collect_locals(&mut self, function: &FunctionDefinition) {
+        let Some(body) = &function.body else {
+            return;
+        };
+        for_each_statement(body, &mut |statement| {
+            let Statement::VariableDefinition(_, declaration, initializer) = statement else {
+                return;
+            };
+            let Some(name) = declaration.name.as_ref().map(|name| name.name.clone()) else {
+                return;
+            };
+            let declared = render_type(&declaration.ty);
+            if !declared.is_empty() && declared != "unknown" && declared != "var" {
+                self.locals.insert(name.clone(), declared);
+            }
+            if let Some(initializer) = initializer {
+                if let Some(inferred) = self.initializer_type(initializer) {
+                    self.locals.insert(name.clone(), inferred);
+                }
+                if matches!(initializer, Expression::New(..)) {
+                    self.factories.insert(name);
+                }
+            }
+        });
+    }
+
+    fn initializer_type(&self, expression: &Expression) -> Option<String> {
+        match expression {
+            Expression::New(_, inner) => type_name(inner),
+            Expression::FunctionCall(_, callee, args) if args.len() == 1 => type_name(callee),
+            Expression::Variable(identifier) => self.lookup(&identifier.name).map(str::to_owned),
+            Expression::Parenthesis(_, inner) => self.initializer_type(inner),
+            _ => None,
+        }
+    }
+
+    fn lookup(&self, name: &str) -> Option<&str> {
+        self.locals
+            .get(name)
+            .or_else(|| self.params.get(name))
+            .or_else(|| self.state.get(name))
+            .map(String::as_str)
+    }
+}
+
+fn type_name(expression: &Expression) -> Option<String> {
+    match expression {
+        Expression::Variable(identifier) => Some(identifier.name.clone()),
+        Expression::MemberAccess(_, _, member) => Some(member.name.clone()),
+        Expression::FunctionCall(_, callee, _) | Expression::New(_, callee) => type_name(callee),
+        Expression::Parenthesis(_, inner) => type_name(inner),
+        _ => None,
+    }
+}
+
+struct CallResolver<'a> {
+    index: &'a mut WorkspaceIndex,
+    env: TypeEnv<'a>,
+    contract: ContractId,
+    function: FuncId,
+    file: PathBuf,
+    function_loc: Loc,
+}
+
+impl CallResolver<'_> {
+    fn function(&mut self, function: &FunctionDefinition) {
+        let Some(body) = &function.body else {
+            return;
+        };
+        for_each_statement(body, &mut |statement| {
+            for_each_statement_expression(statement, &mut |expression| {
+                self.expression(expression);
+            });
+        });
+    }
+
+    fn expression(&mut self, expression: &Expression) {
+        match expression {
+            Expression::FunctionCall(loc, callee, args) => self.call(*loc, callee, args),
+            Expression::FunctionCallBlock(loc, callee, block) => {
+                if let Statement::Args(_, args) = block.as_ref() {
+                    let arguments = args
+                        .iter()
+                        .map(|argument| &argument.expr)
+                        .collect::<Vec<_>>();
+                    self.call_named(*loc, callee, &arguments);
+                }
+            }
+            Expression::NamedFunctionCall(loc, callee, args) => {
+                let arguments = args
+                    .iter()
+                    .map(|argument| &argument.expr)
+                    .collect::<Vec<_>>();
+                self.call_named(*loc, callee, &arguments);
+            }
+            _ => {}
+        }
+
+        for_each_expr_child(expression, &mut |child| self.expression(child));
+    }
+
+    fn call(&mut self, loc: Loc, callee: &Expression, args: &[Expression]) {
+        if let Expression::MemberAccess(_, receiver, member) = callee {
+            self.cross_call(loc, receiver, &member.name, args.len());
+            return;
+        }
+        if let Expression::Variable(identifier) = callee {
+            self.internal_call(&identifier.name, args.len());
+        }
+    }
+
+    fn call_named(&mut self, loc: Loc, callee: &Expression, args: &[&Expression]) {
+        if let Expression::MemberAccess(_, receiver, member) = callee {
+            self.cross_call(loc, receiver, &member.name, args.len());
+            return;
+        }
+        if let Expression::Variable(identifier) = callee {
+            self.internal_call(&identifier.name, args.len());
+        }
+    }
+
+    fn internal_call(&mut self, name: &str, argc: usize) {
+        let Some(target) = self
+            .index
+            .function_lookup
+            .get(&(self.contract, name.to_owned(), argc))
+            .copied()
+        else {
+            return;
+        };
+        if self.index.edges.iter().any(|edge| {
+            edge.from == self.function && edge.to == target && edge.kind == GraphEdgeKind::Internal
+        }) {
+            return;
+        }
+        self.index.edges.push(IndexedEdge {
+            from: self.function,
+            to: target,
+            kind: GraphEdgeKind::Internal,
+            method: Some(name.to_owned()),
+            resolution: None,
+        });
+    }
+
+    fn cross_call(&mut self, loc: Loc, receiver: &Expression, method: &str, argc: usize) {
+        let Some(receiver_type) = self.receiver_type(receiver) else {
+            return;
+        };
+        let factory = matches!(receiver, Expression::Variable(identifier) if self.env.factories.contains(&identifier.name));
+        let Some((target_contract, target_function, resolution)) =
+            resolve_cross_target(self.index, &receiver_type, method, argc, factory)
+        else {
+            return;
+        };
+
+        let target = self.index.indexed_functions[target_function].clone();
+        let call = CrossContractCall {
+            method: method.to_owned(),
+            loc,
+            target_contract: self.index.indexed_contracts[target_contract].name.clone(),
+            target_contract_id: target_contract,
+            target_function: target.name.clone(),
+            target_function_id: target_function,
+            target_file: target.file.clone(),
+            target_line: target.line,
+            resolution,
+        };
+        let edge = IndexedEdge {
+            from: self.function,
+            to: target_function,
+            kind: GraphEdgeKind::CrossContract,
+            method: Some(method.to_owned()),
+            resolution: Some(resolution),
+        };
+        self.index
+            .register_edge(&self.file, self.function_loc, call, edge);
+    }
+
+    fn receiver_type(&self, expression: &Expression) -> Option<String> {
+        match expression {
+            Expression::Variable(identifier) => {
+                self.env.lookup(&identifier.name).map(str::to_owned)
+            }
+            Expression::FunctionCall(_, callee, args) if args.len() == 1 => type_name(callee),
+            Expression::New(_, inner) => type_name(inner),
+            Expression::Parenthesis(_, inner) => self.receiver_type(inner),
+            _ => None,
+        }
+    }
+}
+
+fn resolve_cross_target(
+    index: &WorkspaceIndex,
+    receiver_type: &str,
+    method: &str,
+    argc: usize,
+    factory: bool,
+) -> Option<(ContractId, FuncId, CrossContractResolution)> {
+    if let Some(contract) = index.contracts.get(receiver_type).copied() {
+        if let Some(function) = lookup_in_hierarchy(index, contract, method, argc) {
+            let resolution = if factory {
+                CrossContractResolution::Factory
+            } else {
+                CrossContractResolution::DirectType
+            };
+            return Some((contract, function, resolution));
+        }
+    }
+
+    let implementors = index.implementors.get(receiver_type)?;
+    let mut candidates = Vec::new();
+    for contract in implementors {
+        if is_mock_or_external_test_path(&index.indexed_contracts[*contract].file) {
+            continue;
+        }
+        if let Some(function) = lookup_in_hierarchy(index, *contract, method, argc) {
+            candidates.push((*contract, function));
+        }
+    }
+    candidates.dedup();
+    if candidates.len() == 1 {
+        let (contract, function) = candidates[0];
+        return Some((
+            contract,
+            function,
+            CrossContractResolution::UniqueImplementor,
+        ));
+    }
+
+    None
+}
+
+fn lookup_in_hierarchy(
+    index: &WorkspaceIndex,
+    contract: ContractId,
+    method: &str,
+    argc: usize,
+) -> Option<FuncId> {
+    let contract_info = index.indexed_contracts.get(contract)?;
+    for candidate in std::iter::once(contract).chain(contract_info.ancestors.iter().copied()) {
+        if let Some(function) = index
+            .function_lookup
+            .get(&(candidate, method.to_owned(), argc))
+        {
+            return Some(*function);
+        }
+    }
+    None
 }
 
 fn collect_ancestors(
@@ -994,6 +1508,158 @@ mod tests {
             )
             .iter()
             .any(|index| context.functions[*index].name == "_transferOwnership"));
+    }
+
+    #[test]
+    fn builds_cross_contract_index_and_resolves_receivers() {
+        let dir = temp_dir("cross-contract");
+        let source = r#"pragma solidity ^0.8.20;
+            interface IVault {
+                function deposit(uint256 amount) external;
+            }
+            interface IERC20 {
+                function transfer(address to, uint256 amount) external returns (bool);
+            }
+            contract Vault is IVault {
+                uint256 public total;
+                function deposit(uint256 amount) external { total += amount; }
+            }
+            contract TokenA is IERC20 {
+                function transfer(address, uint256) external pure returns (bool) { return true; }
+            }
+            contract TokenB is IERC20 {
+                function transfer(address, uint256) external pure returns (bool) { return true; }
+            }
+            contract Caller {
+                IVault public vault;
+                function viaState(uint256 amount) external { vault.deposit(amount); }
+                function viaCast(address target, uint256 amount) external {
+                    Vault(target).deposit(amount);
+                }
+                function viaNew(uint256 amount) external {
+                    Vault created = new Vault();
+                    created.deposit(amount);
+                }
+                function opaque(IERC20 token, address to, uint256 amount) external {
+                    token.transfer(to, amount);
+                }
+            }
+        "#;
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/Cross.sol"), source).expect("source");
+
+        let workspace = Workspace::discover(&dir, false, false).expect("workspace");
+        let context = workspace
+            .context_for(&dir.join("src/Cross.sol"))
+            .expect("context");
+
+        let vault = workspace
+            .index
+            .contracts
+            .get("Vault")
+            .copied()
+            .expect("concrete Vault");
+        assert!(workspace
+            .index
+            .implementors
+            .get("IVault")
+            .is_some_and(|implementors| implementors.contains(&vault)));
+
+        let calls = context
+            .functions
+            .iter()
+            .find(|function| function.name == "viaState")
+            .expect("viaState")
+            .cross_contract_calls
+            .clone();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert_eq!(calls[0].target_contract, "Vault");
+        assert_eq!(
+            calls[0].resolution,
+            crate::sema::CrossContractResolution::UniqueImplementor
+        );
+
+        let cast = context
+            .functions
+            .iter()
+            .find(|function| function.name == "viaCast")
+            .expect("viaCast")
+            .cross_contract_calls
+            .clone();
+        assert_eq!(cast.len(), 1, "{cast:?}");
+        assert_eq!(
+            cast[0].resolution,
+            crate::sema::CrossContractResolution::DirectType
+        );
+
+        let factory = context
+            .functions
+            .iter()
+            .find(|function| function.name == "viaNew")
+            .expect("viaNew")
+            .cross_contract_calls
+            .clone();
+        assert_eq!(factory.len(), 1, "{factory:?}");
+        assert_eq!(
+            factory[0].resolution,
+            crate::sema::CrossContractResolution::Factory
+        );
+
+        let opaque = context
+            .functions
+            .iter()
+            .find(|function| function.name == "opaque")
+            .expect("opaque");
+        assert!(opaque.cross_contract_calls.is_empty());
+
+        let target = workspace
+            .index
+            .indexed_functions
+            .iter()
+            .find(|function| function.display_name == "Vault.deposit")
+            .expect("Vault.deposit");
+        let effects = workspace.index.transitive_effects(target.id);
+        assert!(effects.writes.contains("total"), "{effects:?}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cross_contract_cycles_terminate() {
+        let dir = temp_dir("cross-cycle");
+        let source = r#"pragma solidity ^0.8.20;
+            contract A {
+                B public b;
+                function ping() external { b.pong(); }
+            }
+            contract B {
+                A public a;
+                function pong() external { a.ping(); }
+            }
+        "#;
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(dir.join("src/Cycle.sol"), source).expect("source");
+
+        let workspace = Workspace::discover(&dir, false, false).expect("workspace");
+        let context = workspace
+            .context_for(&dir.join("src/Cycle.sol"))
+            .expect("context");
+        assert!(context
+            .functions
+            .iter()
+            .find(|function| function.name == "ping")
+            .is_some_and(|function| !function.cross_contract_calls.is_empty()));
+
+        let ping = workspace
+            .index
+            .indexed_functions
+            .iter()
+            .find(|function| function.display_name == "A.ping")
+            .expect("A.ping");
+        let effects = workspace.index.transitive_effects(ping.id);
+        assert_eq!(effects.external_calls, 2, "{effects:?}");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
