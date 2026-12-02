@@ -112,7 +112,7 @@ impl DiffMap {
     }
 }
 
-fn git_output(dir: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git_output(dir: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(dir)

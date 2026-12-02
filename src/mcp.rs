@@ -219,6 +219,7 @@ fn call_tool(root: &Path, name: &str, args: &Value) -> Result<Value> {
         "solguard_storage_layout" => tool_storage_layout(root, args),
         "solguard_verify_poc" => tool_verify_poc(root, args),
         "solguard_generate_fuzz_harness" => tool_generate_fuzz_harness(root, args),
+        "solguard_diff_upgrade" => tool_diff_upgrade(root, args),
         other => bail!("unknown tool '{other}'"),
     }
 }
@@ -307,6 +308,22 @@ fn tools_list() -> Value {
                         "out": { "type": "string", "description": "Output directory (default: test/invariants)." }
                     },
                     "required": ["path"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solguard_diff_upgrade",
+                "description": "Compare two versions of a contract for upgrade safety: C3 storage slot shifts/type changes (STORAGE_COLLISION), __gap shrinkage errors (GAP_MISMATCH), lost onlyOwner/nonReentrant protection (AUTH_REMOVED), new public functions and new external calls. Accepts two files or revision:path git specs.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "old": { "type": "string", "description": "Old file or revision:path, for example main:src/Vault.sol." },
+                        "new": { "type": "string", "description": "New file or revision:path, for example HEAD:src/Vault.sol." },
+                        "from": { "type": "string", "description": "Alias for old." },
+                        "to": { "type": "string", "description": "Alias for new." },
+                        "contract": { "type": "string", "description": "Contract name when a file contains multiple contracts." }
+                    },
+                    "required": [],
                     "additionalProperties": false
                 }
             }
@@ -859,6 +876,19 @@ fn tool_generate_fuzz_harness(root: &Path, args: &Value) -> Result<Value> {
             "Run forge test --match-contract Invariant and iterate on counterexamples."
         ]
     }))
+}
+
+fn tool_diff_upgrade(root: &Path, args: &Value) -> Result<Value> {
+    let old = optional_str(args, "old")
+        .or_else(|| optional_str(args, "from"))
+        .or_else(|| optional_str(args, "old_path"))
+        .context("missing `old` (or `from`) argument")?;
+    let new = optional_str(args, "new")
+        .or_else(|| optional_str(args, "to"))
+        .or_else(|| optional_str(args, "new_path"))
+        .context("missing `new` (or `to`) argument")?;
+    let report = crate::upgrade::compare_specs(old, new, optional_str(args, "contract"), root)?;
+    Ok(serde_json::to_value(report)?)
 }
 
 fn contract_by_name<'a>(index: &'a WorkspaceIndex, name: &str) -> Option<&'a IndexedContract> {
@@ -1456,8 +1486,9 @@ const REVIEW_PR_PROMPT: &str = r#"Review only the code changed in this branch re
 1. Call `solguard_scan` with `path` `{path}`, `profile` `default`, and `git_diff` `{base}`.
 2. For every changed High/Critical finding, call `solguard_inspect_function` and check the changed lines and their callers.
 3. Use `solguard_call_graph` for cross-contract effects and `solguard_storage_layout` for proxy/storage/invariant changes.
-4. Verify each suspected issue with `solguard_verify_poc`; do not report pre-existing findings outside the diff.
-5. Report only changed-code findings with rule id, `file:line`, invariant affected, and PoC result. Use code with caution."#;
+4. For proxy, implementation or storage-layout edits, call `solguard_diff_upgrade` with `{base}:<path>` and `HEAD:<path>`; treat STORAGE_COLLISION, GAP_MISMATCH and AUTH_REMOVED as blocking.
+5. Verify each suspected issue with `solguard_verify_poc`; do not report pre-existing findings outside the diff.
+6. Report only changed-code findings with rule id, `file:line`, invariant affected, and PoC result. Use code with caution."#;
 
 const RULES_CATALOG: &str = r#"# SolGuard rule catalog
 

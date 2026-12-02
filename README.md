@@ -391,6 +391,31 @@ auditor can add a manual wrapper. The generated files parse without errors and
 target Foundry projects with `forge-std`; `forge` is required to compile and
 run the invariants.
 
+## Upgrade diff (`diff-upgrade`)
+
+```powershell
+solguard diff-upgrade VaultV1.sol VaultV2.sol --contract Vault
+solguard diff-upgrade --from main:src/Vault.sol --to HEAD:src/Vault.sol --format json
+```
+
+The command accepts two Solidity files or two `revision:path` git
+specifications. It builds both C3 storage layouts and reports:
+
+- `STORAGE_COLLISION` — a storage variable was removed, changed type, or moved
+  to a different slot (including inherited base contracts);
+- `GAP_MISMATCH` — a `uint256[K] private __gap` did not shrink by the number of
+  slots that new fields consumed before it, or a field was added after the gap;
+- `AUTH_REMOVED` — an externally callable function lost `onlyOwner`-style
+  authorization or `nonReentrant`/custom storage protection;
+- new public/externally callable functions and new external calls, listed as
+  informational changes.
+
+The JSON report includes the full old/new storage layouts (`slot`, `offset`,
+`slots`, `gap_size`), findings, summaries, new functions and new calls. Pretty
+and Markdown output are available with `--format pretty|markdown`; `--json` is
+a shorthand for `--format json`. A successful analysis exits with code 0 even
+when findings are present, so CI can decide whether to block.
+
 ## MCP server
 
 ```powershell
@@ -403,7 +428,7 @@ The MCP server uses the standard stdio transport: newline-delimited JSON-RPC
 Lifecycle methods (`initialize`, `notifications/initialized`, `ping`,
 `tools/list`, `tools/call`) are implemented without extra dependencies.
 
-Six tools give an AI auditor compact semantic slices instead of whole files:
+Seven tools give an AI auditor compact semantic slices instead of whole files:
 
 | Tool | Returns |
 | --- | --- |
@@ -413,6 +438,7 @@ Six tools give an AI auditor compact semantic slices instead of whole files:
 | `solguard_storage_layout` | C3-ordered inherited and own state variables, `__gap` sizes, ERC-7201 markers and constant/immutable/mutable classification |
 | `solguard_verify_poc` | Runs an agent-supplied Foundry test in the hardened PoC sandbox (no `--ffi`, timeout enforced) and returns pass/fail, compiler error, trace and gas used |
 | `solguard_generate_fuzz_harness` | Generates a compilable handler/invariant pair with bounded inputs, role pranks, ghost accounting and state-token discovery; returns both sources and writes them to `test/invariants` |
+| `solguard_diff_upgrade` | Compares two files or `revision:path` specs and returns storage collisions, gap mismatches, removed authorization, new public functions and new external calls |
 
 The server also exposes MCP prompts `audit-workspace`, `prove-finding` and
 `review-pr-diff`, plus the on-demand resource `solguard://rules` containing all
@@ -687,6 +713,8 @@ reentrancy, proxy slot collisions, fee-on-transfer balance deltas, rounding
 direction, decimal scaling, and dust fee/index truncation), a
 Foundry workspace fixture with cross-file OpenZeppelin inheritance and Yul,
 generated handler/invariant parsing and CLI/MCP fuzz-generation tests,
+upgrade diffing across files and git revisions (slot shifts, gap arithmetic,
+lost auth, new API surface),
 SARIF and Markdown assertions, confidence profiles (`ci`/`default`/`audit`) and
 `--min-confidence`, lexer-aware parser shim tests, AI response-cache reuse and
 `--no-ai-cache`, multi-root LSP workspace selection, baseline line-shift tests,

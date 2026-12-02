@@ -135,6 +135,38 @@ contract Vault {
 }
 "#;
 
+const UPGRADE_V1: &str = r#"
+pragma solidity ^0.8.20;
+
+contract Vault {
+    address public owner;
+    uint256 public total;
+    uint256[48] private __gap;
+
+    modifier onlyOwner() {
+        require(msg.sender == owner, "not owner");
+        _;
+    }
+
+    function withdraw() external onlyOwner {}
+}
+"#;
+
+const UPGRADE_V2: &str = r#"
+pragma solidity ^0.8.20;
+
+contract Vault {
+    address public owner;
+    uint128 public total;
+    uint256 public extra;
+    uint256[47] private __gap;
+
+    function withdraw() external {}
+
+    function sweep() external {}
+}
+"#;
+
 fn temp_project(name: &str, source: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("solguard-mcp-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -162,7 +194,7 @@ fn mcp_lifecycle_tools_and_jsonrpc_errors() {
 
     let list = client.request(3, "tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 6);
+    assert_eq!(tools.len(), 7);
     for expected in [
         "solguard_scan",
         "solguard_inspect_function",
@@ -170,6 +202,7 @@ fn mcp_lifecycle_tools_and_jsonrpc_errors() {
         "solguard_storage_layout",
         "solguard_verify_poc",
         "solguard_generate_fuzz_harness",
+        "solguard_diff_upgrade",
     ] {
         assert!(
             tools.iter().any(|tool| tool["name"] == expected),
@@ -448,6 +481,42 @@ fn mcp_generate_fuzz_harness_writes_compiling_templates() {
             .contains("contract VaultHandler is Test"));
         assert!(dir.join("test/invariants/Handler.t.sol").exists());
         assert!(dir.join("test/invariants/Invariant.t.sol").exists());
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_diff_upgrade_reports_storage_and_auth_regressions() {
+    let dir = temp_project("upgrade-diff", UPGRADE_V1);
+    fs::write(dir.join("src/VaultV1.sol"), UPGRADE_V1).expect("v1");
+    fs::write(dir.join("src/VaultV2.sol"), UPGRADE_V2).expect("v2");
+    {
+        let mut client = McpClient::start(&dir, None);
+        client.initialize();
+        let (is_error, result) = client.call_tool(
+            61,
+            "solguard_diff_upgrade",
+            json!({
+                "old": "src/VaultV1.sol",
+                "new": "src/VaultV2.sol",
+                "contract": "Vault"
+            }),
+        );
+        assert!(!is_error, "{result}");
+        assert_eq!(result["contract"], "Vault");
+        assert_eq!(result["compatible"], false);
+        let findings = result["findings"].as_array().expect("findings");
+        assert!(findings.iter().any(
+            |finding| finding["kind"] == "STORAGE_COLLISION" && finding["variable"] == "total"
+        ));
+        assert!(findings.iter().any(
+            |finding| finding["kind"] == "AUTH_REMOVED" && finding["function"] == "withdraw()"
+        ));
+        assert!(result["new_public_functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|function| function["signature"] == "sweep()"));
     }
     let _ = fs::remove_dir_all(&dir);
 }

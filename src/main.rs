@@ -16,6 +16,7 @@ mod sema;
 mod server;
 mod source;
 mod taint;
+mod upgrade;
 mod vsix;
 mod workspace;
 
@@ -23,7 +24,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use colored::Colorize;
 
@@ -38,7 +39,7 @@ use crate::engine::{ScanConfig, ScanOutput};
     bin_name = "solguard",
     version,
     about = "Semantic Solidity auditor, on-chain scanner and interactive studio",
-    after_help = "Examples:\n  solguard scan test.sol\n  solguard scan . --format json\n  solguard scan . --include-libs --include-tests\n  solguard scan . --git-diff origin/main\n  solguard scan . --ai-poc --verify-poc\n  solguard scan . --fail-on high\n  solguard scan-address 0x... --chain base\n  solguard fuzz-gen src/Vault.sol --out test/invariants\n  solguard serve --port 8080\n  solguard mcp --root .\n  solguard init all\n  solguard package-vsix"
+    after_help = "Examples:\n  solguard scan test.sol\n  solguard scan . --format json\n  solguard scan . --include-libs --include-tests\n  solguard scan . --git-diff origin/main\n  solguard scan . --ai-poc --verify-poc\n  solguard scan . --fail-on high\n  solguard scan-address 0x... --chain base\n  solguard fuzz-gen src/Vault.sol --out test/invariants\n  solguard diff-upgrade VaultV1.sol VaultV2.sol\n  solguard diff-upgrade --from main:src/Vault.sol --to HEAD:src/Vault.sol\n  solguard serve --port 8080\n  solguard mcp --root .\n  solguard init all\n  solguard package-vsix"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -53,6 +54,8 @@ enum Command {
     ScanAddress(ScanAddressArgs),
     /// Generate Foundry handler and invariant templates for a contract
     FuzzGen(FuzzGenArgs),
+    /// Compare two contract versions for storage, gap and authorization regressions
+    DiffUpgrade(DiffUpgradeArgs),
     /// Start SolGuard Studio (local web UI)
     Serve(ServeArgs),
     /// Start the JSON-RPC Language Server on stdin/stdout
@@ -114,6 +117,44 @@ struct FuzzGenArgs {
     /// Output directory for Handler.t.sol and Invariant.t.sol
     #[arg(long, default_value = "test/invariants", value_name = "DIR")]
     out: PathBuf,
+}
+
+#[derive(Debug, Args)]
+struct DiffUpgradeArgs {
+    /// Old file or revision:path specification
+    #[arg(value_name = "OLD")]
+    old: Option<String>,
+
+    /// New file or revision:path specification
+    #[arg(value_name = "NEW")]
+    new: Option<String>,
+
+    /// Old git revision and path, for example main:src/Vault.sol
+    #[arg(long, value_name = "SPEC")]
+    from: Option<String>,
+
+    /// New git revision and path, for example HEAD:src/Vault.sol
+    #[arg(long, value_name = "SPEC")]
+    to: Option<String>,
+
+    /// Contract name when a file contains multiple contracts
+    #[arg(long, value_name = "NAME")]
+    contract: Option<String>,
+
+    /// Output format
+    #[arg(short, long, value_enum)]
+    format: Option<DiffFormat>,
+
+    /// Shorthand for --format json
+    #[arg(long)]
+    json: bool,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum DiffFormat {
+    Pretty,
+    Json,
+    Markdown,
 }
 
 #[derive(Debug, Args)]
@@ -357,6 +398,26 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 for skipped in &harness.skipped_functions {
                     eprintln!("  - {skipped}");
                 }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::DiffUpgrade(args) => {
+            let (old, new) = match (&args.old, &args.new, &args.from, &args.to) {
+                (Some(old), Some(new), None, None) => (old.clone(), new.clone()),
+                (None, None, Some(from), Some(to)) => (from.clone(), to.clone()),
+                _ => anyhow::bail!("provide two files (`OLD NEW`) or both `--from` and `--to`"),
+            };
+            let cwd = std::env::current_dir().context("cannot determine current directory")?;
+            let report = upgrade::compare_specs(&old, &new, args.contract.as_deref(), &cwd)?;
+            let format = if args.json {
+                DiffFormat::Json
+            } else {
+                args.format.unwrap_or(DiffFormat::Pretty)
+            };
+            match format {
+                DiffFormat::Pretty => print!("{}", upgrade::format_pretty(&report)),
+                DiffFormat::Json => println!("{}", serde_json::to_string_pretty(&report)?),
+                DiffFormat::Markdown => print!("{}", upgrade::format_markdown(&report)),
             }
             Ok(ExitCode::SUCCESS)
         }
