@@ -499,6 +499,7 @@ const OPENCODE_AGENTS: &str = r#"## SolGuard security workflow
 - For every High/Critical finding call `solguard_inspect_function` to get the exact function, inherited modifiers, state reads/writes and taint summary.
 - Use `solguard_call_graph` for Router/Vault/Hook attack chains and `solguard_storage_layout` for upgrade/storage assumptions.
 - Generate a Foundry PoC for each suspected High/Critical and verify it with `solguard_verify_poc` before reporting it.
+- For stateful contracts, call `solguard_generate_fuzz_harness` and add 2-3 protocol-specific invariant formulas.
 - Report only findings confirmed by code or a verified PoC; include rule id, `file:line`, and the PoC result.
 - Use code with caution: findings and PoCs are hypotheses, not a substitute for a manual audit."#;
 
@@ -534,6 +535,7 @@ const GEMINI_MEMORY: &str = r#"## SolGuard security rules
 - Use `solguard_inspect_function` for the exact function, inherited modifiers, state reads/writes, calls and taint summary.
 - Use `solguard_call_graph` for multi-contract attack paths and `solguard_storage_layout` for upgrade/storage checks.
 - Every High/Critical hypothesis must be checked with a Foundry PoC through `solguard_verify_poc` (sandboxed, no `--ffi`).
+- For stateful contracts, call `solguard_generate_fuzz_harness` and fill 2-3 protocol-specific invariant formulas.
 - Report only code-confirmed or PoC-verified findings. Use code with caution."#;
 
 const ANTIGRAVITY_RULES: &str = r#"# SolGuard security rules
@@ -542,6 +544,7 @@ const ANTIGRAVITY_RULES: &str = r#"# SolGuard security rules
 - `solguard_scan` first, then `solguard_inspect_function` for each High/Critical finding.
 - Use `solguard_call_graph` for Router/Vault/Hook chains and `solguard_storage_layout` for proxy/storage assumptions.
 - Generate a Foundry PoC for every suspected High/Critical and verify it with `solguard_verify_poc`.
+- For stateful contracts, call `solguard_generate_fuzz_harness` before concluding and add 2-3 solvency invariants.
 - Never claim a vulnerability without a code path or a verified PoC. Use code with caution.
 "#;
 

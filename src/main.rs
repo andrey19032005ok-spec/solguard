@@ -4,6 +4,7 @@ mod config;
 mod detector;
 mod detectors;
 mod engine;
+mod fuzz;
 mod git;
 mod init;
 mod lsp;
@@ -37,7 +38,7 @@ use crate::engine::{ScanConfig, ScanOutput};
     bin_name = "solguard",
     version,
     about = "Semantic Solidity auditor, on-chain scanner and interactive studio",
-    after_help = "Examples:\n  solguard scan test.sol\n  solguard scan . --format json\n  solguard scan . --include-libs --include-tests\n  solguard scan . --git-diff origin/main\n  solguard scan . --ai-poc --verify-poc\n  solguard scan . --fail-on high\n  solguard scan-address 0x... --chain base\n  solguard serve --port 8080\n  solguard mcp --root .\n  solguard init all\n  solguard package-vsix"
+    after_help = "Examples:\n  solguard scan test.sol\n  solguard scan . --format json\n  solguard scan . --include-libs --include-tests\n  solguard scan . --git-diff origin/main\n  solguard scan . --ai-poc --verify-poc\n  solguard scan . --fail-on high\n  solguard scan-address 0x... --chain base\n  solguard fuzz-gen src/Vault.sol --out test/invariants\n  solguard serve --port 8080\n  solguard mcp --root .\n  solguard init all\n  solguard package-vsix"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -50,6 +51,8 @@ enum Command {
     Scan(ScanArgs),
     /// Fetch a verified contract from Sourcify/Etherscan and scan it
     ScanAddress(ScanAddressArgs),
+    /// Generate Foundry handler and invariant templates for a contract
+    FuzzGen(FuzzGenArgs),
     /// Start SolGuard Studio (local web UI)
     Serve(ServeArgs),
     /// Start the JSON-RPC Language Server on stdin/stdout
@@ -96,6 +99,21 @@ struct ScanAddressArgs {
 
     #[command(flatten)]
     common: CommonScanArgs,
+}
+
+#[derive(Debug, Args)]
+struct FuzzGenArgs {
+    /// Contract name, .sol file or project directory
+    #[arg(value_name = "CONTRACT_OR_FILE")]
+    target: String,
+
+    /// Contract to use when the target contains multiple contracts
+    #[arg(long, value_name = "NAME")]
+    contract: Option<String>,
+
+    /// Output directory for Handler.t.sol and Invariant.t.sol
+    #[arg(long, default_value = "test/invariants", value_name = "DIR")]
+    out: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -314,6 +332,33 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 Some(target),
                 args.common.fail_on,
             )
+        }
+        Command::FuzzGen(args) => {
+            let harness = fuzz::generate(&args.target, args.contract.as_deref(), &args.out)?;
+            println!(
+                "{} {} -> {}",
+                "fuzz-gen".bold().cyan(),
+                harness.contract,
+                harness.out_dir.display()
+            );
+            println!("  handler:   {}", harness.handler_path.display());
+            println!("  invariant: {}", harness.invariant_path.display());
+            println!(
+                "  functions: {}  state tokens: {}",
+                harness.functions.len(),
+                harness.state_tokens.len()
+            );
+            if !harness.skipped_functions.is_empty() {
+                eprintln!(
+                    "{} skipped {} function(s) with unsupported parameter types",
+                    "warning:".yellow().bold(),
+                    harness.skipped_functions.len()
+                );
+                for skipped in &harness.skipped_functions {
+                    eprintln!("  - {skipped}");
+                }
+            }
+            Ok(ExitCode::SUCCESS)
         }
         Command::Serve(args) => server::run(args.port).map(|()| ExitCode::SUCCESS),
         Command::Lsp => lsp::run().map(|()| ExitCode::SUCCESS),

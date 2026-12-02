@@ -218,6 +218,7 @@ fn call_tool(root: &Path, name: &str, args: &Value) -> Result<Value> {
         "solguard_call_graph" => tool_call_graph(root, args),
         "solguard_storage_layout" => tool_storage_layout(root, args),
         "solguard_verify_poc" => tool_verify_poc(root, args),
+        "solguard_generate_fuzz_harness" => tool_generate_fuzz_harness(root, args),
         other => bail!("unknown tool '{other}'"),
     }
 }
@@ -292,6 +293,20 @@ fn tools_list() -> Value {
                         "fork_url": { "type": "string" }
                     },
                     "required": ["path", "test_name", "solidity_test_code"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solguard_generate_fuzz_harness",
+                "description": "Generate a compilable Foundry Handler.t.sol and Invariant.t.sol for a contract: bounded inputs, role-aware pranks, ghost accounting, state-token discovery and baseline solvency invariants. Add 2-3 protocol-specific formulas to finish it.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Contract file or project root, relative to the MCP root." },
+                        "contract": { "type": "string", "description": "Contract name when the file has multiple contracts." },
+                        "out": { "type": "string", "description": "Output directory (default: test/invariants)." }
+                    },
+                    "required": ["path"],
                     "additionalProperties": false
                 }
             }
@@ -817,6 +832,33 @@ fn tool_verify_poc(root: &Path, args: &Value) -> Result<Value> {
     let fork_url = optional_str(args, "fork_url");
     let outcome = poc_runner::verify_test_code(&project_root, test_name, test_code, fork_url)?;
     Ok(serde_json::to_value(outcome)?)
+}
+
+fn tool_generate_fuzz_harness(root: &Path, args: &Value) -> Result<Value> {
+    let path = resolve_path(root, arg_str(args, "path")?)?;
+    let out = optional_str(args, "out").unwrap_or("test/invariants");
+    let harness = crate::fuzz::generate(
+        &path.display().to_string(),
+        optional_str(args, "contract"),
+        Path::new(out),
+    )?;
+    Ok(json!({
+        "tool": "solguard",
+        "contract": harness.contract,
+        "out_dir": display_path(root, &harness.out_dir),
+        "handler_path": display_path(root, &harness.handler_path),
+        "invariant_path": display_path(root, &harness.invariant_path),
+        "functions": harness.functions,
+        "state_tokens": harness.state_tokens,
+        "skipped_functions": harness.skipped_functions,
+        "handler_source": harness.handler_source,
+        "invariant_source": harness.invariant_source,
+        "next_steps": [
+            "Review every generated handler and replace placeholder token/role setup.",
+            "Add 2-3 protocol-specific assertions to invariant_solvency().",
+            "Run forge test --match-contract Invariant and iterate on counterexamples."
+        ]
+    }))
 }
 
 fn contract_by_name<'a>(index: &'a WorkspaceIndex, name: &str) -> Option<&'a IndexedContract> {
@@ -1396,8 +1438,9 @@ const AUDIT_WORKSPACE_PROMPT: &str = r#"Audit the Solidity workspace at `{path}`
 2. For every High/Critical finding, call `solguard_inspect_function` with the reported contract and function. Do not read whole files, `lib/`, `node_modules/`, or generated artifacts.
 3. Use `solguard_call_graph` to trace Router/Vault/Hook attack chains and `solguard_storage_layout` for proxy/upgrade and invariant assumptions.
 4. For each suspected High/Critical, generate a minimal Foundry test and call `solguard_verify_poc`; inspect `compiler_error` and `stdout_trace`.
-5. Triage false positives: only report a finding when the code path is reachable or a PoC passed. Include rule id, `file:line`, attack path, and PoC status.
-6. Use code with caution: findings and PoCs are hypotheses, not a substitute for a manual audit."#;
+5. For stateful contracts, call `solguard_generate_fuzz_harness`, then replace the TODO placeholders with 2-3 protocol-specific solvency formulas.
+6. Triage false positives: only report a finding when the code path is reachable or a PoC passed. Include rule id, `file:line`, attack path, and PoC status.
+7. Use code with caution: findings and PoCs are hypotheses, not a substitute for a manual audit."#;
 
 const PROVE_FINDING_PROMPT: &str = r#"Prove the Solidity finding in `{contract}.{function}`.
 

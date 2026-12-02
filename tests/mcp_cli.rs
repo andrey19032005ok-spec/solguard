@@ -108,6 +108,33 @@ fn fixture() -> PathBuf {
     manifest_path("tests/fixtures/foundry_ws")
 }
 
+const FUZZ_VAULT: &str = r#"
+pragma solidity ^0.8.20;
+
+interface IERC20 {
+    function balanceOf(address account) external view returns (uint256);
+}
+
+contract Vault {
+    address public owner;
+    IERC20 public token;
+    uint256 public totalAssets;
+
+    constructor(address owner_, IERC20 token_) {
+        owner = owner_;
+        token = token_;
+    }
+
+    function deposit(uint256 assets) external {
+        totalAssets += assets;
+    }
+
+    function withdraw(uint256 assets) external {
+        totalAssets -= assets;
+    }
+}
+"#;
+
 fn temp_project(name: &str, source: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("solguard-mcp-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -135,13 +162,14 @@ fn mcp_lifecycle_tools_and_jsonrpc_errors() {
 
     let list = client.request(3, "tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 5);
+    assert_eq!(tools.len(), 6);
     for expected in [
         "solguard_scan",
         "solguard_inspect_function",
         "solguard_call_graph",
         "solguard_storage_layout",
         "solguard_verify_poc",
+        "solguard_generate_fuzz_harness",
     ] {
         assert!(
             tools.iter().any(|tool| tool["name"] == expected),
@@ -392,6 +420,36 @@ fn mcp_verify_poc_uses_sandboxed_mock_forge_and_fails_closed() {
             .is_some_and(|error| error.contains("Foundry") || error.contains("cannot run")),
         "{result}"
     );
+}
+
+#[test]
+fn mcp_generate_fuzz_harness_writes_compiling_templates() {
+    let dir = temp_project("fuzz-harness", FUZZ_VAULT);
+    {
+        let mut client = McpClient::start(&dir, None);
+        client.initialize();
+        let (is_error, result) = client.call_tool(
+            60,
+            "solguard_generate_fuzz_harness",
+            json!({ "path": ".", "contract": "Vault", "out": "test/invariants" }),
+        );
+        assert!(!is_error, "{result}");
+        assert_eq!(result["contract"], "Vault");
+        assert_eq!(result["handler_path"], "test/invariants/Handler.t.sol");
+        assert_eq!(result["invariant_path"], "test/invariants/Invariant.t.sol");
+        assert!(result["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|function| function == "handler_deposit"));
+        assert!(result["handler_source"]
+            .as_str()
+            .unwrap()
+            .contains("contract VaultHandler is Test"));
+        assert!(dir.join("test/invariants/Handler.t.sol").exists());
+        assert!(dir.join("test/invariants/Invariant.t.sol").exists());
+    }
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[cfg(windows)]

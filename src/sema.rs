@@ -2706,7 +2706,18 @@ pub(crate) fn render_type(expression: &Expression) -> String {
         Expression::MemberAccess(_, base, member) => {
             format!("{}.{}", render_type(base), member.name)
         }
-        Expression::ArraySubscript(_, base, _) => format!("{}[]", render_type(base)),
+        Expression::ArraySubscript(_, base, index) => {
+            let base = render_type(base);
+            match index.as_deref() {
+                Some(Expression::NumberLiteral(_, value, _, None)) => {
+                    format!("{base}[{value}]")
+                }
+                Some(Expression::Variable(identifier)) => {
+                    format!("{base}[{}]", identifier.name)
+                }
+                _ => format!("{base}[]"),
+            }
+        }
         Expression::ArraySlice(_, base, _, _) => format!("{}[]", render_type(base)),
         Expression::FunctionCall(_, callee, _) => format!("{}(...)", render_type(callee)),
         _ => "unknown".to_owned(),

@@ -360,6 +360,37 @@ Code, press F5, and set `solguard.executable` to the built `solguard` binary.
 `solguard.args` passes extra flags before the `lsp` subcommand, and
 `solguard.enableRelatedInformation` toggles secondary spans.
 
+## Invariant harness generation
+
+```powershell
+solguard fuzz-gen src/Vault.sol --contract Vault --out test/invariants
+```
+
+`fuzz-gen` accepts a contract name, a `.sol` file or a project directory. It
+uses the semantic model to select every public/external state-changing
+function, then writes `Handler.t.sol` and `Invariant.t.sol` into the output
+directory (default `test/invariants`). The generated contracts are named after
+the target (`VaultHandler`/`VaultInvariant`) so several harnesses can coexist in
+different directories:
+
+- handler arguments are clamped with Foundry `bound(...)`, with realistic
+  1e30/1e30 amount ranges and a 1 ETH `msg.value` cap;
+- role-gated functions run behind `vm.prank(owner)`, with the owner resolved
+  from `owner()`/`admin()`/`governance()` getters or a public state variable;
+- payable functions receive value from the handler's pre-funded balance;
+- `ghost_calls`, `ghost_deposits`, `ghost_withdrawals` and `ghost_other` track
+  handler activity;
+- ERC20-like state variables are discovered as state tokens and exposed to the
+  invariant contract;
+- the invariant template checks target code, token code and ghost accounting,
+  with commented protocol-specific solvency formulas ready to enable.
+
+Functions with structs or other parameters that cannot be constructed safely
+are listed in the handler as `// skipped:` comments (and on stderr) so the
+auditor can add a manual wrapper. The generated files parse without errors and
+target Foundry projects with `forge-std`; `forge` is required to compile and
+run the invariants.
+
 ## MCP server
 
 ```powershell
@@ -372,7 +403,7 @@ The MCP server uses the standard stdio transport: newline-delimited JSON-RPC
 Lifecycle methods (`initialize`, `notifications/initialized`, `ping`,
 `tools/list`, `tools/call`) are implemented without extra dependencies.
 
-Five tools give an AI auditor compact semantic slices instead of whole files:
+Six tools give an AI auditor compact semantic slices instead of whole files:
 
 | Tool | Returns |
 | --- | --- |
@@ -381,6 +412,7 @@ Five tools give an AI auditor compact semantic slices instead of whole files:
 | `solguard_call_graph` | Workspace nodes and `internal`/`cross_contract`/`external` edges, optionally filtered by contract |
 | `solguard_storage_layout` | C3-ordered inherited and own state variables, `__gap` sizes, ERC-7201 markers and constant/immutable/mutable classification |
 | `solguard_verify_poc` | Runs an agent-supplied Foundry test in the hardened PoC sandbox (no `--ffi`, timeout enforced) and returns pass/fail, compiler error, trace and gas used |
+| `solguard_generate_fuzz_harness` | Generates a compilable handler/invariant pair with bounded inputs, role pranks, ghost accounting and state-token discovery; returns both sources and writes them to `test/invariants` |
 
 The server also exposes MCP prompts `audit-workspace`, `prove-finding` and
 `review-pr-diff`, plus the on-demand resource `solguard://rules` containing all
@@ -654,6 +686,7 @@ upgradeable storage, transient storage and ERC4626 negatives, read-only
 reentrancy, proxy slot collisions, fee-on-transfer balance deltas, rounding
 direction, decimal scaling, and dust fee/index truncation), a
 Foundry workspace fixture with cross-file OpenZeppelin inheritance and Yul,
+generated handler/invariant parsing and CLI/MCP fuzz-generation tests,
 SARIF and Markdown assertions, confidence profiles (`ci`/`default`/`audit`) and
 `--min-confidence`, lexer-aware parser shim tests, AI response-cache reuse and
 `--no-ai-cache`, multi-root LSP workspace selection, baseline line-shift tests,
