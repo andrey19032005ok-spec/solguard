@@ -12,14 +12,26 @@ from __future__ import annotations
 
 from typing import Any, Literal, Sequence
 
-Platform = Literal["immunefi", "sherlock", "c4"]
+Platform = Literal["immunefi", "sherlock", "c4", "cantina", "guardian", "remedy"]
 Severity = Literal["critical", "high", "medium", "low", "qa", "invalid"]
 
 PLATFORM_LABELS = {
     "immunefi": "Immunefi v2.3",
     "sherlock": "Sherlock",
-    "c4": "Code4rena (Standard)",
+    "c4": "Code4rena (legacy — closed May 2026)",
+    "cantina": "Cantina",
+    "guardian": "Guardian",
+    "remedy": "Remedy",
 }
+PLATFORM_STATUS = {
+    "immunefi": "active",
+    "sherlock": "active",
+    "c4": "closed_may_2026",
+    "cantina": "active",
+    "guardian": "active",
+    "remedy": "active",
+}
+RECOMMENDED_PLATFORMS = ["cantina", "guardian", "remedy", "immunefi", "sherlock"]
 SEVERITY_ORDER = ["critical", "high", "medium", "low", "qa", "invalid"]
 REPORTABLE = {"critical", "high", "medium"}
 PRIVATE_MEMPOOL_CHAINS = {
@@ -44,6 +56,12 @@ def _normalize_platform(platform: str) -> Platform:
         return "sherlock"
     if value in {"c4", "code4rena", "code4rena (standard)", "code4rena-standard"}:
         return "c4"
+    if value in {"cantina", "cantina.xyz"}:
+        return "cantina"
+    if value in {"guardian", "guardian audits", "guardian security"}:
+        return "guardian"
+    if value in {"remedy", "remedy.xyz"}:
+        return "remedy"
     return "immunefi"
 
 
@@ -137,17 +155,27 @@ def _base_severity(
         if pct > 0.01 and usd > 10 and external_conditions:
             return "medium"
         return "invalid"
-    # Code4rena: matured yield is treated as principal (High), unmatured yield
-    # is capped at Medium. C4 has no Immunefi-style Critical bucket.
-    if asset == "matured_yield" or "principal" in impact:
-        return "high" if usd > 0 else "medium"
-    if asset in {"unclaimed_yield", "yield"}:
-        return "medium"
-    if asset == "fees":
-        return "high" if usd > 0 else "medium"
-    if pct > 0.01 and usd > 10:
-        return "medium"
-    return "invalid"
+    # Code4rena legacy and current contest platforms. Cantina/Remedy use the
+    # High/Medium contest vocabulary; Guardian keeps a Critical bucket for
+    # direct principal loss and insolvency.
+    if platform == "guardian":
+        if any(key in impact for key in ("principal", "nft", "freeze", "insolv", "governance", "theft")):
+            return "critical" if usd > 0 or impact else "high"
+        if asset in {"unclaimed_yield", "yield", "fees"}:
+            return "high"
+        if pct > 1 and usd > 10:
+            return "high"
+        return "medium" if usd > 0 else "invalid"
+    if platform in {"c4", "cantina", "remedy"}:
+        if asset == "matured_yield" or "principal" in impact:
+            return "high" if usd > 0 else "medium"
+        if asset in {"unclaimed_yield", "yield"}:
+            return "medium"
+        if asset == "fees":
+            return "high" if usd > 0 else "medium"
+        if pct > 0.01 and usd > 10:
+            return "medium"
+        return "invalid"
 
 
 def _primary_reason(asset: str, impact: str, platform: Platform) -> str:
@@ -419,9 +447,20 @@ def _result(
     valid = severity in REPORTABLE and not invalid
     if verdict is None:
         verdict = _verdict(platform_label, severity, primary_reason, profit_usd, attack_capital_usd, [], valid)
+    status = PLATFORM_STATUS.get(platform, "unknown")
+    notes = list(warnings)
+    if platform == "c4":
+        note = "Code4rena closed in May 2026; use Cantina, Guardian or Remedy for new reports"
+        if not any("Code4rena closed" in warning for warning in notes):
+            notes.append(note)
     return {
         "platform": platform,
         "platform_label": platform_label,
+        "platform_status": status,
+        "platform_closed": status.startswith("closed"),
+        "recommended_platforms": [
+            {"id": key, "label": PLATFORM_LABELS[key]} for key in RECOMMENDED_PLATFORMS
+        ],
         "target_chain": target_chain,
         "severity": severity,
         "base_severity": base_severity or severity,
@@ -429,7 +468,7 @@ def _result(
         "verdict": verdict,
         "primary_reason": primary_reason,
         "reasons": reasons,
-        "warnings": warnings,
+        "warnings": notes,
         "asset_kind": asset,
         "metrics": {
             "roi": _roi(profit_usd, attack_capital_usd),

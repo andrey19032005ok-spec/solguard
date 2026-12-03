@@ -428,7 +428,7 @@ The MCP server uses the standard stdio transport: newline-delimited JSON-RPC
 Lifecycle methods (`initialize`, `notifications/initialized`, `ping`,
 `tools/list`, `tools/call`) are implemented without extra dependencies.
 
-Seven tools give an AI auditor compact semantic slices instead of whole files:
+Eight tools give an AI auditor compact semantic slices instead of whole files:
 
 | Tool | Returns |
 | --- | --- |
@@ -439,6 +439,7 @@ Seven tools give an AI auditor compact semantic slices instead of whole files:
 | `solguard_verify_poc` | Runs an agent-supplied Foundry test in the hardened PoC sandbox (no `--ffi`, timeout enforced) and returns pass/fail, compiler error, trace and gas used |
 | `solguard_generate_fuzz_harness` | Generates a compilable handler/invariant pair with bounded inputs, role pranks, ghost accounting and state-token discovery; returns both sources and writes them to `test/invariants` |
 | `solguard_diff_upgrade` | Compares two files or `revision:path` specs and returns storage collisions, gap mismatches, removed authorization, new public functions and new external calls |
+| `solguard_query_kb` | Searches the 147-card Centurion KB by Symbol Grounding or BGE-M3 and optionally runs the triage judge (Immunefi/Sherlock/Cantina/Guardian/Remedy; Code4rena legacy) |
 
 The server also exposes MCP prompts `audit-workspace`, `prove-finding` and
 `review-pr-diff`, plus the on-demand resource `solguard://rules` containing all
@@ -703,6 +704,7 @@ python -m vuln_forge invariants test/centurion --archetype uniswap_v4_hook --con
 python -m vuln_forge audit src/ --target 0x... --rpc-url $RPC_URL --fork-block 21000000
 python -m vuln_forge triage --platform sherlock --chain Base --profit 1000 --capital 100 --loss 2000 --tvl 100000
 python -m vuln_forge workbench --path . --port 8787
+python scripts/centurion_demo.py
 python scripts/rank_vectors.py --build
 python scripts/rank_vectors.py --query "read-only reentrancy oracle" --top-k 5
 ```
@@ -723,6 +725,9 @@ python scripts/rank_vectors.py --query "read-only reentrancy oracle" --top-k 5
   returnbomb, SELFDESTRUCT/EIP-6780, assembly narrowing, `sdiv(min,-1)`,
   `abi.encodePacked`, modifier returns, L2 sequencer/alias/block-number and
   ERC-4337 validation packing.
+- `vuln_forge/core/ai_filler.py` - Gemini/DeepSeek/Ollama fills only the marked
+  `_execute` block; fork setup, flash-loan helpers and impact assertions stay
+  immutable.
 - `vuln_forge/core/orchestrator.py` — closed 5-step loop: static recon + Slither/Aderyn,
   classifier/KB loading, forge-refuted stress patterns (donation, 8-9 wei,
   multicall, returnbomb, recursive tick, slashing), Halmos edge cases and the
@@ -732,9 +737,7 @@ python scripts/rank_vectors.py --query "read-only reentrancy oracle" --top-k 5
   minimal-capital `deal`, Balancer/Aave/Uniswap V3 flash-loan helpers, impact
   assertions and the `forge -vvvv` trace command.
 - `vuln_forge/api/workbench.py` — dependency-free HTTP workbench (`/audit`, `/poc`).
-- `vuln_forge/core/triage_calibrator.py` — Immunefi v2.3 / Sherlock / Code4rena
-  verdicts: ROI and dust rejection, principal-vs-yield caps, OOS/private-mempool
-  corrections and the mandatory Forge PASS gate.
+- `vuln_forge/core/triage_calibrator.py` - Immunefi v2.3 / Sherlock / Cantina / Guardian / Remedy verdicts; Code4rena is legacy (closed May 2026).
 - `vuln_forge/api/static/index.html` — platform/chain UI with per-finding judge
   verdict badges and `EXPORTED_REPORT.md` substitution.
 - `vuln_forge/generators/foundry_suite_gen.py` — six invariant classes,

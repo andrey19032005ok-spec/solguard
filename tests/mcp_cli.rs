@@ -194,7 +194,7 @@ fn mcp_lifecycle_tools_and_jsonrpc_errors() {
 
     let list = client.request(3, "tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), 8);
     for expected in [
         "solguard_scan",
         "solguard_inspect_function",
@@ -203,6 +203,7 @@ fn mcp_lifecycle_tools_and_jsonrpc_errors() {
         "solguard_verify_poc",
         "solguard_generate_fuzz_harness",
         "solguard_diff_upgrade",
+        "solguard_query_kb",
     ] {
         assert!(
             tools.iter().any(|tool| tool["name"] == expected),
@@ -519,6 +520,43 @@ fn mcp_diff_upgrade_reports_storage_and_auth_regressions() {
             .any(|function| function["signature"] == "sweep()"));
     }
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn mcp_query_kb_returns_cards_and_triage() {
+    let mut client = McpClient::start(&fixture(), None);
+    client.initialize();
+    let (is_error, result) = client.call_tool(
+        62,
+        "solguard_query_kb",
+        json!({
+            "query": "read-only reentrancy oracle",
+            "vertical": "erc4626_lending_stablecoin",
+            "top_k": 2,
+            "triage": {
+                "platform": "immunefi",
+                "target_chain": "Mainnet",
+                "profit_usd": 1000,
+                "attack_capital_usd": 100,
+                "victim_loss_usd": 1000,
+                "tvl_usd": 100000,
+                "is_repeatable": false,
+                "affects_principal_or_yield": true,
+                "requires_frontrun": false,
+                "poc_passed": true
+            }
+        }),
+    );
+    assert!(!is_error, "{result}");
+    assert!(result["count"].as_u64().unwrap() >= 1, "{result}");
+    assert!(result["cards"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|card| card["category"] == "Lending / ERC-4626 / Stablecoin"));
+    assert!(result["triage"]["verdict"]
+        .as_str()
+        .is_some_and(|verdict| verdict.contains("VALID")));
 }
 
 #[cfg(windows)]

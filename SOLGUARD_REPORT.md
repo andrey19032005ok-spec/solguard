@@ -35,7 +35,7 @@ SolGuard — локальный анализатор безопасности So
 | Показатель | Значение |
 | --- | ---: |
 | Детекторов | 28 |
-| MCP-инструментов | 7 |
+| MCP-инструментов | 8 |
 | MCP-промптов | 3 |
 | MCP-ресурсов | 1 |
 | Тестов | 231 (231 passed, 0 failed) |
@@ -111,7 +111,7 @@ SolGuard — локальный анализатор безопасности So
 | `src/ui/` | `index.html`, `styles.css`, `app.js` |
 | `src/config.rs` | `solguard.toml`, `[ai]` provider/model/base_url, baseline, fingerprints |
 | `src/lsp.rs` | JSON-RPC LSP поверх stdin/stdout, multi-root workspace |
-| `src/mcp.rs` | MCP stdio JSON-RPC 2.0, 7 инструментов, 3 промпта, `solguard://rules`, C3 storage layout, taint summary, PoC sandbox, fuzz harness, upgrade diff |
+| `src/mcp.rs` | MCP stdio JSON-RPC 2.0, 8 инструментов, 3 промпта, `solguard://rules`, C3 storage layout, taint summary, PoC sandbox, fuzz harness, upgrade diff, Centurion KB/triage |
 | `src/init.rs` | `solguard init` для OpenCode/Gemini/Antigravity/pre-commit, JSON-merge, agent rules/workflows |
 | `editors/vscode/` | Dependency-free VS Code client |
 | `action.yml` | Composite GitHub Action |

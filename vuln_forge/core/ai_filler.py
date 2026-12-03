@@ -1,0 +1,188 @@
+"""AI-assisted filling of the single marked block in a fork-PoC template.
+
+The model is never allowed to rewrite the fork setup, flash-loan plumbing,
+imports or final impact assertions. It receives those as immutable context and
+must return only the statements for ``__CENTURION_AI_TODO__``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.error
+import urllib.request
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+MARKER = "// __CENTURION_AI_TODO__"
+PROVIDER_DEFAULTS = {
+    "deepseek": {
+        "base_url": "https://api.deepseek.com/v1",
+        "model": "deepseek-chat",
+        "key_env": "DEEPSEEK_API_KEY",
+    },
+    "gemini": {
+        "base_url": "https://generativelanguage.googleapis.com/v1beta/openai",
+        "model": "gemini-3.1-flash-lite-preview",
+        "key_env": "GEMINI_API_KEY",
+    },
+    "ollama": {
+        "base_url": "http://127.0.0.1:11434/v1",
+        "model": "llama3.1",
+        "key_env": "",
+    },
+}
+
+
+@dataclass
+class AIConfig:
+    provider: str = "auto"
+    model: str = ""
+    base_url: str = ""
+    api_key: str = ""
+    timeout: int = 180
+    temperature: float = 0.1
+    max_tokens: int = 5000
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_env(cls, provider: str = "auto", model: str = "") -> "AIConfig":
+        provider = (provider or "auto").lower()
+        if provider == "auto":
+            if os.environ.get("DEEPSEEK_API_KEY"):
+                provider = "deepseek"
+            elif os.environ.get("GEMINI_API_KEY"):
+                provider = "gemini"
+            elif os.environ.get("OLLAMA_HOST"):
+                provider = "ollama"
+            else:
+                provider = "deepseek"
+        defaults = PROVIDER_DEFAULTS.get(provider, {})
+        return cls(
+            provider=provider,
+            model=model or os.environ.get("SOLGUARD_AI_MODEL", "") or defaults.get("model", ""),
+            base_url=os.environ.get("SOLGUARD_AI_BASE_URL", "") or defaults.get("base_url", ""),
+            api_key=os.environ.get("SOLGUARD_AI_API_KEY", "")
+            or (os.environ.get(defaults.get("key_env", ""), "") if defaults.get("key_env") else ""),
+        )
+
+    @property
+    def enabled(self) -> bool:
+        if self.provider == "ollama":
+            return bool(self.base_url)
+        return bool(self.api_key and self.base_url and self.model)
+
+
+class AIFiller:
+    def __init__(self, config: AIConfig | None = None, transport: Callable[[str], str] | None = None):
+        self.config = config or AIConfig.from_env()
+        self.transport = transport
+
+    def _chat(self, prompt: str) -> str:
+        if self.transport:
+            return self.transport(prompt)
+        if not self.config.enabled:
+            raise RuntimeError(
+                f"AI provider '{self.config.provider}' is not configured "
+                f"(set {PROVIDER_DEFAULTS.get(self.config.provider, {}).get('key_env', 'API key')})"
+            )
+        url = self.config.base_url.rstrip("/") + "/chat/completions"
+        payload = {
+            "model": self.config.model,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "You are a senior Solidity exploit engineer. Return ONLY the "
+                        "statements that replace one marker inside a Foundry PoC. "
+                        "Do not add imports, contracts, functions, markdown or prose."
+                    ),
+                },
+                {"role": "user", "content": prompt},
+            ],
+            "temperature": self.config.temperature,
+            "max_tokens": self.config.max_tokens,
+        }
+        headers = {"Content-Type": "application/json"}
+        if self.config.api_key:
+            headers["Authorization"] = f"Bearer {self.config.api_key}"
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.config.timeout) as response:
+                body = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            detail = error.read().decode("utf-8", errors="replace")[:1000]
+            raise RuntimeError(f"AI HTTP {error.code}: {detail}") from error
+        except Exception as error:
+            raise RuntimeError(f"AI request failed: {error}") from error
+        try:
+            return str(body["choices"][0]["message"]["content"])
+        except (KeyError, IndexError, TypeError) as error:
+            raise RuntimeError(f"unexpected AI response: {body}") from error
+
+    def build_prompt(self, template: str, context: dict[str, Any]) -> str:
+        card = context.get("card") or context.get("kb_card") or {}
+        function = context.get("function_source") or context.get("function") or context.get("source") or ""
+        signature = context.get("function_signature") or context.get("signature") or ""
+        tokens = context.get("token_addresses") or context.get("tokens") or []
+        return f"""Target: {context.get("protocol", "unknown protocol")} on {context.get("target_chain", "unknown chain")}
+
+TARGET FUNCTION SIGNATURE:
+{signature}
+
+TARGET FUNCTION SOURCE (from solguard_inspect_function):
+```solidity
+{function}
+```
+
+TOKEN / PROTOCOL ADDRESSES:
+{json.dumps(tokens, indent=2, ensure_ascii=False)}
+
+RELEVANT CENTURION KB CARD:
+{json.dumps(card, indent=2, ensure_ascii=False)}
+
+IMMUTABLE FOUNDRY PoC SHELL (do not modify anything outside the marker):
+```solidity
+{template}
+```
+
+Replace ONLY:
+{MARKER}
+
+Requirements:
+- Return Solidity statements only, no markdown fences, no imports, no contract/function wrapper.
+- Use the existing `TARGET`, `ATTACKER`, `TOKEN`, `IERC20`, `BALANCER_VAULT`, `AAVE_V3_POOL` and flash-loan helpers.
+- The statements must set `profit` (ETH delta) and `{context.get("stolen_shares_var", "stolenShares")}` when applicable.
+- Do not add `TODO`, placeholders or explanatory prose.
+- Keep the final `assertGt` checks meaningful: exploit must produce measurable attacker profit or permanent revert.
+"""
+
+    def fill(self, template: str, context: dict[str, Any]) -> dict[str, Any]:
+        if MARKER not in template:
+            raise RuntimeError(f"template does not contain {MARKER}")
+        prompt = self.build_prompt(template, context)
+        raw = self._chat(prompt).strip()
+        fenced = re.search(r"```(?:solidity)?\s*(.*?)```", raw, flags=re.DOTALL | re.IGNORECASE)
+        body = (fenced.group(1) if fenced else raw).strip()
+        if MARKER in body or "TODO" in body:
+            raise RuntimeError("AI returned a placeholder/TODO")
+        if any(token in body for token in ("pragma solidity", "import ", "contract CenturionAttack")):
+            raise RuntimeError("AI attempted to modify the immutable shell")
+        if not body:
+            raise RuntimeError("AI returned an empty block")
+        indented = "\n".join("        " + line if line.strip() else "" for line in body.splitlines())
+        filled = template.replace(MARKER, indented)
+        return {
+            "provider": self.config.provider,
+            "model": self.config.model,
+            "body": indented,
+            "source": filled,
+            "prompt": prompt,
+            "raw": raw,
+        }

@@ -5,5 +5,9 @@
 /benchmarks/.cache/
 /benchmarks/results.json
 /vuln_db/index/vectors.*
+/tests/fixtures/centurion/out/
+/tests/fixtures/centurion/cache/
+/tests/fixtures/centurion/centurion_output/
+/tests/fixtures/centurion/test/
 __pycache__/
 *.py[cod]

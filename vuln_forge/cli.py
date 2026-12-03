@@ -48,6 +48,10 @@ def main(argv: list[str] | None = None) -> int:
     audit.add_argument("--fork-block", type=int, default=0)
     audit.add_argument("--out", default=None)
     audit.add_argument("--iterations", type=int, default=2)
+    audit.add_argument("--ai-provider", default="", help="deepseek, gemini, ollama, or empty")
+    audit.add_argument("--ai-model", default="")
+    audit.add_argument("--contract", default="")
+    audit.add_argument("--function", default="")
     audit.add_argument("--no-execute", action="store_true")
     audit.add_argument("--json", action="store_true")
 
@@ -60,9 +64,11 @@ def main(argv: list[str] | None = None) -> int:
     workbench.add_argument("--fork-block", type=int, default=0)
     workbench.add_argument("--platform", default="immunefi")
     workbench.add_argument("--chain", default="Mainnet")
+    workbench.add_argument("--ai-provider", default="")
+    workbench.add_argument("--ai-model", default="")
 
     triage = sub.add_parser("triage", help="apply the judge calibration rules")
-    triage.add_argument("--platform", choices=["immunefi", "sherlock", "c4"], default="immunefi")
+    triage.add_argument("--platform", choices=["immunefi", "sherlock", "c4", "cantina", "guardian", "remedy"], default="immunefi")
     triage.add_argument("--chain", default="Mainnet")
     triage.add_argument("--profit", type=float, default=1000)
     triage.add_argument("--capital", type=float, default=100)
@@ -76,6 +82,14 @@ def main(argv: list[str] | None = None) -> int:
     triage.add_argument("--bug-class", default="")
     triage.add_argument("--max-path", default="")
     triage.add_argument("--json", action="store_true")
+
+    kb = sub.add_parser("kb-query", help="query the Centurion KB and optionally calibrate triage")
+    kb.add_argument("--stdin", action="store_true", help="read a JSON request from stdin")
+    kb.add_argument("--query", default="")
+    kb.add_argument("--vertical", default=None)
+    kb.add_argument("--top-k", type=int, default=5)
+    kb.add_argument("--semantic", action="store_true")
+    kb.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
     if args.command == "classify":
@@ -107,6 +121,10 @@ def main(argv: list[str] | None = None) -> int:
             iterations=args.iterations,
             out_dir=args.out,
             execute=not args.no_execute,
+            ai_provider=args.ai_provider,
+            ai_model=args.ai_model,
+            contract=args.contract,
+            function=args.function,
         )
         _print(result if args.json else _format_audit(result), args.json)
         return 0 if result["status"] in {"confirmed", "static_only", "inconclusive"} else 1
@@ -118,6 +136,8 @@ def main(argv: list[str] | None = None) -> int:
             fork_block=args.fork_block,
             platform=args.platform,
             target_chain=args.chain,
+            ai_provider=args.ai_provider,
+            ai_model=args.ai_model,
         )
         serve(workbench, args.host, args.port)
         return 0
@@ -141,6 +161,12 @@ def main(argv: list[str] | None = None) -> int:
         )
         _print(result if args.json else result["verdict"], args.json)
         return 0 if result["valid"] else 1
+    if args.command == "kb-query":
+        from vuln_forge.api.kb_bridge import main as kb_main
+
+        if args.stdin:
+            return kb_main(["--stdin"])
+        return kb_main([json.dumps({"query": args.query, "vertical": args.vertical, "top_k": args.top_k, "semantic": args.semantic})])
     return 2
 
 

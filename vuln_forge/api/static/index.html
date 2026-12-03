@@ -103,7 +103,10 @@
     <select id="platform">
       <option value="immunefi">Immunefi v2.3</option>
       <option value="sherlock">Sherlock</option>
-      <option value="c4">Code4rena (Standard)</option>
+      <option value="cantina">Cantina</option>
+      <option value="guardian">Guardian</option>
+      <option value="remedy">Remedy</option>
+      <option value="c4">Code4rena (legacy — closed May 2026)</option>
     </select>
     <label style="margin:0;color:var(--muted)">Chain</label>
     <select id="chain">
@@ -158,10 +161,28 @@
         <div><label><input id="frontrun" type="checkbox"> requires front-run</label></div>
         <div><label><input id="poc" type="checkbox" checked> forge PASS</label></div>
       </div>
-      <label>Max-severity path (for generic classes)</label>
-      <input id="path" class="full" placeholder="withdraw() -> callback -> drain">
+      <label>AI PoC filler</label>
+      <div class="row">
+        <div>
+          <select id="aiProvider">
+            <option value="">disabled</option>
+            <option value="deepseek">DeepSeek</option>
+            <option value="gemini">Gemini</option>
+            <option value="ollama">Ollama</option>
+          </select>
+        </div>
+        <div><input id="aiModel" placeholder="model (optional)"></div>
+      </div>
+      <div class="row">
+        <div><label>Inspect signature</label><input id="functionSignature" placeholder="withdraw(uint256)"></div>
+        <div><label>Token addresses</label><input id="tokens" placeholder="0x..., 0x..."></div>
+      </div>
+      <label>Inspected function source</label>
+      <textarea id="functionSource" rows="3" class="full" placeholder="Paste the solguard_inspect_function source slice"></textarea>
       <label>Scope excludes (comma separated)</label>
       <input id="scope" class="full" placeholder="external stablecoin depeg, third-party oracle failure">
+      <label>Max-severity path (for generic classes)</label>
+      <input id="path" class="full" placeholder="withdraw() -> callback -> drain">
 
       <div class="actions">
         <button class="primary" id="run">Run 5-step audit</button>
@@ -273,7 +294,14 @@ async function runAudit() {
         fork_block: Number($("fork").value || 0),
         platform: $("platform").value,
         target_chain: $("chain").value,
-        triage_inputs: triagePayload()
+        triage_inputs: triagePayload(),
+        ai_provider: $("aiProvider").value,
+        ai_model: $("aiModel").value,
+        ai_context: {
+          function_signature: $("functionSignature").value,
+          function_source: $("functionSource").value,
+          token_addresses: list("tokens")
+        }
       })
     });
     renderResult(result);

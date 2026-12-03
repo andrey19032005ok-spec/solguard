@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import re
 import shutil
 import subprocess
@@ -13,13 +15,18 @@ def tool_available(name: str) -> bool:
     return shutil.which(name) is not None
 
 
-def run_command(command: list[str], cwd: str | Path | None = None, timeout: int = 180) -> dict[str, Any]:
+def run_command(
+    command: list[str],
+    cwd: str | Path | None = None,
+    timeout: int = 180,
+    max_chars: int = 12000,
+) -> dict[str, Any]:
     try:
         completed = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=timeout)
         return {
             "command": command,
             "returncode": completed.returncode,
-            "stdout": completed.stdout[-12000:],
+            "stdout": completed.stdout[-max_chars:],
             "stderr": completed.stderr[-12000:],
             "timed_out": False,
         }
@@ -29,30 +36,58 @@ def run_command(command: list[str], cwd: str | Path | None = None, timeout: int 
         return {
             "command": command,
             "returncode": 124,
-            "stdout": (error.stdout or "")[-12000:] if isinstance(error.stdout, str) else "",
+            "stdout": (error.stdout or "")[-max_chars:] if isinstance(error.stdout, str) else "",
             "stderr": (error.stderr or "")[-12000:] if isinstance(error.stderr, str) else "",
             "timed_out": True,
         }
 
 
-class StaticToolsRunner:
-    """Runs optional Slither/Aderyn; absence is a skipped step, not a failure."""
+def find_solguard_binary() -> Path | None:
+    explicit = os.environ.get("SOLGUARD_BIN")
+    if explicit and Path(explicit).is_file():
+        return Path(explicit)
+    root = Path(__file__).resolve().parents[2]
+    suffix = ".exe" if os.name == "nt" else ""
+    for profile in ("release", "debug"):
+        candidate = root / "target" / profile / f"solguard{suffix}"
+        if candidate.is_file():
+            return candidate
+    found = shutil.which("solguard")
+    return Path(found) if found else None
 
-    def __init__(self, timeout: int = 180):
+
+class StaticToolsRunner:
+    """Runs the SolGuard binary instead of external Slither/Aderyn.
+
+    The Centurion KB/classifier/low-level scanner remains in Python, but the
+    semantic Solidity pass is delegated to `solguard scan --profile audit`.
+    """
+
+    def __init__(self, timeout: int = 180, binary: str | Path | None = None):
         self.timeout = timeout
+        self.binary = Path(binary) if binary else None
 
     def run(self, project_root: str | Path) -> dict[str, Any]:
         root = Path(project_root)
-        result: dict[str, Any] = {}
-        if tool_available("slither"):
-            result["slither"] = run_command(["slither", str(root), "--json", "-"], root, self.timeout)
-        else:
-            result["slither"] = {"status": "skipped", "reason": "slither not installed"}
-        if tool_available("aderyn"):
-            result["aderyn"] = run_command(["aderyn", str(root)], root, self.timeout)
-        else:
-            result["aderyn"] = {"status": "skipped", "reason": "aderyn not installed"}
-        return result
+        binary = self.binary or find_solguard_binary()
+        if binary is None:
+            return {"solguard": {"status": "skipped", "reason": "solguard binary not found"}}
+        result = run_command(
+            [str(binary), "scan", str(root), "--profile", "audit", "--format", "json"],
+            root,
+            self.timeout,
+            max_chars=2_000_000,
+        )
+        parsed: dict[str, Any] | None = None
+        try:
+            parsed = json.loads(result.get("stdout", "") or "{}")
+        except Exception:
+            parsed = None
+        result["status"] = "complete" if parsed is not None else "failed"
+        if parsed is not None:
+            result["report"] = parsed
+            result["summary"] = parsed.get("summary", {})
+        return {"solguard": result}
 
 
 class ForgeExecutor:
@@ -88,12 +123,20 @@ class ForgeExecutor:
                 pass
         stdout = result.get("stdout", "")
         stderr = result.get("stderr", "")
-        passed = result.get("returncode") == 0 and "[PASS]" in stdout
-        failed = result.get("returncode") != 0 or "[FAIL]" in stdout
-        compiler_error = stderr if ("Error:" in stderr or "Compiler run failed" in stdout) else ""
+        compiler_error = stderr if ("Error:" in stderr or "Compiler run failed" in stdout or "Compiler run failed" in stderr) else ""
+        if compiler_error:
+            status = "compiler_error"
+        elif result.get("returncode") == 0 and "[SKIP]" in stdout:
+            status = "skipped"
+        elif result.get("returncode") == 0 and "[PASS]" in stdout:
+            status = "passed"
+        elif result.get("returncode") != 0 or "[FAIL]" in stdout:
+            status = "failed"
+        else:
+            status = "unknown"
         result.update(
-            status="passed" if passed else "failed" if failed else "unknown",
-            passed=passed,
+            status=status,
+            passed=status == "passed",
             compiler_error=compiler_error,
             trace=stdout[-8000:],
             test_path=str(test_path),

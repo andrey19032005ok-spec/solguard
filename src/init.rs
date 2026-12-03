@@ -500,6 +500,7 @@ const OPENCODE_AGENTS: &str = r#"## SolGuard security workflow
 - Use `solguard_call_graph` for Router/Vault/Hook attack chains and `solguard_storage_layout` for upgrade/storage assumptions.
 - Generate a Foundry PoC for each suspected High/Critical and verify it with `solguard_verify_poc` before reporting it.
 - For stateful contracts, call `solguard_generate_fuzz_harness` and add 2-3 protocol-specific invariant formulas.
+- For hooks, perps, intents, lending or RWA, call `solguard_query_kb` with the vertical and economic triage payload before reporting.
 - For upgrade or proxy changes, call `solguard_diff_upgrade` and block on STORAGE_COLLISION, GAP_MISMATCH or AUTH_REMOVED.
 - Report only findings confirmed by code or a verified PoC; include rule id, `file:line`, and the PoC result.
 - Use code with caution: findings and PoCs are hypotheses, not a substitute for a manual audit."#;
@@ -537,6 +538,7 @@ const GEMINI_MEMORY: &str = r#"## SolGuard security rules
 - Use `solguard_call_graph` for multi-contract attack paths and `solguard_storage_layout` for upgrade/storage checks.
 - Every High/Critical hypothesis must be checked with a Foundry PoC through `solguard_verify_poc` (sandboxed, no `--ffi`).
 - For stateful contracts, call `solguard_generate_fuzz_harness` and fill 2-3 protocol-specific invariant formulas.
+- For hooks/perps/intents/RWA, call `solguard_query_kb` with the vertical and triage payload.
 - For proxy/upgrade diffs, call `solguard_diff_upgrade` and block on storage, gap or auth regressions.
 - Report only code-confirmed or PoC-verified findings. Use code with caution."#;
 
@@ -547,6 +549,7 @@ const ANTIGRAVITY_RULES: &str = r#"# SolGuard security rules
 - Use `solguard_call_graph` for Router/Vault/Hook chains and `solguard_storage_layout` for proxy/storage assumptions.
 - Generate a Foundry PoC for every suspected High/Critical and verify it with `solguard_verify_poc`.
 - For stateful contracts, call `solguard_generate_fuzz_harness` before concluding and add 2-3 solvency invariants.
+- For hooks, perps, intents, RWA or weird tokens, call `solguard_query_kb` and use the returned verdict.
 - For upgrade diffs, call `solguard_diff_upgrade` and treat storage collisions, gap mismatches and lost auth as blocking.
 - Never claim a vulnerability without a code path or a verified PoC. Use code with caution.
 "#;

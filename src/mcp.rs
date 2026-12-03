@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
@@ -220,6 +221,7 @@ fn call_tool(root: &Path, name: &str, args: &Value) -> Result<Value> {
         "solguard_verify_poc" => tool_verify_poc(root, args),
         "solguard_generate_fuzz_harness" => tool_generate_fuzz_harness(root, args),
         "solguard_diff_upgrade" => tool_diff_upgrade(root, args),
+        "solguard_query_kb" => tool_query_kb(args),
         other => bail!("unknown tool '{other}'"),
     }
 }
@@ -322,6 +324,26 @@ fn tools_list() -> Value {
                         "from": { "type": "string", "description": "Alias for old." },
                         "to": { "type": "string", "description": "Alias for new." },
                         "contract": { "type": "string", "description": "Contract name when a file contains multiple contracts." }
+                    },
+                    "required": [],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solguard_query_kb",
+                "description": "Query the Centurion 2016-2026 knowledge base by semantic/symbol search and optionally run the judge triage_calibrator. Use it for Uniswap v4 hooks, intents, ERC-4626/lending, RWA, perps, staking and weird ERC-20. Returns cards with all five attributes plus an optional platform verdict (Immunefi, Sherlock, Cantina, Guardian, Remedy; Code4rena is legacy/closed May 2026).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string", "description": "Natural-language or symbol query, e.g. 'read-only reentrancy oracle'." },
+                        "vertical": { "type": "string", "description": "Optional archetype filter: uniswap_v4_hook, intent_erc7683, erc4626_lending_stablecoin, rwa, perp_dex, lrt_staking_dao, bridge, weird, edge, hybrid." },
+                        "top_k": { "type": "integer", "minimum": 1, "maximum": 50, "default": 5 },
+                        "semantic": { "type": "boolean", "default": false, "description": "Use BGE-M3 vector search; default is fast lexical Symbol Grounding." },
+                        "triage": {
+                            "type": "object",
+                            "description": "Optional triage_calibrator payload: profit_usd, attack_capital_usd, victim_loss_usd, tvl_usd, is_repeatable, affects_principal_or_yield, requires_frontrun, target_chain, platform, scope_excludes, poc_passed, bug_class, max_severity_path.",
+                            "additionalProperties": true
+                        }
                     },
                     "required": [],
                     "additionalProperties": false
@@ -889,6 +911,198 @@ fn tool_diff_upgrade(root: &Path, args: &Value) -> Result<Value> {
         .context("missing `new` (or `to`) argument")?;
     let report = crate::upgrade::compare_specs(old, new, optional_str(args, "contract"), root)?;
     Ok(serde_json::to_value(report)?)
+}
+
+fn centurion_repo_root() -> Option<PathBuf> {
+    if let Ok(value) = std::env::var("SOLGUARD_REPO_ROOT") {
+        let path = PathBuf::from(value);
+        if path.join("vuln_forge/api/kb_bridge.py").is_file() {
+            return Some(path);
+        }
+    }
+    if let Ok(executable) = std::env::current_exe() {
+        for ancestor in executable.ancestors() {
+            if ancestor.join("vuln_forge/api/kb_bridge.py").is_file() {
+                return Some(ancestor.to_path_buf());
+            }
+        }
+    }
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if manifest.join("vuln_forge/api/kb_bridge.py").is_file() {
+        return Some(manifest.to_path_buf());
+    }
+    None
+}
+
+fn run_kb_bridge(repo: &Path, payload: &Value) -> Result<Value> {
+    let python = std::env::var("SOLGUARD_PYTHON").unwrap_or_else(|_| "python".to_owned());
+    let mut child = Command::new(&python)
+        .args(["-m", "vuln_forge", "kb-query", "--stdin"])
+        .current_dir(repo)
+        .env("PYTHONPATH", repo)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("cannot start Python KB bridge with '{python}'"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(payload.to_string().as_bytes())
+            .context("cannot write KB bridge request")?;
+    }
+    let output = child.wait_with_output().context("KB bridge failed")?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!("KB bridge exited with {}: {}", output.status, stderr.trim());
+    }
+    let value: Value =
+        serde_json::from_slice(&output.stdout).context("KB bridge returned invalid JSON")?;
+    if value.get("error").is_some() {
+        bail!("KB bridge error: {}", value["error"]);
+    }
+    Ok(value)
+}
+
+fn vertical_category(value: &str) -> Option<&'static str> {
+    match value.to_ascii_lowercase().as_str() {
+        "uniswap_v4_hook" | "hook" => Some("Spot DEX"),
+        "intent_erc7683" | "intent" => Some("Intent"),
+        "erc4626_lending_stablecoin" | "lending" => Some("Lending"),
+        "rwa" => Some("RWA"),
+        "perp_dex" | "perp" => Some("Perp DEX"),
+        "lrt_staking_dao" | "staking" => Some("Staking"),
+        "bridge" => Some("Bridge"),
+        "weird" => Some("Weird ERC-20"),
+        "edge" => Some("ERC-20 Edge"),
+        "hybrid" => Some("Hybrid"),
+        _ => None,
+    }
+}
+
+fn fallback_query_kb(
+    repo: &Path,
+    query: &str,
+    vertical: Option<&str>,
+    top_k: usize,
+    triage: Option<&Value>,
+) -> Result<Value> {
+    if triage.is_some() {
+        bail!("triage requires the Python Centurion bridge");
+    }
+    let cards_path = repo.join("vuln_db/raw/kb_2026/cards.jsonl");
+    let content = std::fs::read_to_string(&cards_path)
+        .with_context(|| format!("cannot read '{}'", cards_path.display()))?;
+    let terms = query
+        .split_whitespace()
+        .map(|term| term.to_ascii_lowercase())
+        .filter(|term| !term.is_empty())
+        .collect::<Vec<_>>();
+    let mut cards = Vec::new();
+    for line in content.lines().filter(|line| !line.trim().is_empty()) {
+        let card: Value = serde_json::from_str(line)?;
+        if let Some(vertical) = vertical {
+            let category = card.get("category").and_then(Value::as_str).unwrap_or("");
+            if let Some(prefix) = vertical_category(vertical) {
+                if !category.starts_with(prefix) {
+                    continue;
+                }
+            } else if !category
+                .to_ascii_lowercase()
+                .contains(&vertical.to_ascii_lowercase())
+            {
+                continue;
+            }
+        }
+        let haystack = format!(
+            "{} {} {} {} {} {}",
+            card.get("title").and_then(Value::as_str).unwrap_or(""),
+            card.get("summary").and_then(Value::as_str).unwrap_or(""),
+            card.get("root_cause").and_then(Value::as_str).unwrap_or(""),
+            card.get("detection").and_then(Value::as_str).unwrap_or(""),
+            card.get("category").and_then(Value::as_str).unwrap_or(""),
+            card.get("tags").map(Value::to_string).unwrap_or_default(),
+        )
+        .to_ascii_lowercase();
+        let score = terms
+            .iter()
+            .map(|term| haystack.matches(term).count())
+            .sum::<usize>();
+        if query.is_empty() || score > 0 {
+            cards.push((score, card));
+        }
+    }
+    cards.sort_by_key(|left| std::cmp::Reverse(left.0));
+    let selected = cards
+        .into_iter()
+        .take(top_k)
+        .map(|(score, card)| {
+            json!({
+                "id": card.get("id"),
+                "title": card.get("title"),
+                "category": card.get("category"),
+                "vertical": card.get("vertical"),
+                "severity": card.get("severity"),
+                "summary": card.get("summary"),
+                "root_cause": card.get("root_cause"),
+                "antipattern": card.get("antipattern"),
+                "detection": card.get("detection"),
+                "mapping": {
+                    "immunefi": card.get("immunefi"),
+                    "c4": card.get("c4"),
+                    "sherlock": card.get("sherlock")
+                },
+                "score": score,
+                "path": format!("vuln_db/raw/kb_2026/{}", card.get("file").and_then(Value::as_str).unwrap_or(""))
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({
+        "query": query,
+        "vertical": vertical,
+        "count": selected.len(),
+        "cards": selected,
+        "bridge": "rust-fallback"
+    }))
+}
+
+fn tool_query_kb(args: &Value) -> Result<Value> {
+    let query = optional_str(args, "query").unwrap_or("");
+    let vertical = optional_str(args, "vertical");
+    if query.trim().is_empty() && vertical.is_none() {
+        bail!("provide `query` and/or `vertical`");
+    }
+    let top_k = args
+        .get("top_k")
+        .and_then(Value::as_u64)
+        .unwrap_or(5)
+        .clamp(1, 50) as usize;
+    let triage = args.get("triage").cloned();
+    let semantic = args
+        .get("semantic")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let payload = json!({
+        "query": query,
+        "vertical": vertical,
+        "top_k": top_k,
+        "semantic": semantic,
+        "triage": triage.clone()
+    });
+    if let Some(repo) = centurion_repo_root() {
+        match run_kb_bridge(&repo, &payload) {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                if triage.is_some() {
+                    return Err(error);
+                }
+                let mut fallback = fallback_query_kb(&repo, query, vertical, top_k, None)?;
+                fallback["bridge_error"] = Value::String(format!("{error:#}"));
+                return Ok(fallback);
+            }
+        }
+    }
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    fallback_query_kb(&manifest, query, vertical, top_k, triage.as_ref())
 }
 
 fn contract_by_name<'a>(index: &'a WorkspaceIndex, name: &str) -> Option<&'a IndexedContract> {
@@ -1467,10 +1681,11 @@ const AUDIT_WORKSPACE_PROMPT: &str = r#"Audit the Solidity workspace at `{path}`
 1. Call `solguard_scan` with `path` `{path}` and `profile` `{profile}`.
 2. For every High/Critical finding, call `solguard_inspect_function` with the reported contract and function. Do not read whole files, `lib/`, `node_modules/`, or generated artifacts.
 3. Use `solguard_call_graph` to trace Router/Vault/Hook attack chains and `solguard_storage_layout` for proxy/upgrade and invariant assumptions.
-4. For each suspected High/Critical, generate a minimal Foundry test and call `solguard_verify_poc`; inspect `compiler_error` and `stdout_trace`.
-5. For stateful contracts, call `solguard_generate_fuzz_harness`, then replace the TODO placeholders with 2-3 protocol-specific solvency formulas.
-6. Triage false positives: only report a finding when the code path is reachable or a PoC passed. Include rule id, `file:line`, attack path, and PoC status.
-7. Use code with caution: findings and PoCs are hypotheses, not a substitute for a manual audit."#;
+4. For Uniswap v4 hooks, intents, ERC-4626/lending, RWA, perps, staking or weird ERC-20, call `solguard_query_kb` with the relevant `vertical` and the economic `triage` payload; use the returned cards and verdict before reporting.
+5. For each suspected High/Critical, generate a minimal Foundry test and call `solguard_verify_poc`; inspect `compiler_error` and `stdout_trace`.
+6. For stateful contracts, call `solguard_generate_fuzz_harness`, then replace the TODO placeholders with 2-3 protocol-specific solvency formulas.
+7. Triage false positives: only report a finding when the code path is reachable or a PoC passed. Include rule id, `file:line`, attack path, and PoC status.
+8. Use code with caution: findings and PoCs are hypotheses, not a substitute for a manual audit."#;
 
 const PROVE_FINDING_PROMPT: &str = r#"Prove the Solidity finding in `{contract}.{function}`.
 

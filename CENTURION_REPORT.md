@@ -1,0 +1,639 @@
+# Centurion: отчёт по четырём реализованным блокам
+
+**Проект:** SolGuard / Centurion
+**Репозиторий:** `C:\Users\andre\OneDrive\Documenten\Проект по умолчанию\solguard`
+**Синхронизированная копия:** `D:\solguard`
+**Дата отчёта:** 3 декабря 2026
+**Последний коммит:** `11ca145 Add Centurion judge calibration and workbench UI`
+
+---
+
+## 1. Краткое резюме
+
+> Примечание по нумерации: сообщения с Task 1 и Task 2 пришли подряд, поэтому
+> классификатор/сканер и генератор инвариантов были закоммичены в одном
+> коммите `040fefc`. Ниже они разделены по смыслу на блоки 1 и 2.
+
+Реализованы четыре связанных блока Centurion:
+
+1. **База знаний 2016–2026, классификатор вертикалей и сканер EVM/компиляторных ловушек.**
+2. **Генератор доменных инвариантов, Foundry/Medusa handlers, Weird ERC-20 моки и symbolic runners.**
+3. **Замкнутый 5-ступенчатый пайплайн поиска уязвимостей и DeFiHackLabs-style fork-PoC.**
+4. **Судейский калибратор Immunefi v2.3 / Sherlock / Cantina / Guardian / Remedy и Centurion UI.**
+
+Ключевые цифры:
+
+| Показатель | Значение |
+| --- | ---: |
+| Карточек базы знаний | **147** |
+| Категорий KB | **19** |
+| Проверок Perp DEX | **40** |
+| Symbol Grounding символов | **939** |
+| BGE-M3 индекс | **147 × 1024** (`vectors.npz`) |
+| Foundry | **1.10.1** (`forge` + `anvil`) |
+| Python-тестов (pytest) | **42 passed** |
+| Rust-тестов | **231 passed** |
+| CI runs | 3 успешных run для трёх коммитов |
+| Файлов в `D:\solguard` | **303** |
+
+---
+
+## 2. Блок 1 — база знаний, классификатор, EVM-сканер
+
+### 2.1. Структура знаний
+
+Создан каталог:
+
+```text
+vuln_db/raw/kb_2026/
+├── cards.jsonl          # machine-readable корпус
+├── manifest.json        # 147 карточек, 19 категорий
+├── README.md
+└── kb2026-*.md          # 147 человекочитаемых карточек
+```
+
+Каждая карточка содержит обязательные пять атрибутов:
+
+1. **Суть**
+2. **Корневая причина**
+3. **Антипаттерн**
+4. **Метод детекции**
+5. **Маппинг Immunefi / C4 / Sherlock**
+
+Покрытие:
+
+- OWASP SC01/SC03/SC04/SC05/SC06/SC07/SC08/SC09/SC10;
+- signatures/EIP-712/ERC-2612/ERC-2771;
+- Spot DEX/Uniswap v4 Hooks;
+- Intent/ERC-7683;
+- ERC-4626/Lending/Stablecoin;
+- RWA;
+- **все 40 Guardian-проверок Perp DEX**;
+- LRT/Staking/DAO;
+- Bridge;
+- 24+ weird ERC-20;
+- 6 edge-кейсов ERC-20;
+- 5 hybrid-векторов.
+
+Генератор:
+
+```text
+scripts/kb_seed_2026.py
+scripts/generate_kb.py
+```
+
+Детерминированная проверка:
+
+```powershell
+python scripts/generate_kb.py --check
+```
+
+### 2.2. RAG-индексация
+
+`scripts/rank_vectors.py` реализует:
+
+- BGE-M3 backend (`BAAI/bge-m3`) через `FlagEmbedding` или `sentence-transformers`;
+- Symbol Grounding:
+  - Solidity-идентификаторы;
+  - ERC/EIP-номера;
+  - селекторы и адреса;
+  - алиасы (`TSTORE -> EIP-1153`, `ERC4626 -> vault/shares/inflation`, `ERC7683 -> intent/solver/filler`, `Permit2 -> witness/nonce/deadline` и т.д.);
+- офлайн-режим `--symbols-only`;
+- lexical fallback для `--query` без модели;
+- `vuln_db/index/symbol_index.json` — **147 карточек, 939 символов**;
+- `--self-test` проверяет наличие всех пяти атрибутов.
+
+Полный векторный индекс:
+
+```powershell
+pip install -r vuln_forge/requirements-rag.txt
+python scripts/rank_vectors.py --build
+python scripts/rank_vectors.py --query "read-only reentrancy oracle" --top-k 5
+```
+
+В текущем окружении собран **полный BGE-M3-индекс**:
+`147 × 1024` векторов, `vuln_db/index/vectors.npz` (~560 КБ), модель
+`BAAI/bge-m3` загружена через `FlagEmbedding`. Поиск по смыслу проверен
+запросом `read-only reentrancy oracle` (первый результат — KB26-0008).
+
+### 2.3. Классификатор вертикалей
+
+`vuln_forge/core/vertical_classifier.py` поддерживает 10 архетипов:
+
+1. Uniswap v4 Hook
+2. Intent / ERC-7683
+3. ERC-4626 / Lending / Stablecoin
+4. RWA
+5. Perp DEX
+6. LRT / Staking / DAO
+7. Bridge
+8. L2
+9. ERC-4337 / EIP-7702
+10. ZK Verifier
+
+Классификатор:
+
+- извлекает контракты, функции, импорты и state-переменные;
+- считает взвешенные семантические сигналы;
+- использует бонусы по именам контрактов/файлов;
+- возвращает primary/secondary архетипы, confidence, matches и релевантный пакет инвариантов;
+- для Perp DEX подтягивает все 40 проверок из KB.
+
+Пример:
+
+```powershell
+python -m vuln_forge classify src/ --json
+```
+
+### 2.4. Сканер EVM/компиляторных ловушек
+
+`vuln_forge/core/low_level_scanner.py` проверяет:
+
+- solc 0.8.28–0.8.33 + transient storage (TSTORE poison);
+- `tx.origin == msg.sender`;
+- `extcodesize == 0` и EIP-7702 delegated EOA;
+- TSTORE без явной очистки;
+- SELFDESTRUCT после EIP-6780;
+- строгое `address(this).balance == internalBalance`;
+- low-level `.call` без gas cap;
+- неограниченный returndata / Returnbomb;
+- Yul overwrite `0x40`/`0x60`;
+- удаление элементов `bytes` в памяти;
+- assembly narrowing (`uint8`/`address`/`bool`);
+- `sdiv(type(int256).min, -1)`;
+- `return` внутри modifier;
+- `abi.encodePacked` с несколькими динамическими аргументами;
+- L2: `applyL1ToL2Alias`, `sequencerUptimeFeed`, `block.number` deadlines;
+- ERC-4337: `userOpHash`, `validationData` bit packing, `postOp` gas;
+- устаревший Vyper < 0.4.0.
+
+Выход — JSON с `severity`, `code`, `file`, `line`, `recommendation`, `evidence`.
+
+---
+
+## 3. Блок 2 — инварианты, handlers и Weird ERC-20
+
+### 3.1. InvariantSuiteBuilder
+
+`vuln_forge/generators/foundry_suite_gen.py` генерирует:
+
+- 6 классов инвариантов:
+  - solvency;
+  - conservation;
+  - roundtrip;
+  - share/BPT monotonicity;
+  - state consistency/order independence;
+  - callback-safe invariants для read-only reentrancy.
+- `CenturionHandler.sol`:
+  - акторы `ALICE`, `BOB`, `CHARLIE`, `ATTACKER`;
+  - `useActor`, `_edge` с точками `0,1,2,8,9,max`;
+  - ghost-переменные `ghost_depositSum`, `ghost_withdrawSum`, `ghost_feeSum`, `ghost_mintedSum`;
+  - donation/micro-deposit spam;
+  - `afterInvariant`;
+  - `echidna_maximize_profit()` и `invariant_profit_leak()`.
+- `CenturionInvariant.t.sol`:
+  - `targetContract`;
+  - строгий `targetSelector`;
+  - профиль `[profile.centurion_fuzz]`:
+    - depth 200;
+    - runs 1000;
+    - max_time_delay 864000;
+    - max_block_delay 1000.
+
+### 3.2. Weird ERC-20
+
+`vuln_forge/templates/mocks/WeirdERC20Suite.sol` содержит детерминированные моки:
+
+- `FeeOnTransferToken`
+- `RebasingToken`
+- `NoReturnBoolToken`
+- `ReturnFalseToken`
+- `BlocklistToken`
+- `PausableToken`
+- `ApprovalRaceToken`
+- `RevertOnZeroTransferToken`
+- `LowDecimalToken`
+- `TwoDecimalToken`
+- `HighDecimalToken`
+- `TransferLessThanMaxToken`
+- `Bytes32MetadataToken`
+
+### 3.3. Medusa / Halmos / Certora
+
+- `medusa_runner.py` — optimization config (`optimization: true`, `seqLen`, `testLimit`) и команда `medusa fuzz --config`.
+- `halmos_runner.py` — `--loop = max_array_len + 2`, solver timeout, без слепой суммаризации сложных `mulDiv`/rounding функций.
+- `certora_runner.py` — `-optimisticSummary false` и явный loop unroll.
+
+---
+
+## 4. Блок 3 — замкнутый 5-ступенчатый пайплайн и fork-PoC
+
+### 4.1. run_closed_loop_audit
+
+`vuln_forge/core/orchestrator.py` реализует пять шагов.
+
+**Шаг 1. Static Recon & Compiler Audit**
+
+- `scan_low_level_traps()`;
+- Slither и Aderyn, если установлены;
+- версия solc, assembly, TSTORE, tx.origin, callbacks.
+
+**Шаг 2. Vertical Classification & Invariant Loading**
+
+- `classify_vertical()`;
+- загрузка доменных инвариантов;
+- KB-срез: для Perp DEX — 40 карточек, для Hook/Intent/Lending/RWA — соответствующие.
+
+**Шаг 3. Iterative Refutation via Execution**
+
+Генерируются и запускаются шесть стресс-паттернов:
+
+- donation 1 wei при `totalSupply == 0`;
+- 50–65 микро-операций на 8–9 wei;
+- multicall/TSTORE/read-only reentrancy;
+- Returnbomb/EIP-150;
+- recursive tick lock на 1–2 wei;
+- слэшинг 10–50% с полным выходом.
+
+Через `ForgeExecutor` запускается тест. Подтверждёнными остаются только
+гипотезы, прошедшие ожидаемый PASS/FAIL; остальные помечаются
+`refuted/noise/skipped`.
+
+**Шаг 4. Symbolic Edge-Case Proving**
+
+Извлекаются функции:
+
+- `convertToShares`
+- `convertToAssets`
+- `upscale`
+- `calculateHealth`
+- `computeDelta`
+- `mulDiv`
+- `mulUp`
+- `mulDown`
+
+Для них генерируется Halmos-харнесс с `--loop` и solver timeout.
+
+**Шаг 5. Platform Calibration Gate**
+
+Проверяются:
+
+- target resolved;
+- fork isolation;
+- `vm.label`;
+- минимальный капитал;
+- flash-loan helpers;
+- impact assertions;
+- trace command.
+
+Финальный PoC не выпускается, пока gate не пройден.
+
+### 4.2. DeFiHackLabs PoC
+
+`vuln_forge/generators/defihacklabs_poc.py` генерирует:
+
+- `CenturionAttack.t.sol`;
+- `EXPORTED_REPORT.md`.
+
+Обязательные элементы:
+
+1. **Fork isolation**
+   - `vm.createSelectFork(RPC_URL, FORK_BLOCK)`;
+   - `vm.label(...)` для target, attacker, Balancer, Aave, Uniswap.
+2. **Реалистичный капитал и flash-loan**
+   - `vm.deal(ATTACKER, MINIMAL_CAPITAL)`;
+   - Balancer Vault `0xBA12...F2C8`;
+   - Aave V3 Pool;
+   - Uniswap V3 flash callback;
+   - запрет на «бесконечный баланс из воздуха».
+3. **Impact assertions**
+   - `assertGt(profit, ...)`;
+   - `assertGt(stolenShares, ...)`;
+   - `vm.expectRevert(...)`;
+   - команда `forge test --match-contract CenturionAttack -vvvv`.
+
+### 4.3. Workbench
+
+`vuln_forge/api/workbench.py`:
+
+- `Workbench.audit()`;
+- `Workbench.triage()`;
+- `Workbench.build_poc()`;
+- HTTP endpoints:
+  - `GET /health`
+  - `GET /last`
+  - `GET /` — UI
+  - `POST /audit`
+  - `POST /triage`
+  - `POST /poc`
+
+`POST /poc` блокируется, если после аудита нет валидного калиброванного результата.
+
+---
+
+## 5. Блок 4 — судейский калибратор и UI
+
+### 5.1. Четыре правила
+
+`vuln_forge/core/triage_calibrator.py`:
+
+**Rule 1 — экономика и повторяемость**
+
+- `attack_capital > profit` и нет free scaling → downgrade + warning;
+- loss `<0.01%` и `<$10` без повтора → QA/Invalid;
+- Sherlock free-repeat → эффективная потеря 100%.
+
+**Rule 2 — платформенные пороги**
+
+- Sherlock: High `>1%` и `>$10`; Medium `>0.01%` и `>$10` при внешних условиях;
+- Immunefi v2.3: principal/NFT/freeze/insolvency/governance → Critical;
+- unclaimed yield — максимум High;
+- Code4rena (legacy, closed May 2026), Cantina, Guardian, Remedy: contest profiles with the High/Medium vocabulary; Code4rena legacy remains available for old reports with a closure warning.
+
+**Rule 3 — OOS и приватный мемпул**
+
+- фильтрация:
+  - внешний оракул без манипуляции;
+  - внешний depeg;
+  - нехватка ликвидности;
+  - Sybil/51%;
+  - trusted admin abuse, кроме timelock/cap bypass;
+- Sherlock front-run на Mainnet/Arbitrum/Optimism/Base/zkSync:
+  - High → Medium;
+  - Medium → Invalid.
+
+**Rule 4 — дедупликация и PoC-гейт**
+
+- High/Medium/Critical без `poc_passed=True` → Invalid;
+- Reentrancy/Access Control/Front-running без `max_severity_path` → Invalid;
+- duplicate/known issue → Invalid.
+
+Выход содержит:
+
+- `verdict`;
+- `severity`;
+- `primary_reason`;
+- `reasons`;
+- `warnings`;
+- ROI;
+- victim-loss %;
+- effective-loss %;
+- `poc_required` / `poc_passed`.
+
+Примеры verdict:
+
+```text
+VALID CRITICAL (Immunefi v2.3: Direct Principal Theft; ROI 10.0x)
+DOWNGRADED TO MEDIUM (Sherlock: Private Mempool Front-run; ROI 10.0x)
+INVALID (Sherlock: Rounding Dust)
+```
+
+### 5.2. UI
+
+`vuln_forge/api/static/index.html`:
+
+- переключатель площадки:
+  - Immunefi v2.3;
+  - Sherlock;
+  - Cantina;
+  - Guardian;
+  - Remedy;
+  - Code4rena (legacy, closed May 2026);
+- переключатель сети:
+  - Mainnet, Arbitrum, Base, Optimism, Polygon, L2;
+- форма экономических параметров;
+- карточки confirmed-багов с плашкой судейского вердикта;
+- авто-подстановка verdict в `EXPORTED_REPORT.md`;
+- отображение `EXPORTED_REPORT.md` и трассировки.
+
+Проверен HTTP smoke:
+
+```text
+GET /        -> 200, UI
+GET /health  -> 200, platform=immunefi
+POST /triage -> DOWNGRADED TO MEDIUM (Sherlock: Private Mempool Front-run)
+```
+
+---
+
+## 6. Тесты и проверки
+
+### Python
+
+```powershell
+python -m pytest -q
+# 42 passed
+```
+
+Разбиение:
+
+- `tests/test_vuln_forge.py` — 17 тестов (KB, classifier, scanner, generator, closed loop, workbench);
+- `tests/test_triage_calibrator.py` — 14 тестов (все 4 правила, platform presets, UI/builder);
+- `tests/test_vertical_classifier.py` — 11 тестов (10 архетипов + scan_repository).
+
+### Rust
+
+```powershell
+cargo test
+# 231 passed, 0 failed
+```
+
+`cargo fmt --check` и `cargo clippy --all-targets -- -D warnings` — чистые.
+
+### KB
+
+```powershell
+python scripts/generate_kb.py --check
+python scripts/rank_vectors.py --self-test
+# 147 cards, 5 attributes, symbols extracted
+```
+
+### CI
+
+| Commit | Workflow run | Result |
+| --- | ---: | --- |
+| `040fefc` | `47080380261` | success |
+| `d2dc405` | `47081882577` | success |
+| `11ca145` | `47083675680` | success |
+
+---
+
+## 7. Карта основных файлов
+
+```text
+vuln_db/
+├── raw/kb_2026/                    # 147 карточек + cards.jsonl + manifest
+└── index/symbol_index.json         # 939 symbols
+
+scripts/
+├── kb_seed_2026.py                 # seed taxonomy
+├── generate_kb.py                  # генератор карточек
+└── rank_vectors.py                 # BGE-M3 + Symbol Grounding
+
+vuln_forge/
+├── core/
+│   ├── vertical_classifier.py      # 10 архетипов
+│   ├── low_level_scanner.py        # EVM/compiler traps
+│   ├── invariant_gen.py            # re-export InvariantSuiteBuilder
+│   ├── orchestrator.py             # 5-ступенчатый loop
+│   ├── execution.py                # Slither/Forge/Halmos adapters
+│   └── triage_calibrator.py        # 4 judge rules
+├── generators/
+│   ├── foundry_suite_gen.py        # handlers + invariants + profile
+│   ├── medusa_runner.py
+│   ├── halmos_runner.py
+│   ├── certora_runner.py
+│   └── defihacklabs_poc.py         # CenturionAttack.t.sol + report
+├── api/
+│   ├── workbench.py                # HTTP workbench
+│   └── static/index.html           # UI
+└── templates/mocks/
+    └── WeirdERC20Suite.sol
+
+tests/
+├── test_vuln_forge.py
+├── test_triage_calibrator.py
+└── test_vertical_classifier.py
+```
+
+---
+
+## 8. Ограничения текущего окружения
+
+1. **Foundry установлен и проверен.**
+   `forge 1.10.1`, `anvil 1.10.1`; `forge build` на тестовом контракте
+   компилирует Solc 0.8.20. Slither, Aderyn, Halmos и Medusa не установлены —
+   их отсутствие не блокирует базовый pipeline, соответствующие шаги
+   возвращают `skipped` / `inconclusive`.
+2. **BGE-M3-эмбеддинги построены.**
+   `BAAI/bge-m3`, 147 × 1024, `vuln_db/index/vectors.npz`; Symbol-Grounded
+   индекс и `--query` проверены.
+3. **Fork-PoC и AI filler.**
+   Оболочка `CenturionAttack.t.sol` (fork/label/capital/flash-loan/assert)
+   фиксирована. Gemini/DeepSeek/Ollama заполняют только маркер
+   `__CENTURION_AI_TODO__`; без API-ключа остаётся явный маркер, а не пустой
+   `TODO`. Offline-демо использует детерминированный mock transport.
+4. **`low_level_scanner` — эвристический.**
+   Финальное подтверждение должно идти через Rust semantic detectors и
+   Foundry/Halmos.
+5. **UI проверен smoke-тестом и статическим тестом**, полноценный браузерный
+   E2E не запускался.
+
+---
+
+## 9. Настройка окружения (13.1)
+
+```text
+Foundry: 1.10.1
+forge:   C:\Users\andre\.cargo\bin\forge.exe
+anvil:   C:\Users\andre\.cargo\bin\anvil.exe
+solc:    0.8.20 (forge build smoke test)
+```
+
+Установка:
+
+- GitHub release `foundry_v1.10.1_win32_amd64.zip`;
+- SHA-256 сверен: `997c006ff3ba51f685886c1cb4d4a81eae3643b531ede0a1b84b312507f46d8e`;
+- бинарники `forge`, `anvil`, `cast`, `chisel`, `solar` установлены в
+  `C:\Users\andre\.foundry\bin` и продублированы в уже входящий в PATH
+  `C:\Users\andre\.cargo\bin`;
+- `forge --version` → `1.10.1`;
+- `anvil --version` → `1.10.1`;
+- `forge build` на минимальном контракте → `Compiler run successful`;
+- `forge test` на минимальном `Smoke.t.sol` → `[PASS] testPing()`.
+
+Векторная база:
+
+```powershell
+python scripts/rank_vectors.py --build
+# 147 cards, 939 symbols, dimension 1024, vectors.npz
+python scripts/rank_vectors.py --query "read-only reentrancy oracle" --top-k 3
+```
+
+---
+
+## 10. Дополнения 13.2–13.3
+
+### 13.2. SolGuard как единственный static recon
+
+`vuln_forge/core/execution.py` больше не вызывает Slither/Aderyn. Шаг 1
+orchestrator использует:
+
+```text
+target/release/solguard.exe scan <path> --profile audit --format json
++ scan_low_level_traps()
+```
+
+Проверка на фикстуре CorkHook:
+
+```text
+step1 status=complete, returncode=0, summary.total=0
+```
+
+Добавлен MCP-инструмент `solguard_query_kb`:
+
+- lexical Symbol Grounding по умолчанию (быстро);
+- `semantic: true` — BGE-M3 поиск;
+- `vertical` filter для hook/intent/lending/RWA/perp/staking/bridge;
+- опциональный `triage` payload через `triage_calibrator.py`.
+
+Проверено:
+
+```text
+solguard_query_kb -> 2 cards + VALID HIGH (Cantina)
+```
+
+Платформы калибратора:
+
+- Immunefi v2.3;
+- Sherlock;
+- Cantina;
+- Guardian;
+- Remedy;
+- Code4rena — **legacy, closed May 2026**, с предупреждением и списком
+  рекомендованных площадок.
+
+### 13.3. AI-заполнение fork-PoC
+
+- `vuln_forge/core/ai_filler.py`: Gemini / DeepSeek / Ollama, только блок
+  `__CENTURION_AI_TODO__`.
+- `vuln_forge/core/solguard_bridge.py`: вызывает
+  `solguard_inspect_function` через MCP и передаёт функции/сигнатуру в контекст.
+- `DeFiHackLabsPoCBuilder.fill_with_ai()` сохраняет fork/labels/capital/
+  flash-loans/impact assertions неизменными.
+- `AIFiller` отклоняет ответы с `TODO`, `pragma`, `import` или попыткой
+  переписать контракт.
+- Offline-демо `scripts/centurion_demo.py`:
+  - CorkHook fixture без PoolManager-проверки;
+  - AI body: deploy + `vm.deal` + `drain`;
+  - `forge test`:
+
+```text
+[PASS] test_CenturionAttack() (gas: 353504)
+profit (wei): 1000000000000000000
+stolenShares: 1
+```
+
+- `EXPORTED_REPORT.md` содержит judge verdict и structural checks:
+  `target_resolved`, `fork_isolation`, `address_labels`, `minimal_capital`,
+  `flashloan_helper`, `impact_assertions`, `trace_command`.
+
+---
+
+## 11. Итог
+
+Четыре блока образуют замкнутую цепочку:
+
+```text
+KB / RAG
+  -> классификация архетипа
+  -> низкоуровневый скан
+  -> 6 стресс-инвариантов
+  -> forge-подтверждение
+  -> Halmos edge cases
+  -> judge calibration
+  -> fork-PoC + EXPORTED_REPORT.md
+```
+
+Все изменения закоммичены, отправлены в `origin/main`, CI зелёный,
+`D:\solguard` синхронизирован.

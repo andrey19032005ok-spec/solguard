@@ -203,7 +203,6 @@ def test_workbench_and_ui_integration():
     from pathlib import Path
     from vuln_forge.api.workbench import STATIC_DIR, Workbench
     from vuln_forge.generators.defihacklabs_poc import DeFiHackLabsPoCBuilder
-
     with TemporaryDirectory() as directory:
         workbench = Workbench(
             Path(directory),
@@ -231,7 +230,10 @@ def test_workbench_and_ui_integration():
     ui = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     assert "Immunefi v2.3" in ui
     assert "Sherlock" in ui
-    assert "Code4rena (Standard)" in ui
+    assert "Cantina" in ui
+    assert "Guardian" in ui
+    assert "Remedy" in ui
+    assert "Code4rena (legacy" in ui
     assert "Judge calibration" in ui
 
     built = DeFiHackLabsPoCBuilder(
@@ -241,3 +243,17 @@ def test_workbench_and_ui_integration():
         judge_verdict="VALID CRITICAL (Immunefi v2.3: Direct Principal Theft)",
     ).build()
     assert "VALID CRITICAL" in built["report"]
+
+
+def test_code4rena_is_closed_and_new_platforms_are_active():
+    c4 = calibrate_triage(**base(platform="c4"))
+    assert c4["platform_status"] == "closed_may_2026"
+    assert c4["platform_closed"] is True
+    assert any("Code4rena closed" in warning for warning in c4["warnings"])
+    assert any(item["id"] == "cantina" for item in c4["recommended_platforms"])
+
+    for platform in ("cantina", "guardian", "remedy"):
+        result = calibrate_triage(**base(platform=platform))
+        assert result["platform_status"] == "active"
+        assert result["platform_closed"] is False
+        assert result["platform_label"]

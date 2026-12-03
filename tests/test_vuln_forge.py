@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from vuln_forge.core.ai_filler import AIConfig, AIFiller
 from vuln_forge.core.invariant_gen import InvariantSuiteBuilder, generate_invariant_suite
 from vuln_forge.core.low_level_scanner import scan_low_level_traps
 from vuln_forge.core.orchestrator import run_closed_loop_audit
@@ -225,11 +226,15 @@ class ClosedLoopTests(unittest.TestCase):
                 tools_runner=self.FakeTools(),
                 forge_runner=self.FakeForge(),
                 halmos_runner=self.FakeHalmos(),
+                ai_provider="mock",
+                ai_transport=lambda prompt: "profit = 1; stolenShares = 1;",
             )
             self.assertEqual(result["status"], "confirmed")
             self.assertEqual(len(result["steps"]), 5)
             self.assertGreaterEqual(len(result["confirmed"]), 6)
             self.assertTrue(result["calibration"]["passed"])
+            self.assertTrue(result["poc"]["ai"]["filled"])
+            self.assertNotIn("__CENTURION_AI_TODO__", result["poc"]["source"])
             self.assertTrue((out / "CenturionAttack.t.sol").is_file())
             self.assertTrue((out / "EXPORTED_REPORT.md").is_file())
             source = (out / "CenturionAttack.t.sol").read_text(encoding="utf-8")
@@ -257,6 +262,17 @@ class ClosedLoopTests(unittest.TestCase):
             attacker="0x000000000000000000000000000000000000BEEF",
             token="0x0000000000000000000000000000000000000001",
         )
+        filled = builder.fill_with_ai(
+            {
+                "function_signature": "withdraw(uint256)",
+                "function_source": "function withdraw(uint256 amount) external { token.transfer(msg.sender, amount); }",
+                "token_addresses": ["0x0000000000000000000000000000000000000001"],
+                "card": {"id": "KB26-0055", "title": "Zero-share free withdrawal"},
+            },
+            config=AIConfig(provider="mock", model="mock", base_url="http://mock", api_key="x"),
+            transport=lambda prompt: "stolenShares = 1; profit = 1;",
+        )
+        self.assertIn("stolenShares = 1", filled["body"])
         built = builder.build()
         self.assertTrue(built["passed"], built["checks"])
         self.assertIn("vm.createSelectFork", built["source"])
@@ -265,6 +281,7 @@ class ClosedLoopTests(unittest.TestCase):
         self.assertIn("BALANCER_VAULT", built["source"])
         self.assertIn("AAVE_V3_POOL", built["source"])
         self.assertIn("assertGt", built["source"])
+        self.assertNotIn("__CENTURION_AI_TODO__", built["source"])
         self.assertIn("forge test --match-contract CenturionAttack -vvvv", built["report"])
 
     def test_workbench_status_and_poc_facade(self):

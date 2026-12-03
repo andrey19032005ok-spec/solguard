@@ -31,6 +31,11 @@ class Workbench:
         platform: str = "immunefi",
         target_chain: str = "Mainnet",
         triage_inputs: dict[str, Any] | None = None,
+        ai_provider: str = "",
+        ai_model: str = "",
+        ai_context: dict[str, Any] | None = None,
+        contract: str = "",
+        function: str = "",
     ):
         self.project_root = Path(project_root)
         self.target = target
@@ -40,17 +45,32 @@ class Workbench:
         self.platform = platform
         self.target_chain = target_chain
         self.triage_inputs = triage_inputs or {}
+        self.ai_provider = ai_provider
+        self.ai_model = ai_model
+        self.ai_context = ai_context or {}
+        self.contract = contract
+        self.function = function
         self.last_audit: dict[str, Any] | None = None
 
     def audit(self, **overrides: Any) -> dict[str, Any]:
         triage_inputs = overrides.pop("triage_inputs", self.triage_inputs)
         platform = overrides.pop("platform", self.platform)
         target_chain = overrides.pop("target_chain", self.target_chain)
+        ai_provider = overrides.pop("ai_provider", self.ai_provider)
+        ai_model = overrides.pop("ai_model", self.ai_model)
+        ai_context = overrides.pop("ai_context", self.ai_context)
+        contract = overrides.pop("contract", self.contract)
+        function = overrides.pop("function", self.function)
         options = {
             "target": self.target,
             "rpc_url": self.rpc_url,
             "fork_block": self.fork_block,
             "out_dir": self.out_dir,
+            "ai_provider": ai_provider,
+            "ai_model": ai_model,
+            "ai_context": ai_context,
+            "contract": contract,
+            "function": function,
         }
         options.update(overrides)
         result = run_closed_loop_audit(self.project_root, **options)
@@ -161,6 +181,7 @@ class Workbench:
             "fork_block": self.fork_block,
             "platform": self.platform,
             "target_chain": self.target_chain,
+            "ai_provider": self.ai_provider,
             "last_status": (self.last_audit or {}).get("status"),
             "confirmed": len((self.last_audit or {}).get("confirmed", [])),
             "calibrated": len((self.last_audit or {}).get("calibrated", [])),
@@ -225,7 +246,7 @@ def make_handler(workbench: Workbench) -> type[BaseHTTPRequestHandler]:
             if self.path == "/audit":
                 overrides = {
                     key: body[key]
-                    for key in ("target", "rpc_url", "fork_block", "out_dir", "iterations", "platform", "target_chain", "triage_inputs")
+                    for key in ("target", "rpc_url", "fork_block", "out_dir", "iterations", "platform", "target_chain", "triage_inputs", "ai_provider", "ai_model", "ai_context", "contract", "function")
                     if key in body
                 }
                 self._json(200, workbench.audit(**overrides))

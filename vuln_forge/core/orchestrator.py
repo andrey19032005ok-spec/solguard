@@ -2,7 +2,7 @@
 
 The loop is intentionally explicit and auditable:
 
-1. Static recon and compiler audit (Slither/Aderyn when present + local scan).
+1. Static recon and compiler audit (SolGuard release scanner + local low-level scan).
 2. Vertical classification and invariant loading.
 3. Iterative execution refutation: only a passing exploit path or a failing
    invariant is retained; everything else is noise.
@@ -23,7 +23,9 @@ from vuln_forge.core.execution import (
     HalmosExecutor,
     StaticToolsRunner,
 )
+from vuln_forge.core.ai_filler import AIConfig
 from vuln_forge.core.low_level_scanner import scan_low_level_traps
+from vuln_forge.core.solguard_bridge import inspect_function
 from vuln_forge.core.vertical_classifier import classify_vertical
 from vuln_forge.generators.defihacklabs_poc import AttackStep, DeFiHackLabsPoCBuilder
 
@@ -239,6 +241,10 @@ def _run_hypotheses(
                 hypothesis.status = "skipped"
                 hypothesis.detail = result.get("reason", "runner unavailable")
                 break
+            if status in {"compiler_error", "error", "unknown"}:
+                hypothesis.status = status
+                hypothesis.detail = result.get("compiler_error") or result.get("trace", "")[-500:]
+                break
             passed = bool(result.get("passed"))
             if hypothesis.expectation == "pass" and passed:
                 hypothesis.status = "confirmed"
@@ -363,32 +369,43 @@ def run_closed_loop_audit(
     rpc_url: str = "",
     fork_block: int = 0,
     contract: str = "",
+    function: str = "",
     iterations: int = 2,
     out_dir: str | Path | None = None,
     tools_runner: Any | None = None,
     forge_runner: Any | None = None,
     halmos_runner: Any | None = None,
     execute: bool = True,
+    ai_provider: str = "",
+    ai_model: str = "",
+    ai_context: dict[str, Any] | None = None,
+    ai_transport: Any | None = None,
 ) -> dict[str, Any]:
     root = Path(project_root)
     if not root.exists():
         raise FileNotFoundError(f"project root not found: {root}")
+    root = root.resolve()
     tools = tools_runner or StaticToolsRunner()
     forge = forge_runner or ForgeExecutor(root)
     halmos = halmos_runner or HalmosExecutor(root)
     steps: list[dict[str, Any]] = []
 
     low_report = scan_low_level_traps(root)
-    static = tools.run(root) if execute else {"slither": {"status": "skipped"}, "aderyn": {"status": "skipped"}}
+    static = tools.run(root) if execute else {"solguard": {"status": "skipped"}}
     steps.append(
         {
             "step": 1,
-            "name": "Static Recon & Compiler Audit",
+            "name": "SolGuard Static Recon & Compiler Audit",
             "status": "complete",
             "low_level": low_report["summary"],
             "low_level_findings": low_report["findings"],
+            "solguard": {
+                "status": static.get("solguard", {}).get("status", "unknown"),
+                "summary": static.get("solguard", {}).get("summary", {}),
+                "returncode": static.get("solguard", {}).get("returncode"),
+            },
             "tools": {
-                name: result.get("status", "complete" if result.get("returncode") == 0 else "failed")
+                name: result.get("status", "complete" if result.get("returncode") in (0, 1) else "failed")
                 for name, result in static.items()
             },
         }
@@ -448,6 +465,7 @@ def run_closed_loop_audit(
     )
 
     poc = None
+    ai_meta: dict[str, Any] = {"provider": ai_provider, "filled": False}
     calibration: dict[str, Any] = {"passed": False, "checks": {}, "reason": "no confirmed hypothesis"}
     if confirmed:
         target_out = Path(out_dir) if out_dir else root / "centurion_output"
@@ -455,10 +473,37 @@ def run_closed_loop_audit(
             target=target,
             rpc_url=rpc_url,
             fork_block=fork_block,
-            steps=[AttackStep(name=hypothesis.title, call="// TODO: insert confirmed exploit call") for hypothesis in confirmed[:3]],
+            steps=[] if ai_provider and ai_provider.lower() not in {"none", "off"} else [
+                AttackStep(name=hypothesis.title, call="// confirmed exploit step") for hypothesis in confirmed[:3]
+            ],
             report_notes=[f"Confirmed by {hypothesis.id}: {hypothesis.detail}" for hypothesis in confirmed],
         )
+        if ai_provider and ai_provider.lower() not in {"none", "off"}:
+            context = dict(ai_context or {})
+            if contract and function and not context.get("function_source"):
+                try:
+                    inspection = inspect_function(root, contract, function)
+                    context.setdefault("function_source", inspection.get("source", ""))
+                    context.setdefault("function_signature", inspection.get("signature", ""))
+                    context.setdefault("inspection", inspection)
+                except Exception as error:
+                    context.setdefault("inspection_error", str(error))
+            context.setdefault("protocol", classification.get("primary_name", ""))
+            context.setdefault("target_chain", "Fork")
+            context.setdefault("token_addresses", [])
+            if knowledge:
+                context.setdefault("card", knowledge[0])
+            try:
+                builder.fill_with_ai(
+                    context,
+                    config=AIConfig.from_env(ai_provider, ai_model),
+                    transport=ai_transport,
+                )
+                ai_meta = {**builder.ai_metadata, "provider": ai_provider}
+            except Exception as error:
+                ai_meta = {"provider": ai_provider, "filled": False, "error": str(error)}
         poc = builder.build(target_out)
+        poc["ai"] = ai_meta
         calibration = calibrate_platform(poc, require_fork=bool(rpc_url))
     steps.append(
         {

@@ -4,5 +4,6 @@
   "cards": 147,
   "symbols": 939,
   "sha256": "f18731a2cf971be408096ddba9f39586e68826f6218efe293ee4152b31db5ab7",
-  "embeddings": null
+  "embeddings": "vectors.npz",
+  "dimension": 1024
 }
