@@ -701,6 +701,7 @@ python -m vuln_forge classify src/
 python -m vuln_forge scan-low-level src/ --json
 python -m vuln_forge invariants test/centurion --archetype uniswap_v4_hook --contract MyHook
 python -m vuln_forge audit src/ --target 0x... --rpc-url $RPC_URL --fork-block 21000000
+python -m vuln_forge triage --platform sherlock --chain Base --profit 1000 --capital 100 --loss 2000 --tvl 100000
 python -m vuln_forge workbench --path . --port 8787
 python scripts/rank_vectors.py --build
 python scripts/rank_vectors.py --query "read-only reentrancy oracle" --top-k 5
@@ -731,6 +732,11 @@ python scripts/rank_vectors.py --query "read-only reentrancy oracle" --top-k 5
   minimal-capital `deal`, Balancer/Aave/Uniswap V3 flash-loan helpers, impact
   assertions and the `forge -vvvv` trace command.
 - `vuln_forge/api/workbench.py` — dependency-free HTTP workbench (`/audit`, `/poc`).
+- `vuln_forge/core/triage_calibrator.py` — Immunefi v2.3 / Sherlock / Code4rena
+  verdicts: ROI and dust rejection, principal-vs-yield caps, OOS/private-mempool
+  corrections and the mandatory Forge PASS gate.
+- `vuln_forge/api/static/index.html` — platform/chain UI with per-finding judge
+  verdict badges and `EXPORTED_REPORT.md` substitution.
 - `vuln_forge/generators/foundry_suite_gen.py` — six invariant classes,
   actor-rotating `CenturionHandler`, ghost accounting, optimization profit
   objective and `[profile.centurion_fuzz]` (depth 200, runs 1000).

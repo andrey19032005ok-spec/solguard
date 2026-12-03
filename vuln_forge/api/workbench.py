@@ -13,7 +13,10 @@ from pathlib import Path
 from typing import Any
 
 from vuln_forge.core.orchestrator import run_closed_loop_audit
+from vuln_forge.core.triage_calibrator import calibrate_triage
 from vuln_forge.generators.defihacklabs_poc import AttackStep, DeFiHackLabsPoCBuilder
+
+STATIC_DIR = Path(__file__).parent / "static"
 
 
 class Workbench:
@@ -25,15 +28,24 @@ class Workbench:
         rpc_url: str = "",
         fork_block: int = 0,
         out_dir: str | Path | None = None,
+        platform: str = "immunefi",
+        target_chain: str = "Mainnet",
+        triage_inputs: dict[str, Any] | None = None,
     ):
         self.project_root = Path(project_root)
         self.target = target
         self.rpc_url = rpc_url
         self.fork_block = fork_block
         self.out_dir = out_dir
+        self.platform = platform
+        self.target_chain = target_chain
+        self.triage_inputs = triage_inputs or {}
         self.last_audit: dict[str, Any] | None = None
 
     def audit(self, **overrides: Any) -> dict[str, Any]:
+        triage_inputs = overrides.pop("triage_inputs", self.triage_inputs)
+        platform = overrides.pop("platform", self.platform)
+        target_chain = overrides.pop("target_chain", self.target_chain)
         options = {
             "target": self.target,
             "rpc_url": self.rpc_url,
@@ -43,7 +55,66 @@ class Workbench:
         options.update(overrides)
         result = run_closed_loop_audit(self.project_root, **options)
         self.last_audit = result
+        calibrated = self._enrich_triage(result, triage_inputs or {}, platform, target_chain)
+        result["calibrated"] = calibrated
+        if calibrated and result.get("poc"):
+            self._inject_verdict(result["poc"], calibrated[0]["verdict"])
         return result
+
+    def triage(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        data = dict(self.triage_inputs)
+        data.update(payload or {})
+        data.setdefault("platform", self.platform)
+        data.setdefault("target_chain", self.target_chain)
+        return calibrate_triage(**data)
+
+    def _enrich_triage(
+        self,
+        result: dict[str, Any],
+        inputs: dict[str, Any],
+        platform: str,
+        target_chain: str,
+    ) -> list[dict[str, Any]]:
+        payload = {
+            "profit_usd": 0,
+            "attack_capital_usd": 0,
+            "victim_loss_usd": 0,
+            "tvl_usd": 0,
+            "is_repeatable": False,
+            "affects_principal_or_yield": "principal",
+            "requires_frontrun": False,
+            "target_chain": target_chain,
+            "platform": platform,
+            "scope_excludes": [],
+            "poc_passed": True,
+        }
+        payload.update(inputs)
+        calibrated: list[dict[str, Any]] = []
+        for hypothesis in result.get("confirmed", []):
+            item = dict(payload)
+            item.setdefault("bug_class", hypothesis.get("title", ""))
+            triage = calibrate_triage(**item)
+            calibrated.append({"id": hypothesis.get("id"), "title": hypothesis.get("title"), **triage})
+        return calibrated
+
+    def _inject_verdict(self, poc: dict[str, Any], verdict: str) -> None:
+        poc["verdict"] = verdict
+        paths = poc.get("paths", {})
+        report_path = Path(paths["report"]) if paths.get("report") else None
+        source_path = Path(paths["source"]) if paths.get("source") else None
+        if report_path and report_path.is_file():
+            text = report_path.read_text(encoding="utf-8")
+            text = text.replace("**Verdict:** Pending judge calibration", f"**Verdict:** {verdict}")
+            report_path.write_text(text, encoding="utf-8")
+            poc["report"] = text
+        if source_path and source_path.is_file():
+            text = source_path.read_text(encoding="utf-8")
+            text = text.replace(
+                "Judge verdict: pending calibration",
+                f"Judge verdict: {verdict}",
+            )
+            source_path.write_text(text, encoding="utf-8")
+            poc["source"] = text
 
     def build_poc(
         self,
@@ -52,7 +123,20 @@ class Workbench:
         steps: list[dict[str, str]] | None = None,
         assertions: list[str] | None = None,
         notes: list[str] | None = None,
+        judge_verdict: str | None = None,
+        force: bool = False,
     ) -> dict[str, Any]:
+        if self.last_audit is not None and not force:
+            calibrated = self.last_audit.get("calibrated", [])
+            if not any(item.get("valid") for item in calibrated):
+                return {
+                    "passed": False,
+                    "blocked": "Mandatory judge/PoC gate: no valid calibrated result",
+                    "checks": {},
+                    "source": "",
+                    "report": "",
+                    "paths": {},
+                }
         builder = DeFiHackLabsPoCBuilder(
             target=self.target,
             exploit_name=exploit_name,
@@ -61,6 +145,12 @@ class Workbench:
             steps=[AttackStep(**step) for step in steps or []],
             impact_assertions=assertions or [],
             report_notes=notes or [],
+            judge_verdict=judge_verdict
+            or (
+                self.last_audit.get("calibrated", [{}])[0].get("verdict", "")
+                if self.last_audit
+                else ""
+            ),
         )
         return builder.build(self.out_dir)
 
@@ -69,8 +159,11 @@ class Workbench:
             "project_root": str(self.project_root),
             "target": self.target,
             "fork_block": self.fork_block,
+            "platform": self.platform,
+            "target_chain": self.target_chain,
             "last_status": (self.last_audit or {}).get("status"),
             "confirmed": len((self.last_audit or {}).get("confirmed", [])),
+            "calibrated": len((self.last_audit or {}).get("calibrated", [])),
         }
 
 
@@ -84,13 +177,40 @@ def make_handler(workbench: Workbench) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(body)
 
+        def _html(self, status: int, body: str) -> None:
+            encoded = body.encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
         def do_GET(self) -> None:  # noqa: N802
-            if self.path in {"/", "/health"}:
+            if self.path in {"/", "/index.html"}:
+                index = STATIC_DIR / "index.html"
+                if index.is_file():
+                    self._html(200, index.read_text(encoding="utf-8"))
+                else:
+                    self._json(500, {"error": "static/index.html missing"})
+                return
+            if self.path == "/health":
                 self._json(200, {"status": "ok", "service": "centurion-workbench", **workbench.status()})
                 return
             if self.path == "/last":
                 self._json(200, workbench.last_audit or {"status": "empty"})
                 return
+            if self.path.startswith("/static/"):
+                candidate = (STATIC_DIR / self.path.removeprefix("/static/")).resolve()
+                if candidate.is_file() and STATIC_DIR.resolve() in candidate.parents:
+                    suffix = candidate.suffix.lower()
+                    content_type = "text/css" if suffix == ".css" else "application/javascript" if suffix == ".js" else "text/plain"
+                    body = candidate.read_bytes()
+                    self.send_response(200)
+                    self.send_header("Content-Type", f"{content_type}; charset=utf-8")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
             self._json(404, {"error": "not found"})
 
         def do_POST(self) -> None:  # noqa: N802
@@ -103,8 +223,15 @@ def make_handler(workbench: Workbench) -> type[BaseHTTPRequestHandler]:
                 self._json(400, {"error": f"invalid JSON: {error}"})
                 return
             if self.path == "/audit":
-                overrides = {key: body[key] for key in ("target", "rpc_url", "fork_block", "out_dir", "iterations") if key in body}
+                overrides = {
+                    key: body[key]
+                    for key in ("target", "rpc_url", "fork_block", "out_dir", "iterations", "platform", "target_chain", "triage_inputs")
+                    if key in body
+                }
                 self._json(200, workbench.audit(**overrides))
+                return
+            if self.path == "/triage":
+                self._json(200, workbench.triage(body))
                 return
             if self.path == "/poc":
                 result = workbench.build_poc(
@@ -112,6 +239,7 @@ def make_handler(workbench: Workbench) -> type[BaseHTTPRequestHandler]:
                     steps=body.get("steps"),
                     assertions=body.get("assertions"),
                     notes=body.get("notes"),
+                    judge_verdict=body.get("judge_verdict"),
                 )
                 self._json(200, result)
                 return

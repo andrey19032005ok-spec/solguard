@@ -58,6 +58,24 @@ def main(argv: list[str] | None = None) -> int:
     workbench.add_argument("--target", default="")
     workbench.add_argument("--rpc-url", default="")
     workbench.add_argument("--fork-block", type=int, default=0)
+    workbench.add_argument("--platform", default="immunefi")
+    workbench.add_argument("--chain", default="Mainnet")
+
+    triage = sub.add_parser("triage", help="apply the judge calibration rules")
+    triage.add_argument("--platform", choices=["immunefi", "sherlock", "c4"], default="immunefi")
+    triage.add_argument("--chain", default="Mainnet")
+    triage.add_argument("--profit", type=float, default=1000)
+    triage.add_argument("--capital", type=float, default=100)
+    triage.add_argument("--loss", type=float, default=1000)
+    triage.add_argument("--tvl", type=float, default=100_000)
+    triage.add_argument("--repeatable", action="store_true")
+    triage.add_argument("--frontrun", action="store_true")
+    triage.add_argument("--asset", default="principal")
+    triage.add_argument("--scope", action="append", default=[])
+    triage.add_argument("--poc-failed", action="store_true")
+    triage.add_argument("--bug-class", default="")
+    triage.add_argument("--max-path", default="")
+    triage.add_argument("--json", action="store_true")
 
     args = parser.parse_args(argv)
     if args.command == "classify":
@@ -98,9 +116,31 @@ def main(argv: list[str] | None = None) -> int:
             target=args.target,
             rpc_url=args.rpc_url,
             fork_block=args.fork_block,
+            platform=args.platform,
+            target_chain=args.chain,
         )
         serve(workbench, args.host, args.port)
         return 0
+    if args.command == "triage":
+        from vuln_forge.core.triage_calibrator import calibrate_triage
+
+        result = calibrate_triage(
+            profit_usd=args.profit,
+            attack_capital_usd=args.capital,
+            victim_loss_usd=args.loss,
+            tvl_usd=args.tvl,
+            is_repeatable=args.repeatable,
+            affects_principal_or_yield=args.asset,
+            requires_frontrun=args.frontrun,
+            target_chain=args.chain,
+            platform=args.platform,
+            scope_excludes=args.scope,
+            poc_passed=not args.poc_failed,
+            bug_class=args.bug_class,
+            max_severity_path=args.max_path,
+        )
+        _print(result if args.json else result["verdict"], args.json)
+        return 0 if result["valid"] else 1
     return 2
 
 

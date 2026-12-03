@@ -1,0 +1,324 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Centurion Workbench</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #080d14;
+      --panel: #111923;
+      --panel-2: #172231;
+      --ink: #e8eef7;
+      --muted: #8fa2b8;
+      --line: #26384c;
+      --accent: #61dafb;
+      --ok: #5ee6a8;
+      --warn: #ffc857;
+      --bad: #ff6b6b;
+      --purple: #b79cff;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at top left, #102235 0, var(--bg) 45%, #05080d 100%);
+      color: var(--ink);
+      font: 14px/1.5 ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+      min-height: 100vh;
+    }
+    header {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 16px;
+      padding: 18px 26px; border-bottom: 1px solid var(--line);
+      background: rgba(8, 13, 20, .86); backdrop-filter: blur(12px);
+      position: sticky; top: 0; z-index: 4;
+    }
+    .brand { font-size: 18px; font-weight: 700; letter-spacing: .08em; }
+    .brand span { color: var(--accent); }
+    .sub { color: var(--muted); font-size: 12px; }
+    select, input, textarea {
+      background: var(--panel); color: var(--ink); border: 1px solid var(--line);
+      border-radius: 8px; padding: 8px 10px; font: inherit;
+    }
+    select:focus, input:focus, textarea:focus { outline: 1px solid var(--accent); }
+    main { max-width: 1240px; margin: 0 auto; padding: 24px; }
+    .grid { display: grid; grid-template-columns: 380px 1fr; gap: 20px; align-items: start; }
+    @media (max-width: 960px) { .grid { grid-template-columns: 1fr; } }
+    .panel {
+      background: linear-gradient(180deg, var(--panel), #0c131c);
+      border: 1px solid var(--line); border-radius: 14px; padding: 18px;
+      box-shadow: 0 16px 40px rgba(0,0,0,.25);
+    }
+    h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .12em; color: var(--muted); margin: 0 0 14px; }
+    h3 { margin: 0 0 4px; font-size: 15px; }
+    label { display: block; color: var(--muted); font-size: 12px; margin: 10px 0 4px; }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .full { width: 100%; }
+    button {
+      cursor: pointer; border: 1px solid var(--line); border-radius: 9px;
+      background: var(--panel-2); color: var(--ink); padding: 10px 14px; font: inherit;
+      font-weight: 700;
+    }
+    button.primary { background: var(--accent); color: #04121a; border-color: var(--accent); }
+    button:hover { filter: brightness(1.12); }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+    .status { color: var(--muted); min-height: 22px; margin: 8px 0; }
+    .steps { display: grid; gap: 7px; margin: 16px 0; }
+    .step { display: flex; justify-content: space-between; gap: 12px; border-bottom: 1px dashed var(--line); padding-bottom: 6px; }
+    .step b { font-weight: 600; }
+    .muted { color: var(--muted); }
+    .cards { display: grid; gap: 14px; }
+    .card { border: 1px solid var(--line); border-radius: 12px; padding: 16px; background: #0c1520; }
+    .card-head { display: flex; gap: 12px; justify-content: space-between; align-items: flex-start; }
+    .badge {
+      display: inline-block; border-radius: 999px; padding: 4px 9px; font-size: 11px;
+      font-weight: 800; letter-spacing: .04em; border: 1px solid currentColor; white-space: nowrap;
+    }
+    .badge.critical { color: #ff8b8b; }
+    .badge.high { color: #ffb86b; }
+    .badge.medium { color: #ffe08a; }
+    .badge.low, .badge.qa { color: #9fc3ff; }
+    .badge.invalid { color: #9aa7b7; }
+    .verdict { margin: 12px 0 8px; padding: 10px 12px; border-left: 3px solid var(--purple); background: rgba(183,156,255,.08); color: #d9ccff; }
+    .metrics { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+    .metric { background: #08111a; border: 1px solid var(--line); border-radius: 7px; padding: 5px 8px; color: var(--muted); font-size: 12px; }
+    .metric b { color: var(--ink); }
+    pre { white-space: pre-wrap; word-break: break-word; background: #060b11; border: 1px solid var(--line); border-radius: 10px; padding: 12px; max-height: 420px; overflow: auto; }
+    .report { margin-top: 12px; }
+    .pill { display: inline-block; padding: 2px 6px; border-radius: 5px; background: #132333; color: var(--accent); font-size: 11px; }
+    .warn { color: var(--warn); }
+    .bad { color: var(--bad); }
+    .ok { color: var(--ok); }
+    a { color: var(--accent); }
+  </style>
+</head>
+<body>
+<header>
+  <div>
+    <div class="brand">CENTURION <span>// workbench</span></div>
+    <div class="sub">closed-loop audit &amp; judge calibration</div>
+  </div>
+  <div style="margin-left:auto; display:flex; gap:10px; flex-wrap:wrap; align-items:center;">
+    <label style="margin:0;color:var(--muted)">Platform</label>
+    <select id="platform">
+      <option value="immunefi">Immunefi v2.3</option>
+      <option value="sherlock">Sherlock</option>
+      <option value="c4">Code4rena (Standard)</option>
+    </select>
+    <label style="margin:0;color:var(--muted)">Chain</label>
+    <select id="chain">
+      <option>Mainnet</option>
+      <option>Arbitrum</option>
+      <option>Base</option>
+      <option>Optimism</option>
+      <option>Polygon</option>
+      <option>L2</option>
+    </select>
+    <span id="health" class="pill">probing…</span>
+  </div>
+</header>
+
+<main>
+  <div class="grid">
+    <section class="panel">
+      <h2>Audit inputs</h2>
+      <label>Target address (optional)</label>
+      <input id="target" class="full" placeholder="0x…">
+      <div class="row">
+        <div><label>RPC URL</label><input id="rpc" placeholder="https://…"></div>
+        <div><label>Fork block</label><input id="fork" type="number" min="0" value="0"></div>
+      </div>
+
+      <h2 style="margin-top:20px">Economic triage</h2>
+      <div class="row">
+        <div><label>Profit USD</label><input id="profit" type="number" min="0" step="0.01" value="1000"></div>
+        <div><label>Attack capital USD</label><input id="capital" type="number" min="0" step="0.01" value="100"></div>
+      </div>
+      <div class="row">
+        <div><label>Victim loss USD</label><input id="loss" type="number" min="0" step="0.01" value="1000"></div>
+        <div><label>TVL USD</label><input id="tvl" type="number" min="0" step="0.01" value="100000"></div>
+      </div>
+      <div class="row">
+        <div>
+          <label>Affected value</label>
+          <select id="asset">
+            <option value="principal">principal / deposits / NFT</option>
+            <option value="unclaimed_yield">unclaimed yield</option>
+            <option value="matured_yield">matured yield</option>
+            <option value="fees">fees</option>
+          </select>
+        </div>
+        <div><label>Bug class</label><input id="bugclass" placeholder="reentrancy / oracle / …"></div>
+      </div>
+      <div class="row">
+        <div><label><input id="repeatable" type="checkbox"> repeatable</label></div>
+        <div><label><input id="scalable" type="checkbox"> free scaling</label></div>
+      </div>
+      <div class="row">
+        <div><label><input id="frontrun" type="checkbox"> requires front-run</label></div>
+        <div><label><input id="poc" type="checkbox" checked> forge PASS</label></div>
+      </div>
+      <label>Max-severity path (for generic classes)</label>
+      <input id="path" class="full" placeholder="withdraw() -> callback -> drain">
+      <label>Scope excludes (comma separated)</label>
+      <input id="scope" class="full" placeholder="external stablecoin depeg, third-party oracle failure">
+
+      <div class="actions">
+        <button class="primary" id="run">Run 5-step audit</button>
+        <button id="calibrate">Calibrate only</button>
+        <button id="pocBtn">Build PoC</button>
+      </div>
+      <div id="status" class="status">ready</div>
+    </section>
+
+    <section>
+      <div class="panel">
+        <h2>Closed-loop result</h2>
+        <div id="verdictSummary" class="muted">No audit yet.</div>
+        <div id="steps" class="steps"></div>
+        <div id="cards" class="cards"></div>
+        <div id="report" class="report"></div>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const api = async (path, options = {}) => {
+  const response = await fetch(path, options);
+  const text = await response.text();
+  let data;
+  try { data = JSON.parse(text); } catch { data = { raw: text }; }
+  if (!response.ok) throw new Error(data.error || response.statusText);
+  return data;
+};
+const number = (id) => Number($(id).value || 0);
+const list = (id) => $(id).value.split(",").map(x => x.trim()).filter(Boolean);
+const triagePayload = () => ({
+  platform: $("platform").value,
+  target_chain: $("chain").value,
+  profit_usd: number("profit"),
+  attack_capital_usd: number("capital"),
+  victim_loss_usd: number("loss"),
+  tvl_usd: number("tvl"),
+  is_repeatable: $("repeatable").checked,
+  scalable_free: $("scalable").checked,
+  affects_principal_or_yield: $("asset").value,
+  requires_frontrun: $("frontrun").checked,
+  scope_excludes: list("scope"),
+  poc_passed: $("poc").checked,
+  bug_class: $("bugclass").value,
+  max_severity_path: $("path").value
+});
+const esc = (value) => String(value ?? "").replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function badge(severity) {
+  return `<span class="badge ${esc(severity)}">${esc(String(severity).toUpperCase())}</span>`;
+}
+function metrics(triage) {
+  const m = triage.metrics || {};
+  const roi = m.roi == null ? "∞" : Number(m.roi).toFixed(2) + "x";
+  return `<div class="metrics">
+    <span class="metric">ROI <b>${esc(roi)}</b></span>
+    <span class="metric">loss <b>${esc(m.victim_loss_usd)} USD</b></span>
+    <span class="metric">tvl share <b>${esc(m.victim_loss_pct)}%</b></span>
+    <span class="metric">effective <b>${esc(m.effective_loss_pct)}%</b></span>
+  </div>`;
+}
+function renderTriage(triage) {
+  return `<div class="verdict">${esc(triage.verdict || "pending")}</div>
+    ${badge(triage.severity || "invalid")} <span class="muted">${esc(triage.platform_label || "")}</span>
+    ${metrics(triage)}
+    ${triage.reasons && triage.reasons.length ? `<p class="muted">${triage.reasons.map(esc).join(" · ")}</p>` : ""}
+    ${triage.warnings && triage.warnings.length ? `<p class="warn">${triage.warnings.map(esc).join(" · ")}</p>` : ""}`;
+}
+function renderSteps(steps) {
+  $("steps").innerHTML = (steps || []).map(step => `
+    <div class="step"><b>${esc(step.step)}. ${esc(step.name)}</b><span class="pill">${esc(step.status)}</span></div>
+  `).join("");
+}
+function renderResult(result) {
+  $("verdictSummary").innerHTML = result.status === "confirmed"
+    ? `<span class="ok">Confirmed loop result</span> · ${esc(result.classification?.primary_name || "")} · ${esc(result.classification?.primary || "")}`
+    : `<span class="warn">${esc(result.status || "inconclusive")}</span> · no reportable verdict until execution passes`;
+  renderSteps(result.steps);
+  const calibrated = result.calibrated || [];
+  const confirmed = result.confirmed || [];
+  if (calibrated.length) {
+    $("cards").innerHTML = calibrated.map(item => `
+      <article class="card">
+        <div class="card-head"><div><h3>${esc(item.title || item.id)}</h3><span class="muted">${esc(item.id || "")}</span></div>${badge(item.severity)}</div>
+        ${renderTriage(item)}
+      </article>`).join("");
+  } else if (confirmed.length) {
+    $("cards").innerHTML = confirmed.map(item => `<article class="card"><h3>${esc(item.title)}</h3><p class="muted">${esc(item.detail)}</p></article>`).join("");
+  } else {
+    $("cards").innerHTML = `<p class="muted">No confirmed hypothesis to display.</p>`;
+  }
+  if (result.poc) {
+    $("report").innerHTML = `<h2 style="margin-top:16px">EXPORTED_REPORT.md</h2><pre>${esc(result.poc.report || "")}</pre>`;
+  } else {
+    $("report").innerHTML = "";
+  }
+}
+async function runAudit() {
+  $("status").textContent = "running static → classifier → forge → halmos → calibration…";
+  try {
+    const result = await api("/audit", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        target: $("target").value,
+        rpc_url: $("rpc").value,
+        fork_block: Number($("fork").value || 0),
+        platform: $("platform").value,
+        target_chain: $("chain").value,
+        triage_inputs: triagePayload()
+      })
+    });
+    renderResult(result);
+    $("status").textContent = `done: ${result.status}`;
+  } catch (error) {
+    $("status").textContent = `error: ${error.message}`;
+  }
+}
+async function calibrateOnly() {
+  $("status").textContent = "calibrating…";
+  try {
+    const result = await api("/triage", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify(triagePayload())
+    });
+    $("cards").innerHTML = `<article class="card"><div class="card-head"><h3>Judge calibration</h3>${badge(result.severity)}</div>${renderTriage(result)}</article>`;
+    $("status").textContent = result.valid ? "valid report" : "rejected / QA";
+  } catch (error) {
+    $("status").textContent = `error: ${error.message}`;
+  }
+}
+async function buildPoc() {
+  $("status").textContent = "building fork PoC…";
+  try {
+    const verdict = $("cards").querySelector(".verdict")?.textContent || "";
+    const result = await api("/poc", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({
+        exploit_name: "CenturionAttack",
+        judge_verdict: verdict,
+        notes: ["Generated by the Centurion workbench."]
+      })
+    });
+    $("report").innerHTML = `<h2 style="margin-top:16px">EXPORTED_REPORT.md</h2><pre>${esc(result.report || "")}</pre>`;
+    $("status").textContent = result.blocked || (result.passed ? "PoC exported" : "PoC exported with calibration warnings");
+  } catch (error) {
+    $("status").textContent = `error: ${error.message}`;
+  }
+}
+$("run").addEventListener("click", runAudit);
+$("calibrate").addEventListener("click", calibrateOnly);
+$("pocBtn").addEventListener("click", buildPoc);
+fetch("/health").then(r => r.json()).then(x => { $("health").textContent = x.status === "ok" ? "online" : "offline"; }).catch(() => { $("health").textContent = "offline"; });
+</script>
+</body>
+</html>
