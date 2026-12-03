@@ -47,6 +47,31 @@ def _snippet(text: str, match: re.Match[str]) -> str:
     return text[start:end].strip()[:220]
 
 
+def _without_comments(text: str) -> str:
+    """Blank comments while preserving byte offsets, line numbers and snippets."""
+
+    def blank(match: re.Match[str]) -> str:
+        return re.sub(r"[^\n]", " ", match.group(0))
+
+    return re.sub(r"//[^\n]*|/\*.*?\*/", blank, text, flags=re.DOTALL)
+
+
+FIXED_TYPE_DECLARATION = re.compile(
+    r"\b(?:address|bool|bytes(?:[1-9]|[12]\d|3[0-2])|u?int\d*)\s+([A-Za-z_]\w*)"
+)
+
+
+def _all_fixed_size(args: list[str], text: str) -> bool:
+    """True when every bare identifier is declared with a fixed-size type."""
+
+    fixed = {match.group(1) for match in FIXED_TYPE_DECLARATION.finditer(text)}
+    for part in args:
+        name = part.strip()
+        if re.fullmatch(r"[A-Za-z_]\w*", name) and name not in fixed:
+            return False
+    return True
+
+
 def _read_foundry(foundry_toml: str | Path | None) -> dict[str, Any]:
     if not foundry_toml:
         return {}
@@ -71,7 +96,7 @@ def _iter_sources(src_dir: str | Path) -> list[Path]:
         if path.suffix.lower() not in {".sol", ".vy"} or not path.is_file():
             continue
         parts = {part.lower() for part in path.parts}
-        if parts & {".git", "target", "node_modules", "lib", "out", "cache"}:
+        if parts & {".git", "target", "node_modules", "lib", "out", "cache", "test", "tests", "script", "scripts"}:
             continue
         files.append(path)
     return files
@@ -130,6 +155,7 @@ def _is_transient_range(foundry: dict[str, Any], files: list[Path]) -> bool:
 
 
 def _scan_common(text: str, relative: str, findings: list[dict[str, Any]]) -> None:
+    clean = _without_comments(text)
     patterns: list[tuple[str, str, str, str, str]] = [
         (
             r"\btx\.origin\s*==\s*msg\.sender|\bmsg\.sender\s*==\s*tx\.origin",
@@ -189,7 +215,7 @@ def _scan_common(text: str, relative: str, findings: list[dict[str, Any]]) -> No
         ),
     ]
     for pattern, code, severity, category, message, recommendation in patterns:
-        for match in re.finditer(pattern, text, flags=re.IGNORECASE | re.DOTALL):
+        for match in re.finditer(pattern, clean, flags=re.IGNORECASE | re.DOTALL):
             if code == "ABI_ENCODEPACKED_DYNAMIC":
                 args = match.group(1)
                 parts = [part.strip() for part in args.split(",") if part.strip()]
@@ -203,9 +229,11 @@ def _scan_common(text: str, relative: str, findings: list[dict[str, Any]]) -> No
                 )
                 if not dynamic and not bare_variable:
                     continue
+                if not dynamic and _all_fixed_size(parts, clean):
+                    continue
             _add(findings, code, severity, category, message, relative, _line_of(text, match.start()), recommendation, _snippet(text, match))
 
-    for match in re.finditer(r"\.call\s*(\{[^}]*\})?\s*\(", text):
+    for match in re.finditer(r"\.call\s*(\{[^}]*\})?\s*\(", clean):
         header = match.group(1) or ""
         if "gas" not in header.lower():
             _add(
@@ -219,8 +247,8 @@ def _scan_common(text: str, relative: str, findings: list[dict[str, Any]]) -> No
                 "Set a bounded gas limit and check success; cap returndata separately.",
                 _snippet(text, match),
             )
-    if re.search(r"\breturndatacopy\s*\(", text) and not re.search(r"\breturndatasize\s*\(", text):
-        match = re.search(r"\breturndatacopy\s*\(", text)
+    if re.search(r"\breturndatacopy\s*\(", clean) and not re.search(r"\breturndatasize\s*\(", clean):
+        match = re.search(r"\breturndatacopy\s*\(", clean)
         _add(
             findings,
             "RETURNDATA_UNBOUNDED",
@@ -231,8 +259,11 @@ def _scan_common(text: str, relative: str, findings: list[dict[str, Any]]) -> No
             _line_of(text, match.start()) if match else 0,
             "Copy at most the expected return size or use a safe ERC-20 wrapper.",
         )
-    if re.search(r"\bmstore\s*\(\s*0x(?:40|60)\b", text):
-        match = re.search(r"\bmstore\s*\(\s*0x(?:40|60)\b", text)
+    memory_write = re.search(r"\bmstore\s*\(\s*(0x(?:40|60))\s*,\s*([^\n;]*)", clean)
+    if memory_write and not (
+        memory_write.group(1).lower() == "0x40"
+        and re.match(r"\s*add\s*\(", memory_write.group(2))
+    ):
         _add(
             findings,
             "YUL_MEMORY_OVERWRITE",
@@ -240,11 +271,11 @@ def _scan_common(text: str, relative: str, findings: list[dict[str, Any]]) -> No
             "assembly",
             "Assembly overwrites the Solidity free-memory pointer (0x40) or zero slot (0x60); this is the Yul spill-slot collision hazard.",
             relative,
-            _line_of(text, match.start()) if match else 0,
+            _line_of(text, memory_write.start()),
             "Use scratch memory 0x00-0x3f or preserve/restore 0x40 and 0x60.",
         )
-    if re.search(r"\bdelete\s+\w*\[[^]]+\]", text) and re.search(r"\bbytes\b", text):
-        match = re.search(r"\bdelete\s+\w*\[[^]]+\]", text)
+    if re.search(r"\bdelete\s+\w*\[[^]]+\]", clean) and re.search(r"\bbytes\b", clean):
+        match = re.search(r"\bdelete\s+\w*\[[^]]+\]", clean)
         _add(
             findings,
             "YUL_MEMORY_DELETE",
@@ -255,8 +286,8 @@ def _scan_common(text: str, relative: str, findings: list[dict[str, Any]]) -> No
             _line_of(text, match.start()) if match else 0,
             "Use explicit length updates and copy/zero the intended range.",
         )
-    if re.search(r"\bassembly\b", text) and re.search(r"\b(?:uint8|uint16|uint32|bool|address)\s*\(", text):
-        match = re.search(r"\bassembly\b", text)
+    if re.search(r"\bassembly\b", clean) and re.search(r"\b(?:uint8|uint16|uint32|bool|address)\s*\(", clean):
+        match = re.search(r"\bassembly\b", clean)
         _add(
             findings,
             "ASSEMBLY_NARROW_TYPE",
@@ -267,7 +298,7 @@ def _scan_common(text: str, relative: str, findings: list[dict[str, Any]]) -> No
             _line_of(text, match.start()) if match else 0,
             "Mask/clean values with and(...) before assigning to narrow types.",
         )
-    modifier = re.search(r"\bmodifier\s+\w+\s*(?:\([^)]*\))?\s*\{", text)
+    modifier = re.search(r"\bmodifier\s+\w+\s*(?:\([^)]*\))?\s*\{", clean)
     if modifier:
         start = modifier.end()
         depth = 1
@@ -278,9 +309,9 @@ def _scan_common(text: str, relative: str, findings: list[dict[str, Any]]) -> No
             elif text[index] == "}":
                 depth -= 1
             index += 1
-        body = text[start:index]
+        body = clean[start:index]
         if re.search(r"\breturn\b", body):
-            match = re.search(r"\breturn\b", text[start:index])
+            match = re.search(r"\breturn\b", clean[start:index])
             _add(
                 findings,
                 "RETURN_IN_MODIFIER",
@@ -298,17 +329,18 @@ def _scan_common(text: str, relative: str, findings: list[dict[str, Any]]) -> No
 
 
 def _scan_transient(text: str, relative: str, findings: list[dict[str, Any]]) -> None:
-    if not re.search(r"\btstore\s*\(", text):
+    clean = _without_comments(text)
+    if not re.search(r"\btstore\s*\(", clean):
         return
-    cleaned = re.search(r"\btstore\s*\([^,]+,\s*0\s*\)", text)
+    cleaned = re.search(r"\btstore\s*\([^,]+,\s*(?:0|false)\s*\)", clean)
     if not cleaned:
-        match = re.search(r"\btstore\s*\(", text)
+        match = re.search(r"\btstore\s*\(", clean)
         _add(
             findings,
             "TRANSIENT_NOT_CLEARED",
-            "high",
+            "medium",
             "eip-1153",
-            "TSTORE is used without an explicit zero write; transient state can leak across calls.",
+            "TSTORE is written without an explicit zero/false cleanup; verify same-transaction multicall and reentrancy paths.",
             relative,
             _line_of(text, match.start()) if match else 0,
             "Clear every transient slot before returning, including revert/callback paths.",
@@ -318,8 +350,9 @@ def _scan_transient(text: str, relative: str, findings: list[dict[str, Any]]) ->
 def _scan_l2(text: str, relative: str, findings: list[dict[str, Any]], is_l2: bool) -> None:
     if not is_l2:
         return
-    if "applyl1tol2alias" not in text.lower() and re.search(r"\bonlyOwner|\bmsg\.sender\b", text):
-        match = re.search(r"\bonlyOwner|\bmsg\.sender\b", text)
+    clean = _without_comments(text)
+    if "applyl1tol2alias" not in clean.lower() and re.search(r"\bonlyOwner|\bmsg\.sender\b", clean):
+        match = re.search(r"\bonlyOwner|\bmsg\.sender\b", clean)
         _add(
             findings,
             "L2_ALIAS_MISSING",
@@ -409,7 +442,11 @@ def scan_low_level_traps(
         text = path.read_text(encoding="utf-8", errors="replace")
         sources.append((path, text))
     l2 = any(
-        re.search(r"\b(arbitrum|optimism|base|zksync|scroll|linea|blast)\b", text, re.IGNORECASE)
+        re.search(
+            r"\b(arbitrum|optimism|zksync|scroll|linea|blast|sequencer|applyl1tol2alias|crossdomain|l1tol2)\b",
+            _without_comments(text),
+            re.IGNORECASE,
+        )
         for _, text in sources
     )
     for path, text in sources:

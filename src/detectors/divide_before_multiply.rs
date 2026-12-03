@@ -1,7 +1,8 @@
 //! SOL-121: integer division before multiplication.
 //!
 //! `(a / b) * c` truncates before multiplying and can lose precision. The
-//! detector ignores constant-only divisions such as `(1 / 2) * 3`.
+//! detector ignores constant-only divisions such as `(1 / 2) * 3` and the
+//! deliberate "round down to a multiple" idiom `(a / b) * b`.
 
 use solang_parser::pt::{CodeLocation, Expression};
 
@@ -66,10 +67,13 @@ fn visit_expression(
     findings: &mut Vec<Finding>,
 ) {
     if let Expression::Multiply(_, left, right) = expression {
-        if let Some((numerator, denominator)) =
-            division_operands(left).or_else(|| division_operands(right))
-        {
-            if !(is_literal(numerator) && is_literal(denominator)) {
+        let division = division_operands(left)
+            .map(|operands| (operands, right))
+            .or_else(|| division_operands(right).map(|operands| (operands, left)));
+        if let Some(((numerator, denominator), other)) = division {
+            if !(is_literal(numerator) && is_literal(denominator))
+                && !same_expression(denominator, other)
+            {
                 let description = format!(
                     "`{function}` divides before multiplying. Integer division truncates, so \
                      `(a / b) * c` can be smaller than `(a * c) / b`; the lost remainder is \
@@ -121,6 +125,20 @@ fn is_literal(expression: &Expression) -> bool {
     }
 }
 
+fn same_expression(left: &Expression, right: &Expression) -> bool {
+    match (left, right) {
+        (Expression::Variable(left), Expression::Variable(right)) => left.name == right.name,
+        (
+            Expression::MemberAccess(_, left_base, left_member),
+            Expression::MemberAccess(_, right_base, right_member),
+        ) => left_member.name == right_member.name && same_expression(left_base, right_base),
+        (Expression::Parenthesis(_, inner), other) | (other, Expression::Parenthesis(_, inner)) => {
+            same_expression(inner, other)
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -163,6 +181,30 @@ mod tests {
         assert!(findings
             .iter()
             .all(|finding| finding.severity == crate::detector::Severity::Medium));
+    }
+
+    #[test]
+    fn ignores_rounding_down_to_a_multiple() {
+        let source = r#"
+            pragma solidity ^0.8.20;
+            contract TickMath {
+                int24 internal constant MAX_TICK = 887272;
+
+                function maxUsableTick(int24 tickSpacing) internal pure returns (int24) {
+                    unchecked {
+                        return (MAX_TICK / tickSpacing) * tickSpacing;
+                    }
+                }
+
+                function scale(uint256 value, uint256 unit) internal pure returns (uint256) {
+                    return (value / unit) * unit;
+                }
+            }
+        "#;
+
+        assert!(DivideBeforeMultiplyDetector
+            .check(&context(source))
+            .is_empty());
     }
 
     #[test]

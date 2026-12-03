@@ -126,7 +126,7 @@ class ForgeExecutor:
         compiler_error = stderr if ("Error:" in stderr or "Compiler run failed" in stdout or "Compiler run failed" in stderr) else ""
         if compiler_error:
             status = "compiler_error"
-        elif result.get("returncode") == 0 and "[SKIP]" in stdout:
+        elif "[SKIP]" in stdout and "[FAIL]" not in stdout:
             status = "skipped"
         elif result.get("returncode") == 0 and "[PASS]" in stdout:
             status = "passed"

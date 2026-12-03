@@ -32,7 +32,7 @@ inputs:
     required: false
     default: solguard.sarif
   version:
-    description: Release tag to download (for example v0.4.0), or latest
+    description: Release tag to download (for example v1.0.0), or latest
     required: false
     default: latest
   repository:

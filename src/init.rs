@@ -441,7 +441,7 @@ fn build_vsix(root: &Path) -> Option<PathBuf> {
     let version = value
         .get("version")
         .and_then(Value::as_str)
-        .unwrap_or("0.4.0");
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
     let output = root.join(format!("solguard-{version}.vsix"));
     crate::vsix::package(&source, Some(&output)).ok()
 }

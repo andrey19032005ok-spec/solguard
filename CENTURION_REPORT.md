@@ -1,10 +1,11 @@
 # Centurion: отчёт по четырём реализованным блокам
 
 **Проект:** SolGuard / Centurion
+**Версия:** 1.0.0
 **Репозиторий:** `C:\Users\andre\OneDrive\Documenten\Проект по умолчанию\solguard`
 **Синхронизированная копия:** `D:\solguard`
 **Дата отчёта:** 3 декабря 2026
-**Последний коммит:** `11ca145 Add Centurion judge calibration and workbench UI`
+**Последний коммит:** `22a5dce` + релиз `v1.0.0`
 
 ---
 
@@ -31,10 +32,10 @@
 | Symbol Grounding символов | **939** |
 | BGE-M3 индекс | **147 × 1024** (`vectors.npz`) |
 | Foundry | **1.10.1** (`forge` + `anvil`) |
-| Python-тестов (pytest) | **42 passed** |
-| Rust-тестов | **231 passed** |
-| CI runs | 3 успешных run для трёх коммитов |
-| Файлов в `D:\solguard` | **303** |
+| Python-тестов (pytest) | **45 passed** |
+| Rust-тестов | **234 passed** |
+| CI runs | 3 успешных run + релизный `v1.0.0` |
+| Файлов в `D:\solguard` | **340+** |
 
 ---
 
@@ -422,12 +423,12 @@ POST /triage -> DOWNGRADED TO MEDIUM (Sherlock: Private Mempool Front-run)
 
 ```powershell
 python -m pytest -q
-# 42 passed
+# 45 passed
 ```
 
 Разбиение:
 
-- `tests/test_vuln_forge.py` — 17 тестов (KB, classifier, scanner, generator, closed loop, workbench);
+- `tests/test_vuln_forge.py` — 20 тестов (KB, classifier, scanner, generator, closed loop, stress hardening, workbench);
 - `tests/test_triage_calibrator.py` — 14 тестов (все 4 правила, platform presets, UI/builder);
 - `tests/test_vertical_classifier.py` — 11 тестов (10 архетипов + scan_repository).
 
@@ -435,7 +436,7 @@ python -m pytest -q
 
 ```powershell
 cargo test
-# 231 passed, 0 failed
+# 234 passed, 0 failed
 ```
 
 `cargo fmt --check` и `cargo clippy --all-targets -- -D warnings` — чистые.
@@ -455,6 +456,8 @@ python scripts/rank_vectors.py --self-test
 | `040fefc` | `47080380261` | success |
 | `d2dc405` | `47081882577` | success |
 | `11ca145` | `47083675680` | success |
+| `22a5dce` | `47097659972` | success |
+| `v1.0.0` | release workflow | см. GitHub Release |
 
 ---
 
@@ -617,6 +620,59 @@ stolenShares: 1
 - `EXPORTED_REPORT.md` содержит judge verdict и structural checks:
   `target_resolved`, `fork_isolation`, `address_labels`, `minimal_capital`,
   `flashloan_helper`, `impact_assertions`, `trace_command`.
+
+### 13.4. Финальный релиз v1.0.0 и полевой прогон
+
+Версия выровнена по всем точкам входа:
+
+```text
+Cargo.toml / Cargo.lock       1.0.0
+MCP serverInfo                1.0.0
+VSIX package.json             1.0.0
+solguard --version            1.0.0
+```
+
+Полевой прогон на живом чужом проекте:
+
+- `Uniswap/v4-core` @ `bea7f6d`, 46 production-файлов;
+- `forge build` — успешно;
+- `solguard init opencode` и `solguard init antigravity` — MCP/agent-конфиги
+  сгенерированы в репозитории;
+- первый `audit` — 3 находки;
+- после калибровки детекторов — 0 находок во всех профилях;
+- Centurion: `uniswap_v4_hook` confidence 0.9876, 10 инвариантов, 10 KB-карточек;
+- live fork mainnet PoolManager:
+  `0x000000000004444c5dc75cB358380D2e3dE08A90`, RPC
+  `https://ethereum-rpc.publicnode.com`;
+- step 3: 0 confirmed, 3 refuted, 7 skipped → `inconclusive`, PoC не экспортирован.
+
+Что показал полевой прогон:
+
+| Проблема | Исправление |
+| --- | --- |
+| `SOL-139` считал обычный `initialize` признаком upgradeable-контракта | требование upgradeable-base или `initializer`-модификатора |
+| `SOL-121` ругался на `(MAX_TICK / tickSpacing) * tickSpacing` | игнорируется идиома округления вниз `(a / b) * b` |
+| low-level сканер читал комментарии и `test/` | комментарии вырезаются, `test`/`tests`/`script`/`scripts` исключены |
+| `base` в комментарии включал L2-правила для всего проекта | L2-детектор требует сильных индикаторов (`arbitrum`, `optimism`, `l1tol2alias`, `sequencer` и т.п.) |
+| `mstore(0x40, add(...))` считался перезаписью free-memory pointer | легитимное выделение памяти исключено |
+| `abi.encodePacked(bytes32, bytes32)` считался dynamic | fixed-size объявления проверяются по исходнику |
+| `TRANSIENT_NOT_CLEARED` был high для любого TSTORE | `false` признаётся очисткой, остаток понижен до medium |
+| stress-скелет мог подтвердить «эксплойт» на адресе без кода | обязательны `target.code.length`, fork и profit-assert |
+| static/invariant гипотезы подтверждались случайным падением теста | `runnable=false`, выполнение только через протокол-адаптер |
+
+Итог по low-level сканеру на v4-core:
+
+```text
+до:    62 findings, high 15
+после: 15 findings, high 0
+```
+
+Ограничения:
+
+- live Gemini/DeepSeek не вызывались без `GEMINI_API_KEY`/`DEEPSEEK_API_KEY`;
+- Halmos/Medusa не установлены, шаги корректно возвращают `skipped`;
+- generic stress-паттерны требуют протокол-специфичных адаптеров, поэтому
+  live-прогон завершился `inconclusive`, а не ложным PoC.
 
 ---
 

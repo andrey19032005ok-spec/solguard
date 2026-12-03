@@ -29,36 +29,42 @@ from vuln_forge.core.solguard_bridge import inspect_function
 from vuln_forge.core.vertical_classifier import classify_vertical
 from vuln_forge.generators.defihacklabs_poc import AttackStep, DeFiHackLabsPoCBuilder
 
-STRESS_PATTERNS: list[dict[str, str]] = [
+STRESS_PATTERNS: list[dict[str, Any]] = [
     {
         "id": "donation-zero-supply",
         "title": "Donation at totalSupply == 0",
         "description": "Donate 1 wei directly to the pool before the first depositor; assert share inflation.",
+        "adapter": "a protocol-specific first-depositor deposit/redeem sequence",
     },
     {
         "id": "micro-ops-8-9-wei",
         "title": "50-65 micro operations at 8-9 wei",
         "description": "Repeat boundary micro swaps/operations to expose Balancer-style rounding leakage.",
+        "profit": True,
     },
     {
         "id": "multicall-tstore-readonly",
         "title": "Same-transaction multicall / TSTORE / read-only reentrancy",
         "description": "Pair calls in one transaction and read a view mid-mutation.",
+        "profit": True,
     },
     {
         "id": "returnbomb-gas",
         "title": "Returnbomb and EIP-150 63/64 griefing",
         "description": "Call a malicious receiver that returns ~1 MiB or burns gas.",
+        "adapter": "a protocol-specific callback/receiver harness",
     },
     {
         "id": "recursive-tick-1-2-wei",
         "title": "Recursive tick lock at 1-2 wei",
         "description": "Partial liquidation at 1-2 wei in a loop (f(x) v2 pattern).",
+        "profit": True,
     },
     {
         "id": "slash-10-50-all-exit",
         "title": "10-50% slashing followed by all exits",
         "description": "Slash 10-50%, then let every participant withdraw to test propagation.",
+        "adapter": "a protocol-specific slash/exit adapter",
     },
 ]
 
@@ -85,6 +91,7 @@ class Hypothesis:
     detail: str = ""
     attempts: int = 0
     trace: str = ""
+    runnable: bool = True
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -96,6 +103,7 @@ class Hypothesis:
             "detail": self.detail,
             "attempts": self.attempts,
             "trace": self.trace,
+            "runnable": self.runnable,
         }
 
 
@@ -103,10 +111,36 @@ def _solidity_string(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def stress_test_source(pattern: dict[str, str], target: str, capital: str = "1 ether") -> str:
-    """Generate one compilable Foundry test skeleton for a stress pattern."""
+def stress_test_source(
+    pattern: dict[str, Any],
+    target: str,
+    capital: str = "1 ether",
+    rpc_url: str = "",
+    fork_block: int = 0,
+) -> str:
+    """Generate one compilable Foundry test skeleton for a stress pattern.
+
+    A skeleton must never confirm an exploit just because an address responded:
+    it requires deployed code, a fork when an RPC is supplied, and a positive
+    attacker balance delta for profit patterns. Patterns that still need a
+    protocol-specific adapter are skipped instead of passing on `assertTrue`.
+    """
     test_name = "test_centurion_" + re.sub(r"[^A-Za-z0-9]", "_", pattern["id"])
     target_literal = target if re.fullmatch(r"0x[a-fA-F0-9]{40}", target or "") else "address(0)"
+    fork_args = f", {fork_block}" if fork_block else ""
+    adapter_skip = ""
+    if pattern.get("adapter"):
+        adapter_skip = (
+            f"        // Protocol adapter required: {pattern['adapter']}.\n"
+            "        vm.skip(true);\n"
+        )
+    profit_setup = ""
+    profit_assert = ""
+    if pattern.get("profit"):
+        profit_setup = "        uint256 initialBalance = ATTACKER.balance;\n"
+        profit_assert = (
+            '        assertGt(ATTACKER.balance, initialBalance, "centurion: no attacker profit");\n'
+        )
     body = {
         "donation-zero-supply": """
         // The target is called directly with 1 wei to bypass deposit().
@@ -161,15 +195,19 @@ contract CenturionStress is Test {{
         vm.deal(ATTACKER, {capital});
         vm.label(target, "CenturionTarget");
         vm.label(ATTACKER, "Attacker");
+        string memory rpc = {_solidity_string(rpc_url)};
+        if (target != address(0) && bytes(rpc).length != 0) {{
+            vm.createSelectFork(rpc{fork_args});
+        }}
     }}
 
     function {test_name}() public {{
-        if (target == address(0)) {{
+        if (target == address(0) || target.code.length == 0) {{
             vm.skip(true);
         }}
-        vm.startPrank(ATTACKER);
+{adapter_skip}{profit_setup}        vm.startPrank(ATTACKER);
 {body}
-        vm.stopPrank();
+{profit_assert}        vm.stopPrank();
     }}
 }}
 
@@ -184,7 +222,14 @@ contract GasBomb {{
 """
 
 
-def _hypotheses(project_root: Path, classification: dict[str, Any], low_report: dict[str, Any], target: str) -> list[Hypothesis]:
+def _hypotheses(
+    project_root: Path,
+    classification: dict[str, Any],
+    low_report: dict[str, Any],
+    target: str,
+    rpc_url: str = "",
+    fork_block: int = 0,
+) -> list[Hypothesis]:
     hypotheses: list[Hypothesis] = []
     for pattern in STRESS_PATTERNS:
         hypotheses.append(
@@ -193,7 +238,9 @@ def _hypotheses(project_root: Path, classification: dict[str, Any], low_report: 
                 title=pattern["title"],
                 kind="stress",
                 expectation="pass",
-                source=stress_test_source(pattern, target),
+                source=stress_test_source(
+                    pattern, target, rpc_url=rpc_url, fork_block=fork_block
+                ),
                 detail=pattern["description"],
             )
         )
@@ -206,8 +253,11 @@ def _hypotheses(project_root: Path, classification: dict[str, Any], low_report: 
                 title=f"Static: {finding['code']}",
                 kind="static",
                 expectation="fail",
-                source=stress_test_source(STRESS_PATTERNS[0], target),
+                source=stress_test_source(
+                    STRESS_PATTERNS[0], target, rpc_url=rpc_url, fork_block=fork_block
+                ),
                 detail=finding.get("message", ""),
+                runnable=False,
             )
         )
     for invariant in classification.get("invariants", []):
@@ -218,8 +268,11 @@ def _hypotheses(project_root: Path, classification: dict[str, Any], low_report: 
                     title=f"Invariant: {invariant['name']}",
                     kind="invariant",
                     expectation="fail",
-                    source=stress_test_source(STRESS_PATTERNS[0], target),
+                    source=stress_test_source(
+                        STRESS_PATTERNS[0], target, rpc_url=rpc_url, fork_block=fork_block
+                    ),
                     detail=invariant.get("statement", ""),
+                    runnable=False,
                 )
             )
     return hypotheses
@@ -232,6 +285,10 @@ def _run_hypotheses(
 ) -> list[Hypothesis]:
     confirmed: list[Hypothesis] = []
     for hypothesis in hypotheses:
+        if not hypothesis.runnable:
+            hypothesis.status = "skipped"
+            hypothesis.detail = "no executable adapter for this static/invariant hypothesis"
+            continue
         for attempt in range(max(1, iterations)):
             hypothesis.attempts += 1
             result = forge_runner.run_test(hypothesis.source, hypothesis.id)
@@ -427,7 +484,14 @@ def run_closed_loop_audit(
         }
     )
 
-    hypotheses = _hypotheses(root, classification, low_report, target)
+    hypotheses = _hypotheses(
+        root,
+        classification,
+        low_report,
+        target,
+        rpc_url=rpc_url,
+        fork_block=fork_block,
+    )
     confirmed = _run_hypotheses(hypotheses, forge, iterations) if execute else []
     if not execute:
         for hypothesis in hypotheses:

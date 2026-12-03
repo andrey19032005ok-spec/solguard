@@ -1,10 +1,10 @@
 # SolGuard — итоговый отчёт о разработке
 
 **Проект:** SolGuard — семантический статический анализатор Solidity  
-**Версия:** 0.4.0  
-**Период разработки:** 27 ноября – 2 декабря 2026
-**Дата отчёта:** 2 декабря 2026
-**Статус:** Step 5, Stage 6.1–6.4, Stage 7.1–7.4, Stage 8.1–8.4, Stage 9.1–9.4, Stage 10.1–10.3, Stage 11.1–11.3, Stage 12.1–12.4 завершены, все проверки пройдены
+**Версия:** 1.0.0
+**Период разработки:** 27 ноября – 3 декабря 2026
+**Дата отчёта:** 3 декабря 2026
+**Статус:** Step 5, Stage 6.1–6.4, Stage 7.1–7.4, Stage 8.1–8.4, Stage 9.1–9.4, Stage 10.1–10.3, Stage 11.1–11.3, Stage 12.1–12.4, Centurion 13.1–13.4 завершены, полевой прогон Uniswap v4-core выполнен
 
 > Отчёт описывает весь путь проекта: от ядра анализатора и первых детекторов до веб-студии, AI-аудита, on-chain сканирования, LSP, VS Code и GitHub Action.
 
@@ -14,7 +14,7 @@
 
 SolGuard — локальный анализатор безопасности Solidity-контрактов, написанный на Rust. Он не требует `solc`, Node.js или сторонних сервисов: исходники парсятся через `solang-parser`, после чего собственный семантический слой строит модель контрактов, функций, состояния, наследования и графа вызовов. На этой модели работают 28 детекторов уязвимостей.
 
-Практически работа включала: проектирование архитектуры и модели данных, реализацию парсера/семантики/графа вызовов, написание 28 детекторов с негативными тестами, интеграцию AI и on-chain источников, разработку Studio и отчётности, создание LSP/VS Code/GitHub Action, workspace-режим LSP с VFS и AST-кэшем, поддержку EIP-1153 и современных DeFi-интерфейсов, релизные бинарники, `--fail-on`, VSIX-упаковку, полевой стресс-тест, батчинг AI, хирургическую зачистку FP Stage 7.1, ось уверенности и профили `ci`/`default`/`audit` Stage 7.2, лексер-безопасный shim, дисковый AI-кэш и multi-root LSP Stage 7.3, precision-gate, CI-зачистку 22→1, живую проверку VS Code и GitHub rollout Stage 7.4, инкрементальный git-diff-скан Stage 8.1, три детектора EVM 2026 Stage 8.2, LSP-автофиксы Stage 8.3, межконтрактный граф Stage 9.1, лёгкий taint-анализ Stage 9.2, усиление SOL-105/129 и SOL-136/137 Stage 9.3, переименование бинарника Stage 9.4, верификацию PoC Stage 10.1, три семантических детектора Stage 10.2, crates.io-метаданные и воспроизводимый бенчмарк Stage 10.3, встроенный MCP-сервер Stage 11.1, три детектора округления и точности Stage 11.2, документацию и precision gate Stage 11.3, one-command интеграцию `solguard init` Stage 12.1, Gemini/Ollama-провайдеры и MCP Prompts/Resources Stage 12.2, генератор stateful invariant harness и шестой MCP-инструмент Stage 12.3, проверку совместимости версий `diff-upgrade` и седьмой MCP-инструмент Stage 12.4, а также финальную проверку сборки, линтеров и 231 теста.
+Практически работа включала: проектирование архитектуры и модели данных, реализацию парсера/семантики/графа вызовов, написание 28 детекторов с негативными тестами, интеграцию AI и on-chain источников, разработку Studio и отчётности, создание LSP/VS Code/GitHub Action, workspace-режим LSP с VFS и AST-кэшем, поддержку EIP-1153 и современных DeFi-интерфейсов, релизные бинарники, `--fail-on`, VSIX-упаковку, полевой стресс-тест, батчинг AI, хирургическую зачистку FP Stage 7.1, ось уверенности и профили `ci`/`default`/`audit` Stage 7.2, лексер-безопасный shim, дисковый AI-кэш и multi-root LSP Stage 7.3, precision-gate, CI-зачистку 22→1, живую проверку VS Code и GitHub rollout Stage 7.4, инкрементальный git-diff-скан Stage 8.1, три детектора EVM 2026 Stage 8.2, LSP-автофиксы Stage 8.3, межконтрактный граф Stage 9.1, лёгкий taint-анализ Stage 9.2, усиление SOL-105/129 и SOL-136/137 Stage 9.3, переименование бинарника Stage 9.4, верификацию PoC Stage 10.1, три семантических детектора Stage 10.2, crates.io-метаданные и воспроизводимый бенчмарк Stage 10.3, встроенный MCP-сервер Stage 11.1, три детектора округления и точности Stage 11.2, документацию и precision gate Stage 11.3, one-command интеграцию `solguard init` Stage 12.1, Gemini/Ollama-провайдеры и MCP Prompts/Resources Stage 12.2, генератор stateful invariant harness и шестой MCP-инструмент Stage 12.3, проверку совместимости версий `diff-upgrade` и седьмой MCP-инструмент Stage 12.4, Centurion 13.1–13.4, а также финальную проверку сборки, линтеров, 234 тестов и полевого прогона v1.0.0.
 
 Вокруг ядра построена полноценная экосистема:
 
@@ -28,7 +28,7 @@ SolGuard — локальный анализатор безопасности So
 - персистентный AI-кэш `.solguard-cache/ai.json` для verify/fix/poc;
 - precision-gate на реальных FP-паттернах (Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate, balance snapshot, authorized execute, mocks/ext/wake);
 - composite GitHub Action с загрузкой SARIF, checksum-проверкой релиза и `fail_on`;
-- 231 автоматический тест, чистые `fmt` и `clippy`.
+- 234 автоматических теста (Rust) и 45 pytest-тестов, чистые `fmt` и `clippy`.
 
 ### Ключевые цифры
 
@@ -38,7 +38,7 @@ SolGuard — локальный анализатор безопасности So
 | MCP-инструментов | 8 |
 | MCP-промптов | 3 |
 | MCP-ресурсов | 1 |
-| Тестов | 231 (231 passed, 0 failed) |
+| Тестов | 234 Rust + 45 Python (все passed) |
 | Файлов в проекте | 122 |
 | Объём проекта | 1,48 МБ |
 | Rust-код | 33 107 строк (24 464 production + 8 643 теста) |
@@ -844,6 +844,17 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - Тесты: +5 unit (`upgrade`: сдвиг/тип, gap mismatch, корректный gap, потеря auth + новый API, C3-наследование) +5 CLI (`tests/upgrade_cli.rs`: файлы, git-ревизии, ошибки аргументов/контракта, JSON-схема) +1 MCP; всего 231 тест. `fmt`/`clippy` clean.
 - Пакет crates.io после upgrade-check: 61 файл, 1,1 МиБ (237,9 КиБ compressed); `cargo publish --dry-run` проходит.
 
+### 5.41 Centurion 13.1–13.4 — v1.0.0 и полевой прогон
+
+- Версия выровнена по `Cargo.toml`/`Cargo.lock`, MCP `serverInfo`, VSIX `package.json` и документации; `solguard --version` → `1.0.0`.
+- Полевой прогон: `Uniswap/v4-core` @ `bea7f6d` (46 production-файлов), `forge build` успешен, `solguard init opencode`/`antigravity` сгенерировал MCP/agent-конфиги.
+- Исходный `audit` дал 3 находки: critical `SOL-139` на `PoolManager` (ложная: обычный `initialize` без `initializer`, контракт не upgradeable) и две medium `SOL-121` в `TickMath.maxUsableTick`/`minUsableTick` (ложные: намеренное округление вниз до кратного `tickSpacing`).
+- Детекторы ужесточены: `SOL-139` требует upgradeable-base или `initializer`-модификатор; `SOL-121` игнорирует идиому `(a / b) * b`. После пересборки `ci`/`default`/`audit` → **0** находок.
+- `low_level_scanner` после полевой калибровки: 62 → **15** находок, high 15 → **0**. Исключены `test/`-файлы, комментарии, generic-слово `base` в L2-детекторе, легитимный `mstore(0x40, add(...))`; fixed-size аргументы `abi.encodePacked` больше не считаются dynamic.
+- Centurion live-прогон на fork mainnet PoolManager (`0x000000000004444c5dc75cB358380D2e3dE08A90`): step 1 SolGuard 0, classifier `uniswap_v4_hook` 0.9876, 10 KB-карточек; step 3 — 0 confirmed, 3 refuted, 7 skipped (adapter required). Статус `inconclusive`, ложный PoC не экспортирован.
+- Добавлена защита stress-скелетов: проверка `target.code.length`, опциональный `vm.createSelectFork`, обязательный profit-assert для profit-паттернов и `vm.skip(true)` для паттернов без протокол-адаптера; static/invariant гипотезы помечены `runnable=false` и не могут подтвердиться случайным падением теста.
+- Ограничения: live Gemini/DeepSeek не вызывались без ключей; Halmos/Medusa отсутствуют и корректно дают `skipped`; generic stress-паттерны требуют протокол-адаптеров.
+
 ---
 
 ## 6. Хронология разработки
@@ -885,6 +896,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | 01.12 | Stage 12.2 — Gemini/Ollama + MCP Prompts | `--ai-provider`, `[ai]`, Gemini/Ollama defaults, custom base, MCP prompts `audit-workspace`/`prove-finding`/`review-pr-diff`, `solguard://rules`; 215 тестов |
 | 02.12 | Stage 12.3 — invariant harness generator | `src/fuzz.rs`, CLI `fuzz-gen` (contract/file/dir, `--contract`, `--out`), bounded handlers, role pranks, ghosts, state tokens, solvency TODOs, sixth MCP tool, parser/CLI/MCP tests; 220 тестов |
 | 02.12 | Stage 12.4 — upgrade diff | `src/upgrade.rs`, CLI `diff-upgrade` (files or `--from`/`--to` git specs), C3 slot packing, STORAGE_COLLISION, GAP_MISMATCH, AUTH_REMOVED, new public functions/calls, seventh MCP tool, unit/CLI/MCP tests; 231 тест |
+| 03.12 | Stage 13.1–13.4 — Centurion + v1.0.0 | Foundry 1.10.1, BGE-M3 147×1024, SolGuard-only static recon, `solguard_query_kb`, AI fork-PoC filler, judge calibration; version 1.0.0, Uniswap v4-core field run, SOL-139/SOL-121 precision fixes, low-level 62→15 |
 
 ---
 
@@ -894,7 +906,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 
 | Набор | Что проверяет | Тестов |
 | --- | --- | ---: |
-| Unit (`src`) | семантическая модель, 28 детекторов, fingerprint, HTML-конвертер, парсинг, LSP changes, VSIX ZIP, lexer-safe parser shim, Stage 7.1 guards, confidence, AI cache path, workspace/proxy/Yul-pop/balance-snapshot/authorized-execute heuristics, git diff parser, callback/EIP-7702/permit heuristics, LSP autofix ranges, cross-contract index/cycles, taint summaries/sanitizers, SOL-136/137, PoC runner, read-only reentrancy, proxy slot collisions, fee-on-transfer, MCP C3/taint masks, rounding/scaling/zero-truncation, Math.Rounding, init merge helpers, AI provider selection, rules catalog, fuzz harness generation, upgrade storage/gap/auth diff | 152 |
+| Unit (`src`) | семантическая модель, 28 детекторов, fingerprint, HTML-конвертер, парсинг, LSP changes, VSIX ZIP, lexer-safe parser shim, Stage 7.1 guards, confidence, AI cache path, workspace/proxy/Yul-pop/balance-snapshot/authorized-execute heuristics, git diff parser, callback/EIP-7702/permit heuristics, LSP autofix ranges, cross-contract index/cycles, taint summaries/sanitizers, SOL-136/137, PoC runner, read-only reentrancy, proxy slot collisions, fee-on-transfer, MCP C3/taint masks, rounding/scaling/zero-truncation, Math.Rounding, init merge helpers, AI provider selection, rules catalog, fuzz harness generation, upgrade storage/gap/auth diff, field-run SOL-139/SOL-121 precision | 154 |
 | `ai_cli` | verify/deep/fix/poc, параллельный verify, retry 429, дисковый кэш, `--no-ai-cache`, Gemini/Ollama, `[ai]` config и markdown-обёртки через mock HTTP | 13 |
 | `baseline_cli` | сдвиг строк и пустые строки не воскрешают находки | 1 |
 | `cli` | форматы, exit codes, suppressions, правила, `--fail-on`, профили/`--min-confidence`, SARIF precision, Step 6.2 fixture | 9 |
@@ -909,13 +921,13 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | `poc_runner_cli` | explicit `--verify-poc` fails closed with exit 2 when forge is missing | 1 |
 | `stage10_2_cli` | SOL-138..SOL-140 end-to-end through the default registry, locked path does not duplicate SOL-107, measured balance delta stays quiet | 4 |
 | `crates_io_metadata` | license/keywords/categories/exclude, repository/homepage and LICENSE for crates.io | 1 |
-| `mcp_cli` | MCP lifecycle/JSON-RPC errors, tool schemas, inspect with inherited modifier and taint, storage gap/ERC-7201, call graph, scan, fail-closed PoC, prompts/rules resource, fuzz harness, upgrade diff | 8 |
+| `mcp_cli` | MCP lifecycle/JSON-RPC errors, tool schemas, inspect with inherited modifier and taint, storage gap/ERC-7201, call graph, scan, fail-closed PoC, prompts/rules resource, fuzz harness, upgrade diff, KB query/triage | 9 |
 | `fuzz_gen_cli` | `fuzz-gen` file and contract-name targets, generated handler/invariant files, ambiguity error | 2 |
 | `stage11_2_cli` | SOL-141..SOL-143 end-to-end, safe rounding/scaling/guards and library exclusion | 4 |
 | `stage11_3_cli` | `step11_rounding.sol` positive/negative contracts, correct `Math.Rounding.Ceil`/`Floor` stay quiet | 1 |
 | `init_cli` | OpenCode/Gemini merge preservation, Antigravity rules/workflow, existing hook preservation, all/global paths | 5 |
 | `upgrade_cli` | `diff-upgrade` across two files and git revisions, C3 slot JSON, argument/contract errors | 5 |
-| **Итого** | | **231** |
+| **Итого** | | **234** |
 
 ### 7.2 Проверки
 
@@ -923,7 +935,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | --- | --- |
 | `cargo fmt --all -- --check` | pass |
 | `cargo clippy --all-targets` | pass, 0 warnings |
-| `cargo test` | 231 passed, 0 failed |
+| `cargo test` | 234 passed, 0 failed |
 | `node --check src/ui/app.js` | pass |
 | `node --check editors/vscode/extension.js` | pass |
 | `package.json` parse | pass |

@@ -16,7 +16,7 @@ from pathlib import Path
 from vuln_forge.core.ai_filler import AIConfig, AIFiller
 from vuln_forge.core.invariant_gen import InvariantSuiteBuilder, generate_invariant_suite
 from vuln_forge.core.low_level_scanner import scan_low_level_traps
-from vuln_forge.core.orchestrator import run_closed_loop_audit
+from vuln_forge.core.orchestrator import STRESS_PATTERNS, run_closed_loop_audit, stress_test_source
 from vuln_forge.core.vertical_classifier import classify_vertical
 from vuln_forge.generators.defihacklabs_poc import DeFiHackLabsPoCBuilder
 from vuln_forge.generators.halmos_runner import loop_bound
@@ -128,6 +128,50 @@ class ScannerTests(unittest.TestCase):
             self.assertIn("TRANSIENT_NOT_CLEARED", codes)
             self.assertIn("ABI_ENCODEPACKED_DYNAMIC", codes)
 
+    def test_low_level_field_precision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "test").mkdir()
+            (root / "src/Noise.sol").write_text(
+                """
+                pragma solidity ^0.8.24;
+                // abi.encodePacked(owner, salt) is documentation, not code.
+                contract Noise {
+                    address public owner;
+                    modifier onlyOwner() { require(msg.sender == owner); _; }
+                    function f() external view {
+                        assembly ("memory-safe") {
+                            mstore(0x40, add(mload(0x40), 0x20))
+                        }
+                    }
+                    function g(bytes32 id, bytes32 slot) external pure returns (bytes32) {
+                        return keccak256(abi.encodePacked(id, slot));
+                    }
+                }
+                """,
+                encoding="utf-8",
+            )
+            (root / "test/Noise.t.sol").write_text(
+                """
+                pragma solidity ^0.8.24;
+                contract NoiseTest {
+                    function testIt(string memory a, bytes memory b) external pure {
+                        keccak256(abi.encodePacked(a, b));
+                        assembly { tstore(0, 1) }
+                    }
+                }
+                """,
+                encoding="utf-8",
+            )
+            report = scan_low_level_traps(root)
+            codes = {finding["code"] for finding in report["findings"]}
+            self.assertNotIn("ABI_ENCODEPACKED_DYNAMIC", codes)
+            self.assertNotIn("YUL_MEMORY_OVERWRITE", codes)
+            self.assertNotIn("L2_ALIAS_MISSING", codes)
+            self.assertNotIn("TRANSIENT_NOT_CLEARED", codes)
+            self.assertEqual(report["files_scanned"], 1)
+
 
 class GeneratorTests(unittest.TestCase):
     def test_invariant_suite_and_profile(self):
@@ -197,6 +241,25 @@ class ClosedLoopTests(unittest.TestCase):
         def run_symbolic(self, source, name):
             return {"status": "passed", "trace": "synthetic halmos proof"}
 
+    def test_stress_skeleton_requires_code_fork_and_profit(self):
+        pattern = next(item for item in STRESS_PATTERNS if item["id"] == "micro-ops-8-9-wei")
+        source = stress_test_source(
+            pattern,
+            "0x0000000000000000000000000000000000001234",
+            rpc_url="https://eth.example",
+            fork_block=123,
+        )
+        self.assertIn('vm.createSelectFork(rpc, 123)', source)
+        self.assertIn("target.code.length == 0", source)
+        self.assertIn("uint256 initialBalance = ATTACKER.balance", source)
+        self.assertIn("centurion: no attacker profit", source)
+
+    def test_adapter_skeleton_is_skipped_not_auto_confirmed(self):
+        donation = next(item for item in STRESS_PATTERNS if item["id"] == "donation-zero-supply")
+        source = stress_test_source(donation, "0x0000000000000000000000000000000000001234")
+        self.assertIn("Protocol adapter required", source)
+        self.assertIn("vm.skip(true)", source)
+
     def test_closed_loop_confirms_and_exports_fork_poc(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -232,6 +295,14 @@ class ClosedLoopTests(unittest.TestCase):
             self.assertEqual(result["status"], "confirmed")
             self.assertEqual(len(result["steps"]), 5)
             self.assertGreaterEqual(len(result["confirmed"]), 6)
+            self.assertTrue(all(item["kind"] == "stress" for item in result["confirmed"]))
+            self.assertTrue(
+                all(
+                    not item["runnable"]
+                    for item in result["steps"][2]["hypotheses"]
+                    if item["kind"] != "stress"
+                )
+            )
             self.assertTrue(result["calibration"]["passed"])
             self.assertTrue(result["poc"]["ai"]["filled"])
             self.assertNotIn("__CENTURION_AI_TODO__", result["poc"]["source"])

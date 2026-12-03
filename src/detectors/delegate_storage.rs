@@ -100,18 +100,25 @@ fn uninitialized_implementation(
     contract_index: usize,
 ) -> Option<solang_parser::pt::Loc> {
     let contract = context.contracts.get(contract_index)?;
-    let upgradeable = contract.bases.iter().any(|base| {
+    let upgradeable_base = contract.bases.iter().any(|base| {
         let base = base.to_ascii_lowercase();
         base.contains("uups")
             || base.contains("initializable")
             || base.contains("erc1967")
             || base.contains("upgradeable")
-    }) || contract
+    });
+    let has_initializer = contract
         .functions
         .iter()
         .filter_map(|index| context.function(*index))
-        .any(|function| function.name.eq_ignore_ascii_case("initialize"));
-    if !upgradeable {
+        .any(|function| {
+            function.name.eq_ignore_ascii_case("initialize")
+                && function.modifiers.iter().any(|modifier| {
+                    let lower = modifier.to_ascii_lowercase();
+                    lower.contains("initializer") || lower.contains("reinitializer")
+                })
+        });
+    if !(upgradeable_base || has_initializer) {
         return None;
     }
 
@@ -255,6 +262,19 @@ mod tests {
         let findings = DelegateStorageDetector.check(&context(source));
         assert_eq!(findings.len(), 1, "{findings:?}");
         assert_eq!(findings[0].rule_id, "SOL-139");
+    }
+
+    #[test]
+    fn ignores_plain_initialize_function_on_non_upgradeable_contract() {
+        let source = r#"
+            pragma solidity ^0.8.20;
+            contract PoolManager {
+                address public owner;
+                constructor() { owner = msg.sender; }
+                function initialize(uint256 poolId) external { poolId; }
+            }
+        "#;
+        assert!(DelegateStorageDetector.check(&context(source)).is_empty());
     }
 
     #[test]
