@@ -39,7 +39,7 @@ SolGuard — локальный анализатор безопасности So
 | MCP-промптов | 3 |
 | MCP-ресурсов | 1 |
 | Тестов | 234 Rust + 45 Python (все passed) |
-| Файлов в проекте | 122 |
+| Файлов в проекте | 344 (синхронизированная копия `D:\solguard`) |
 | Объём проекта | 1,48 МБ |
 | Rust-код | 33 107 строк (24 464 production + 8 643 теста) |
 | `crates.io` пакет | 61 файл, 237,9 КиБ compressed |
@@ -1110,6 +1110,8 @@ git push -u origin main --tags
 - 231 тест, чистые `fmt`/`clippy`, проверенные JS и YAML.
 
 Stage 7.4 закрыт для локальной, GitHub- и live AI-части: precision-gate, CI-зачистка 22→1, release/VSIX 0.3.0, зелёная release-матрица на 4 таргета, Code Scanning, живая проверка VS Code и Gemini live smoke выполнены. Stage 8.4 закрывает v0.4.0: self-scan main зелёный, release `v0.4.0` на 4 таргета, VSIX 0.4.0 проверен live, PR #2 подтвердил `diff_base` (1 новый SOL-115). Единственная оставшаяся high-confidence CI-находка — `SOL-122` в `PermissionedPositionManager._sweep` (намеренно оставлена как реальный пропущенный SafeERC20).
+
+v1.0.0 добавляет Centurion (BGE-M3 KB, `solguard_query_kb`, AI fork-PoC, judge calibration), полевой прогон Uniswap v4-core и 234 Rust + 45 Python тестов; release `v1.0.0` собран на 4 таргета с `SHA256SUMS` и VSIX 1.0.0.
 
 ---
 

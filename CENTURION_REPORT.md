@@ -5,7 +5,7 @@
 **Репозиторий:** `C:\Users\andre\OneDrive\Documenten\Проект по умолчанию\solguard`
 **Синхронизированная копия:** `D:\solguard`
 **Дата отчёта:** 3 декабря 2026
-**Последний коммит:** `22a5dce` + релиз `v1.0.0`
+**Последний коммит:** `36ac207 Release v1.0.0 with field-hardened detectors`
 
 ---
 
@@ -35,7 +35,7 @@
 | Python-тестов (pytest) | **45 passed** |
 | Rust-тестов | **234 passed** |
 | CI runs | 3 успешных run + релизный `v1.0.0` |
-| Файлов в `D:\solguard` | **340+** |
+| Файлов в `D:\solguard` | **344** |
 
 ---
 
@@ -457,7 +457,8 @@ python scripts/rank_vectors.py --self-test
 | `d2dc405` | `47081882577` | success |
 | `11ca145` | `47083675680` | success |
 | `22a5dce` | `47097659972` | success |
-| `v1.0.0` | release workflow | см. GitHub Release |
+| `36ac207` | `47183667362` | success |
+| `v1.0.0` | `47183677458` (Release) | success |
 
 ---
 
