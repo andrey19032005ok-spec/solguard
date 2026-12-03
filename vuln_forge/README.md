@@ -10,6 +10,8 @@ needs `FlagEmbedding` or `sentence-transformers` and `numpy`.
 python -m vuln_forge classify path/to/project
 python -m vuln_forge scan-low-level path/to/project --json
 python -m vuln_forge invariants test/centurion --archetype uniswap_v4_hook --contract MyHook
+python -m vuln_forge audit path/to/project --target 0x... --rpc-url $RPC_URL --fork-block 21000000
+python -m vuln_forge workbench --path . --port 8787
 python -m unittest tests.test_vuln_forge -v
 ```
 
@@ -19,6 +21,10 @@ python -m unittest tests.test_vuln_forge -v
 | --- | --- |
 | `core/vertical_classifier.py` | Scores ten archetypes: Uniswap v4 Hook, Intent/ERC-7683, ERC-4626/Lending/Stablecoin, RWA, Perp DEX, LRT/Staking/DAO, Bridge, L2, ERC-4337/EIP-7702, ZK Verifier. Returns the matched invariant package and signals. |
 | `core/low_level_scanner.py` | Detects compiler/EVM traps: TSTORE poison, Yul memory overwrite/spill, EIP-7702 `extcodesize`, unbounded `.call`/returndata, SELFDESTRUCT, assembly narrowing, `sdiv(min,-1)`, `abi.encodePacked`, modifier return, L2 alias/sequencer/block-number and ERC-4337 packing. |
+| `core/orchestrator.py` | Five-step closed loop: static+tools, classifier/KB, forge refutation of six stress patterns, Halmos edge cases, platform calibration. |
+| `core/execution.py` | Slither/Aderyn/Forge/Halmos adapters with graceful skip when a tool is absent. |
+| `api/workbench.py` | Stdlib HTTP workbench (`/health`, `/audit`, `/poc`, `/last`) and programmatic facade. |
+| `generators/defihacklabs_poc.py` | Fork-isolated `CenturionAttack.t.sol` + `EXPORTED_REPORT.md` with labels, minimal capital, Balancer/Aave/Uniswap V3 flash-loan helpers and impact assertions. |
 | `core/invariant_gen.py` | Re-exports the six-class `InvariantSuiteBuilder`. |
 | `generators/foundry_suite_gen.py` | Writes `CenturionHandler.sol`, `CenturionInvariant.t.sol` and `[profile.centurion_fuzz]`; includes actor rotation, ghosts, `afterInvariant` and `echidna_maximize_profit`. |
 | `generators/medusa_runner.py` | Builds/writes an optimization-enabled Medusa config and optional command. |
@@ -42,6 +48,8 @@ weak callback-safe invariants for read-only reentrancy.
 
 ## Notes
 
+- The closed-loop audit only exports a final PoC after a hypothesis is confirmed by execution and passes the platform calibration gate. Without `forge`/`halmos` it returns `inconclusive`/`static_only` rather than claiming a finding.
+- `core/orchestrator.py` loads all 40 Perp DEX KB checks for perp projects and the relevant hook/intent/lending/RWA slice for other archetypes.
 - Generated Foundry files are templates: replace `vm.deployCode` paths and the
   typed `TODO` handler calls with the target interface before running.
 - `low_level_scanner` is heuristic by design; confirm findings with the Rust

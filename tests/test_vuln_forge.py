@@ -15,7 +15,9 @@ from pathlib import Path
 
 from vuln_forge.core.invariant_gen import InvariantSuiteBuilder, generate_invariant_suite
 from vuln_forge.core.low_level_scanner import scan_low_level_traps
+from vuln_forge.core.orchestrator import run_closed_loop_audit
 from vuln_forge.core.vertical_classifier import classify_vertical
+from vuln_forge.generators.defihacklabs_poc import DeFiHackLabsPoCBuilder
 from vuln_forge.generators.halmos_runner import loop_bound
 from vuln_forge.generators.medusa_runner import build_config
 
@@ -179,6 +181,108 @@ class GeneratorTests(unittest.TestCase):
         self.assertTrue(config["fuzzing"]["optimization"])
         self.assertEqual(config["targetContracts"], ["CenturionHandler"])
         self.assertEqual(loop_bound(64), 66)
+
+
+class ClosedLoopTests(unittest.TestCase):
+    class FakeTools:
+        def run(self, root):
+            return {"slither": {"status": "skipped"}, "aderyn": {"status": "skipped"}}
+
+    class FakeForge:
+        def run_test(self, source, name):
+            return {"status": "passed", "passed": True, "trace": "[PASS] synthetic", "reason": ""}
+
+    class FakeHalmos:
+        def run_symbolic(self, source, name):
+            return {"status": "passed", "trace": "synthetic halmos proof"}
+
+    def test_closed_loop_confirms_and_exports_fork_poc(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "foundry.toml").write_text(
+                '[profile.default]\nsrc = "src"\ntest = "test"\n',
+                encoding="utf-8",
+            )
+            (root / "src/Vault.sol").write_text(
+                """
+                pragma solidity ^0.8.20;
+                contract Vault {
+                    uint256 public totalAssets;
+                    function convertToShares(uint256 assets) external view returns (uint256) { return assets; }
+                    function deposit(uint256 assets) external { totalAssets += assets; }
+                }
+                """,
+                encoding="utf-8",
+            )
+            out = root / "centurion_output"
+            result = run_closed_loop_audit(
+                root,
+                target="0x0000000000000000000000000000000000001234",
+                rpc_url="http://127.0.0.1:8545",
+                fork_block=123,
+                out_dir=out,
+                tools_runner=self.FakeTools(),
+                forge_runner=self.FakeForge(),
+                halmos_runner=self.FakeHalmos(),
+            )
+            self.assertEqual(result["status"], "confirmed")
+            self.assertEqual(len(result["steps"]), 5)
+            self.assertGreaterEqual(len(result["confirmed"]), 6)
+            self.assertTrue(result["calibration"]["passed"])
+            self.assertTrue((out / "CenturionAttack.t.sol").is_file())
+            self.assertTrue((out / "EXPORTED_REPORT.md").is_file())
+            source = (out / "CenturionAttack.t.sol").read_text(encoding="utf-8")
+            self.assertIn("vm.createSelectFork", source)
+            self.assertIn("vm.label", source)
+            self.assertIn("vm.deal(ATTACKER, MINIMAL_CAPITAL)", source)
+            self.assertIn("flashLoan", source)
+            self.assertIn("assertGt(profit", source)
+            self.assertIn("-vvvv", (out / "EXPORTED_REPORT.md").read_text(encoding="utf-8"))
+
+    def test_no_execution_is_static_only_and_has_no_poc(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "src/Vault.sol").write_text("pragma solidity ^0.8.20; contract Vault {}", encoding="utf-8")
+            result = run_closed_loop_audit(root, execute=False)
+            self.assertEqual(result["status"], "static_only")
+            self.assertIsNone(result["poc"])
+
+    def test_poc_builder_has_three_required_layers(self):
+        builder = DeFiHackLabsPoCBuilder(
+            target="0x0000000000000000000000000000000000001234",
+            rpc_url="http://127.0.0.1:8545",
+            fork_block=123,
+            attacker="0x000000000000000000000000000000000000BEEF",
+            token="0x0000000000000000000000000000000000000001",
+        )
+        built = builder.build()
+        self.assertTrue(built["passed"], built["checks"])
+        self.assertIn("vm.createSelectFork", built["source"])
+        self.assertIn("vm.label", built["source"])
+        self.assertIn("MINIMAL_CAPITAL", built["source"])
+        self.assertIn("BALANCER_VAULT", built["source"])
+        self.assertIn("AAVE_V3_POOL", built["source"])
+        self.assertIn("assertGt", built["source"])
+        self.assertIn("forge test --match-contract CenturionAttack -vvvv", built["report"])
+
+    def test_workbench_status_and_poc_facade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            from vuln_forge.api.workbench import Workbench
+
+            root = Path(directory)
+            workbench = Workbench(
+                root,
+                target="0x0000000000000000000000000000000000001234",
+                rpc_url="http://127.0.0.1:8545",
+                fork_block=1,
+                out_dir=root / "poc",
+            )
+            self.assertEqual(workbench.status()["project_root"], str(root))
+            built = workbench.build_poc()
+            self.assertTrue(Path(built["paths"]["source"]).is_file())
+            self.assertIn("CenturionAttack", built["source"])
 
 
 if __name__ == "__main__":

@@ -5,11 +5,12 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from pathlib import Path
 
 from vuln_forge.core.invariant_gen import generate_invariant_suite
 from vuln_forge.core.low_level_scanner import scan_low_level_traps
+from vuln_forge.core.orchestrator import run_closed_loop_audit
 from vuln_forge.core.vertical_classifier import classify_vertical
+from vuln_forge.api.workbench import Workbench, serve
 
 
 def _print(payload: object, as_json: bool) -> None:
@@ -40,6 +41,24 @@ def main(argv: list[str] | None = None) -> int:
     invariants.add_argument("--foundry-toml", default=None)
     invariants.add_argument("--json", action="store_true")
 
+    audit = sub.add_parser("audit", help="run the 5-step closed-loop audit")
+    audit.add_argument("path")
+    audit.add_argument("--target", default="")
+    audit.add_argument("--rpc-url", default="")
+    audit.add_argument("--fork-block", type=int, default=0)
+    audit.add_argument("--out", default=None)
+    audit.add_argument("--iterations", type=int, default=2)
+    audit.add_argument("--no-execute", action="store_true")
+    audit.add_argument("--json", action="store_true")
+
+    workbench = sub.add_parser("workbench", help="serve the Centurion HTTP workbench")
+    workbench.add_argument("--path", default=".")
+    workbench.add_argument("--host", default="127.0.0.1")
+    workbench.add_argument("--port", type=int, default=8787)
+    workbench.add_argument("--target", default="")
+    workbench.add_argument("--rpc-url", default="")
+    workbench.add_argument("--fork-block", type=int, default=0)
+
     args = parser.parse_args(argv)
     if args.command == "classify":
         result = classify_vertical(args.path)
@@ -61,6 +80,27 @@ def main(argv: list[str] | None = None) -> int:
         result = generate_invariant_suite(args.out_dir, archetype, args.contract, args.foundry_toml)
         _print(result, args.json)
         return 0
+    if args.command == "audit":
+        result = run_closed_loop_audit(
+            args.path,
+            target=args.target,
+            rpc_url=args.rpc_url,
+            fork_block=args.fork_block,
+            iterations=args.iterations,
+            out_dir=args.out,
+            execute=not args.no_execute,
+        )
+        _print(result if args.json else _format_audit(result), args.json)
+        return 0 if result["status"] in {"confirmed", "static_only", "inconclusive"} else 1
+    if args.command == "workbench":
+        workbench = Workbench(
+            args.path,
+            target=args.target,
+            rpc_url=args.rpc_url,
+            fork_block=args.fork_block,
+        )
+        serve(workbench, args.host, args.port)
+        return 0
     return 2
 
 
@@ -73,6 +113,22 @@ def _format_report(report: dict) -> str:
         lines.append(
             f"[{finding['severity'].upper()}] {finding['code']} {finding['file']}:{finding['line']} {finding['message']}"
         )
+    return "\n".join(lines)
+
+
+def _format_audit(result: dict) -> str:
+    lines = [
+        f"Centurion closed loop: {result['status']}",
+        f"project: {result['project_root']}",
+    ]
+    for step in result["steps"]:
+        lines.append(f"  step {step['step']}: {step['name']} [{step.get('status', '?')}]")
+    if result.get("confirmed"):
+        lines.append("confirmed:")
+        for item in result["confirmed"]:
+            lines.append(f"  - {item['id']}: {item['detail']}")
+    if result.get("poc"):
+        lines.append(f"PoC: {result['poc'].get('paths', {})}")
     return "\n".join(lines)
 
 
