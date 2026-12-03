@@ -19,6 +19,8 @@ exclude = [
     "scripts/",
     "benchmarks/",
     ".github/",
+    "vuln_db/",
+    "vuln_forge/",
     "action.yml",
     "*.vsix",
     "SOLGUARD_REPORT.md",

@@ -691,12 +691,49 @@ comments and normal, `hex` and `unicode` string literals, so OZ/Solady sources
 using `instance` as an identifier are accepted without changing byte offsets or
 rewriting comments/messages.
 
+## Centurion knowledge base and domain tools
+
+The repository also contains the Centurion Python suite for RAG-backed audit
+triage and stateful testing:
+
+```powershell
+python -m vuln_forge classify src/
+python -m vuln_forge scan-low-level src/ --json
+python -m vuln_forge invariants test/centurion --archetype uniswap_v4_hook --contract MyHook
+python scripts/rank_vectors.py --build
+python scripts/rank_vectors.py --query "read-only reentrancy oracle" --top-k 5
+```
+
+- `vuln_db/raw/kb_2026/` — 147 structured cards with Суть, корневая причина,
+  антипаттерн, метод детекции and Immunefi/C4/Sherlock mapping, covering OWASP
+  SC01/03/04/05/06/07/08/09/10, signatures, all six DeFi verticals, all 40
+  Guardian perp checks, 24 weird ERC-20 vectors, six edge cases and hybrid
+  vectors.
+- `scripts/rank_vectors.py` — BGE-M3 embeddings (`BAAI/bge-m3`) plus
+  deterministic Symbol Grounding (`TSTORE`, `ERC4626`, `ERC7683`, `Permit2`,
+  hook flags, ...). `--symbols-only` works offline.
+- `vuln_forge/core/vertical_classifier.py` — ten archetypes: Uniswap v4 Hook,
+  Intent/ERC-7683, ERC-4626/Lending/Stablecoin, RWA, Perp DEX,
+  LRT/Staking/DAO, Bridge, L2, ERC-4337/EIP-7702 and ZK Verifier.
+- `vuln_forge/core/low_level_scanner.py` — compiler/EVM traps: TSTORE poison,
+  Yul spill/memory overwrite, EIP-7702 `extcodesize`, unbounded `.call` and
+  returnbomb, SELFDESTRUCT/EIP-6780, assembly narrowing, `sdiv(min,-1)`,
+  `abi.encodePacked`, modifier returns, L2 sequencer/alias/block-number and
+  ERC-4337 validation packing.
+- `vuln_forge/generators/foundry_suite_gen.py` — six invariant classes,
+  actor-rotating `CenturionHandler`, ghost accounting, optimization profit
+  objective and `[profile.centurion_fuzz]` (depth 200, runs 1000).
+- `vuln_forge/templates/mocks/WeirdERC20Suite.sol` — deterministic weird-token
+  mocks for handlers and integration tests.
+
 ## Tests
 
 ```powershell
 cargo test
 cargo clippy --all-targets
 cargo fmt --check
+python -m unittest tests.test_vuln_forge -v
+python scripts/rank_vectors.py --self-test
 ```
 
 `tests/precision_gate.rs` locks in reduced real-world patterns from the field

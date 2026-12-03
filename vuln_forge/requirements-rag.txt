@@ -1,0 +1,6 @@
+# Optional dependencies for the BGE-M3 vector index.
+# Symbol Grounding, classifiers, scanners and generators work without these.
+FlagEmbedding>=1.2
+numpy>=1.26
+# Alternative backend if FlagEmbedding is unavailable:
+# sentence-transformers>=2.7

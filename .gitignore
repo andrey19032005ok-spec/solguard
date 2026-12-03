@@ -4,3 +4,6 @@
 /benchmarks/.corpus/
 /benchmarks/.cache/
 /benchmarks/results.json
+/vuln_db/index/vectors.*
+__pycache__/
+*.py[cod]

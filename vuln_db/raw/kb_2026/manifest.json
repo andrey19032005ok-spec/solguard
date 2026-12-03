@@ -1,0 +1,33 @@
+{
+  "schema": "centurion-kb-2026/v1",
+  "cards": 147,
+  "categories": {
+    "Bridge": 4,
+    "ERC-20 Edge Case": 6,
+    "Hybrid Vector": 5,
+    "Intent-based / ERC-7683": 6,
+    "Lending / ERC-4626 / Stablecoin": 8,
+    "OWASP SC01 Access Control": 4,
+    "OWASP SC03 Price Oracle Manipulation": 4,
+    "OWASP SC04 Flash Loan Attacks": 1,
+    "OWASP SC05 Input Validation": 2,
+    "OWASP SC06 Unchecked External Calls": 2,
+    "OWASP SC07/S09 Arithmetic": 4,
+    "OWASP SC08 Reentrancy": 4,
+    "OWASP SC10 Proxy & Upgradeability": 5,
+    "Perp DEX / Derivatives": 40,
+    "RWA": 4,
+    "Signatures / EIP-712": 5,
+    "Spot DEX / Uniswap v4 Hooks": 10,
+    "Staking / Restaking / DAO / Bridge": 8,
+    "Weird ERC-20": 25
+  },
+  "attributes": [
+    "summary",
+    "root_cause",
+    "antipattern",
+    "detection",
+    "immunefi_c4_sherlock"
+  ],
+  "seed": "scripts/kb_seed_2026.py"
+}
