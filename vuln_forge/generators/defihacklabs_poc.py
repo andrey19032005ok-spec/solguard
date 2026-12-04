@@ -326,6 +326,34 @@ on an artificial infinite balance.
         }
         return result
 
+    def repair_with_ai(
+        self,
+        context: dict[str, Any],
+        previous_body: str,
+        error: str,
+        config: Any | None = None,
+        transport: Any | None = None,
+    ) -> dict[str, Any]:
+        """Ask the AI to fix a failed block while keeping the shell immutable."""
+        from vuln_forge.core.ai_filler import AIConfig, AIFiller
+
+        filler = AIFiller(config or AIConfig.from_env(), transport=transport)
+        shell = self.attack_body
+        self.attack_body = ""
+        try:
+            template = self.render()
+        finally:
+            self.attack_body = shell
+        result = filler.repair(template, context, previous_body, error)
+        self.attack_body = result["body"]
+        self.ai_metadata = {
+            "provider": result["provider"],
+            "model": result["model"],
+            "filled": True,
+            "repaired": True,
+        }
+        return result
+
     def checks(self) -> dict[str, bool]:
         source = self.render()
         return {

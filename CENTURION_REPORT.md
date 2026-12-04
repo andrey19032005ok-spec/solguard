@@ -32,7 +32,7 @@
 | Symbol Grounding символов | **939** |
 | BGE-M3 индекс | **147 × 1024** (`vectors.npz`) |
 | Foundry | **1.10.1** (`forge` + `anvil`) |
-| Python-тестов (pytest) | **45 passed** |
+| Python-тестов (pytest) | **46 passed** |
 | Rust-тестов | **234 passed** |
 | CI runs | 3 успешных run + релизный `v1.0.0` |
 | Файлов в `D:\solguard` | **344** |
@@ -423,12 +423,12 @@ POST /triage -> DOWNGRADED TO MEDIUM (Sherlock: Private Mempool Front-run)
 
 ```powershell
 python -m pytest -q
-# 45 passed
+# 46 passed
 ```
 
 Разбиение:
 
-- `tests/test_vuln_forge.py` — 20 тестов (KB, classifier, scanner, generator, closed loop, stress hardening, workbench);
+- `tests/test_vuln_forge.py` — 21 тест (KB, classifier, scanner, generator, closed loop, stress hardening, AI repair, workbench);
 - `tests/test_triage_calibrator.py` — 14 тестов (все 4 правила, platform presets, UI/builder);
 - `tests/test_vertical_classifier.py` — 11 тестов (10 архетипов + scan_repository).
 
@@ -609,11 +609,13 @@ solguard_query_kb -> 2 cards + VALID HIGH (Cantina)
   переписать контракт.
 - Offline-демо `scripts/centurion_demo.py`:
   - CorkHook fixture без PoolManager-проверки;
-  - AI body: deploy + `vm.deal` + `drain`;
-  - `forge test`:
+  - RoundingVault fixture с donation-инфляцией цены shares;
+  - AI body: deploy + `vm.deal` + `drain`/donation + `withdraw`;
+  - `forge test` для обоих:
 
 ```text
-[PASS] test_CenturionAttack() (gas: 353504)
+[PASS] test_CenturionAttack() (gas: 353504)  # CorkHook
+[PASS] test_CenturionAttack() (gas: 624131)  # RoundingVault
 profit (wei): 1000000000000000000
 stolenShares: 1
 ```
@@ -674,6 +676,33 @@ solguard --version            1.0.0
 - Halmos/Medusa не установлены, шаги корректно возвращают `skipped`;
 - generic stress-паттерны требуют протокол-специфичных адаптеров, поэтому
   live-прогон завершился `inconclusive`, а не ложным PoC.
+
+### 13.5. Второй fixture и AI compile-repair (post-release)
+
+- `RoundingVault.sol` превращён в реальную donation-инфляцию: `withdraw` считает цену shares от `address(this).balance`, поэтому прямой ETH-донор увеличивает выплату первому вкладчику.
+- `scripts/centurion_demo.py` теперь гоняет оба fixture:
+  - `--fixture cork|rounding|both` (по умолчанию `both`);
+  - `--ai-provider mock|ollama|gemini|deepseek`;
+  - mock-прогон детерминированный и зелёный для обоих PoC.
+- `AIFiller` получил:
+  - `deployment_note`, `fixture_contract` и `fixture_deploy_line` в prompt;
+  - требование не вызывать `TARGET.<member>`, если это placeholder;
+  - `repair()` — повторный запрос с предыдущим телом и текстом compiler/runtime error.
+- `DeFiHackLabsPoCBuilder.repair_with_ai()` сохраняет immutable shell и заменяет только маркер.
+- Демо для реального провайдера делает до 5 попыток: fill → forge → repair по ошибке.
+
+Проверка реального локального AI:
+
+```text
+mock:    CorkHook PASS, RoundingVault PASS
+ollama:  qwen2.5-coder:7b после repair исправил undeclared identifier и
+         vm.prank-override, но перепутал actor order (victim deposit);
+         qwen2.5-coder:3b/centurion-fast не следуют local-fixture ограничениям.
+```
+
+Итог: offline/mock-путь полностью зелёный; live Ollama-путь показывает, что
+compile-repair работает, но 3B-модели пока не дают стабильный exploit без
+ручного вмешательства. Gemini/DeepSeek по-прежнему требуют API-ключей.
 
 ---
 

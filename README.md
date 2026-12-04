@@ -722,9 +722,16 @@ python -m vuln_forge audit src/ --target 0x... --rpc-url $RPC_URL --fork-block 2
 python -m vuln_forge triage --platform sherlock --chain Base --profit 1000 --capital 100 --loss 2000 --tvl 100000
 python -m vuln_forge workbench --path . --port 8787
 python scripts/centurion_demo.py
+python scripts/centurion_demo.py --fixture rounding
+python scripts/centurion_demo.py --fixture rounding --ai-provider ollama --ai-model qwen2.5-coder:7b-instruct-q3_K_M
 python scripts/rank_vectors.py --build
 python scripts/rank_vectors.py --query "read-only reentrancy oracle" --top-k 5
 ```
+
+`centurion_demo.py` runs CorkHook and RoundingVault with a deterministic mock
+transport by default. `--ai-provider ollama` exercises a real local model with up
+to five compile/runtime repair attempts; `gemini` and `deepseek` use the same path
+when their API keys are present.
 
 - `vuln_db/raw/kb_2026/` — 147 structured cards with Суть, корневая причина,
   антипаттерн, метод детекции and Immunefi/C4/Sherlock mapping, covering OWASP

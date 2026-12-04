@@ -355,6 +355,34 @@ class ClosedLoopTests(unittest.TestCase):
         self.assertNotIn("__CENTURION_AI_TODO__", built["source"])
         self.assertIn("forge test --match-contract CenturionAttack -vvvv", built["report"])
 
+    def test_ai_repair_replaces_failed_body(self):
+        builder = DeFiHackLabsPoCBuilder(
+            target="0x0000000000000000000000000000000000001234",
+            token="0x0000000000000000000000000000000000000001",
+        )
+        config = AIConfig(provider="mock", model="mock", base_url="http://mock", api_key="x")
+        context = {
+            "function_signature": "deposit()/withdraw(uint256)",
+            "function_source": "function withdraw(uint256 amount) external { payable(msg.sender).transfer(amount); }",
+            "fixture_contract": "RoundingVault",
+            "fixture_deploy_line": "RoundingVault instance = new RoundingVault();",
+            "deployment_note": "TARGET is a placeholder with no code.",
+        }
+        builder.fill_with_ai(context, config=config, transport=lambda prompt: "broken();")
+        repaired = builder.repair_with_ai(
+            context,
+            previous_body=builder.attack_body,
+            error="Error: Undeclared identifier: broken",
+            config=config,
+            transport=lambda prompt: "stolenShares = 1; profit = 1;",
+        )
+        self.assertIn("PREVIOUS ATTEMPT", repaired["prompt"])
+        self.assertIn("COMPILER/RUNTIME ERROR", repaired["prompt"])
+        self.assertIn("FIXTURE CONTRACT", repaired["prompt"])
+        self.assertIn("MANDATORY FIRST LINE", repaired["prompt"])
+        self.assertIn("stolenShares = 1", builder.attack_body)
+        self.assertTrue(builder.ai_metadata["repaired"])
+
     def test_workbench_status_and_poc_facade(self):
         with tempfile.TemporaryDirectory() as directory:
             from vuln_forge.api.workbench import Workbench

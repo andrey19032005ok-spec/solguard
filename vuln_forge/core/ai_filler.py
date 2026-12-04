@@ -133,6 +133,15 @@ class AIFiller:
         tokens = context.get("token_addresses") or context.get("tokens") or []
         return f"""Target: {context.get("protocol", "unknown protocol")} on {context.get("target_chain", "unknown chain")}
 
+EXECUTION CONTEXT:
+{context.get("deployment_note", "TARGET is a deployed contract on the selected chain.")}
+
+FIXTURE CONTRACT (empty for a live fork target):
+{context.get("fixture_contract", "")}
+
+MANDATORY FIRST LINE FOR LOCAL FIXTURE:
+{context.get("fixture_deploy_line", "")}
+
 TARGET FUNCTION SIGNATURE:
 {signature}
 
@@ -157,17 +166,16 @@ Replace ONLY:
 
 Requirements:
 - Return Solidity statements only, no markdown fences, no imports, no contract/function wrapper.
+- If FIXTURE CONTRACT is non-empty, TARGET is a placeholder with no code: the first statement must be the MANDATORY FIRST LINE above and all calls must use that local variable. Never call `TARGET.<member>`.
+- If EXECUTION CONTEXT says TARGET is a placeholder, deploy the fixture with `new <Contract>()` and use that local variable; never call members on the placeholder address.
 - Use the existing `TARGET`, `ATTACKER`, `TOKEN`, `IERC20`, `BALANCER_VAULT`, `AAVE_V3_POOL` and flash-loan helpers.
 - The statements must set `profit` (ETH delta) and `{context.get("stolen_shares_var", "stolenShares")}` when applicable.
 - Do not add `TODO`, placeholders or explanatory prose.
 - Keep the final `assertGt` checks meaningful: exploit must produce measurable attacker profit or permanent revert.
 """
 
-    def fill(self, template: str, context: dict[str, Any]) -> dict[str, Any]:
-        if MARKER not in template:
-            raise RuntimeError(f"template does not contain {MARKER}")
-        prompt = self.build_prompt(template, context)
-        raw = self._chat(prompt).strip()
+    def _finish(self, template: str, prompt: str, raw: str) -> dict[str, Any]:
+        raw = raw.strip()
         fenced = re.search(r"```(?:solidity)?\s*(.*?)```", raw, flags=re.DOTALL | re.IGNORECASE)
         body = (fenced.group(1) if fenced else raw).strip()
         if MARKER in body or "TODO" in body:
@@ -186,3 +194,30 @@ Requirements:
             "prompt": prompt,
             "raw": raw,
         }
+
+    def fill(self, template: str, context: dict[str, Any]) -> dict[str, Any]:
+        if MARKER not in template:
+            raise RuntimeError(f"template does not contain {MARKER}")
+        prompt = self.build_prompt(template, context)
+        return self._finish(template, prompt, self._chat(prompt))
+
+    def repair(
+        self,
+        template: str,
+        context: dict[str, Any],
+        previous_body: str,
+        error: str,
+    ) -> dict[str, Any]:
+        """Ask for a corrected block after a compiler or runtime failure."""
+        if MARKER not in template:
+            raise RuntimeError(f"template does not contain {MARKER}")
+        prompt = (
+            self.build_prompt(template, context)
+            + "\n\nPREVIOUS ATTEMPT (failed):\n```solidity\n"
+            + previous_body.strip()
+            + "\n```\n\nCOMPILER/RUNTIME ERROR:\n```text\n"
+            + error[-5000:].strip()
+            + "\n```\n\nReturn a corrected full replacement for the marker only. "
+            "Fix every undeclared identifier and keep the immutable shell unchanged."
+        )
+        return self._finish(template, prompt, self._chat(prompt))
