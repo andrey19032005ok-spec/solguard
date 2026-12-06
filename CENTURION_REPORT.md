@@ -1,11 +1,11 @@
 # Centurion: отчёт по четырём реализованным блокам
 
 **Проект:** SolGuard / Centurion
-**Версия:** 1.0.1
+**Версия:** 1.0.2
 **Репозиторий:** `C:\Users\andre\OneDrive\Documenten\Проект по умолчанию\solguard`
 **Синхронизированная копия:** `D:\solguard`
 **Дата отчёта:** 6 декабря 2026
-**Последний коммит:** `v1.0.1` — локальный Ollama и второй fixture
+**Последний коммит:** `v1.0.2` — авто-адаптеры SolGuard findings
 
 ---
 
@@ -32,9 +32,9 @@
 | Symbol Grounding символов | **939** |
 | BGE-M3 индекс | **147 × 1024** (`vectors.npz`) |
 | Foundry | **1.10.1** (`forge` + `anvil`) |
-| Python-тестов (pytest) | **47 passed** |
+| Python-тестов (pytest) | **50 passed** |
 | Rust-тестов | **234 passed** |
-| CI runs | 4 успешных run + релизы `v1.0.0`/`v1.0.1` |
+| CI runs | 4 успешных run + релизы `v1.0.0`/`v1.0.1`/`v1.0.2` |
 | Файлов в `D:\solguard` | **344** |
 
 ---
@@ -423,12 +423,12 @@ POST /triage -> DOWNGRADED TO MEDIUM (Sherlock: Private Mempool Front-run)
 
 ```powershell
 python -m pytest -q
-# 47 passed
+# 50 passed
 ```
 
 Разбиение:
 
-- `tests/test_vuln_forge.py` — 22 теста (KB, classifier, scanner, generator, closed loop, stress hardening, AI repair, Ollama auto-config, workbench);
+- `tests/test_vuln_forge.py` — 25 тестов (KB, classifier, scanner, generator, closed loop, stress hardening, AI repair, Ollama auto-config, protocol adapters, workbench);
 - `tests/test_triage_calibrator.py` — 14 тестов (все 4 правила, platform presets, UI/builder);
 - `tests/test_vertical_classifier.py` — 11 тестов (10 архетипов + scan_repository).
 
@@ -713,6 +713,42 @@ solguard scan <tx.origin fixture> --ai-verify (auto provider)
 `qwen2.5-coder:3b`/`centurion-fast` остаются нестабильными на длинном
 fork-шаблоне; `centurion-deep` (7B) проходит compact local-fixture prompt с
 первой попытки. Gemini/DeepSeek по-прежнему требуют API-ключей.
+
+### 14.1. Авто-генератор протокол-адаптеров (Шаг 3)
+
+- Шаг 1 теперь сохраняет `solguard.findings` в отчёте orchestrator, а не только summary.
+- Для каждого Critical/High finding из поддерживаемых правил:
+  - `SOL-133` unprotected callback/hook;
+  - `SOL-132` ERC-4626 inflation/rounding;
+  - `SOL-129` arbitrary `transferFrom`;
+  - `SOL-107` reentrancy;
+  - `SOL-126` unprotected initializer;
+  - `SOL-141` wrong rounding direction;
+
+  вызывается `solguard_inspect_function` с реальными `contract`/`function` и путём к файлу.
+- `vuln_forge/core/adapters.py` строит исполняемый `CenturionAttack.t.sol`:
+  - импортирует настоящий контракт;
+  - разворачивает его в `setUp` (или подключает live target через fork RPC);
+  - генерирует вызов под реальную сигнатуру/параметры;
+  - добавляет rule-specific impact assertion;
+  - оставляет один `__CENTURION_AI_TODO__` для локальной модели.
+- `_run_adapters` вызывает `AIFiller.fill`, затем `forge test`; при compiler/runtime error делает `repair` через `repair_with_ai()` до 3 попыток.
+- Гипотезы-адаптеры больше не помечаются `runnable=False`, если SolGuard знает контракт/функцию; `runnable=False` остаётся только для low-level static/invariant гипотез без исполняемого контракта.
+- При подтверждении orchestrator пишет `centurion_output/CenturionAttack.t.sol` и `EXPORTED_REPORT.md` с rule/contract/signature/state writes/external calls.
+
+Проверка на `demo_vulnerable.sol`:
+
+```text
+python -m vuln_forge audit <tmp-project> --ai-provider auto --iterations 1
+status=confirmed
+adapter-SOL-126-VulnerableVault-initialize confirmed (attempt 1)
+poc=...\centurion_output\CenturionAttack.t.sol
+ai={"provider":"ollama","model":"centurion-deep:latest","filled":true}
+calibration={target_resolved:true, function_inspected:true,
+             adapter_compiled:true, impact_assertion:true, trace_command:true}
+```
+
+`SOL-107`/`SOL-129`/`SOL-132`/`SOL-141` адаптеры также генерируются и запускаются; если модели не хватает контекста для сложного протокольного сценария, гипотеза честно получает `refuted`, а не ложный PASS. Конструкторы с массивами/структурами и view-only callbacks без наблюдаемого impact пока помечаются `supported=False` с причиной.
 
 ---
 

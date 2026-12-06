@@ -16,9 +16,16 @@ from pathlib import Path
 from unittest.mock import patch
 
 from vuln_forge.core.ai_filler import AIConfig, AIFiller
+from vuln_forge.core.adapters import MARKER, build_adapter
 from vuln_forge.core.invariant_gen import InvariantSuiteBuilder, generate_invariant_suite
 from vuln_forge.core.low_level_scanner import scan_low_level_traps
-from vuln_forge.core.orchestrator import STRESS_PATTERNS, run_closed_loop_audit, stress_test_source
+from vuln_forge.core.orchestrator import (
+    STRESS_PATTERNS,
+    _hypotheses,
+    _run_adapters,
+    run_closed_loop_audit,
+    stress_test_source,
+)
 from vuln_forge.core.vertical_classifier import classify_vertical
 from vuln_forge.generators.defihacklabs_poc import DeFiHackLabsPoCBuilder
 from vuln_forge.generators.halmos_runner import loop_bound
@@ -200,6 +207,102 @@ class ScannerTests(unittest.TestCase):
             self.assertNotIn("L2_ALIAS_MISSING", codes)
             self.assertNotIn("TRANSIENT_NOT_CLEARED", codes)
             self.assertEqual(report["files_scanned"], 1)
+
+
+class AdapterTests(unittest.TestCase):
+    def _project(self, directory: str) -> Path:
+        root = Path(directory)
+        (root / "src").mkdir()
+        (root / "src/Vault.sol").write_text(
+            """
+            pragma solidity ^0.8.20;
+            contract Vault {
+                address public owner;
+                function initialize(address newOwner) external { owner = newOwner; }
+            }
+            """,
+            encoding="utf-8",
+        )
+        return root
+
+    def _finding(self) -> dict:
+        return {
+            "rule_id": "SOL-126",
+            "severity": "critical",
+            "contract": "Vault",
+            "function": "initialize",
+            "file": "src/Vault.sol",
+            "description": "unprotected initializer",
+        }
+
+    def _inspection(self) -> dict:
+        return {
+            "contract": "Vault",
+            "function": "initialize",
+            "signature": "function initialize(address newOwner) external",
+            "file": "src/Vault.sol",
+            "line": 4,
+            "source": "function initialize(address newOwner) external { owner = newOwner; }",
+            "state_variables": {"writes": [{"name": "owner", "type": "address"}]},
+            "calls": {"external": [], "internal": [], "cross_contract": []},
+            "modifiers": [],
+            "visibility": "external",
+        }
+
+    def test_initializer_adapter_has_real_signature_and_impact_assertion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self._project(directory)
+            built = build_adapter(root, self._finding(), self._inspection())
+        self.assertTrue(built["supported"], built.get("reason"))
+        self.assertIn("function initialize(address newOwner)", built["template"])
+        self.assertIn("target.initialize(address(ATTACKER));", built["body"])
+        self.assertIn("uint256(uint160(target.owner()))", built["assertion"])
+        self.assertIn(MARKER, built["template"])
+
+    def test_solguard_adapter_hypothesis_is_runnable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = self._project(directory)
+            static_report = {"findings": [self._finding()]}
+            with patch(
+                "vuln_forge.core.orchestrator.inspect_function",
+                return_value=self._inspection(),
+            ):
+                hypotheses = _hypotheses(
+                    root,
+                    {"invariants": []},
+                    {"findings": []},
+                    "",
+                    static_report=static_report,
+                )
+            adapters = [item for item in hypotheses if item.kind == "adapter"]
+            self.assertEqual(len(adapters), 1)
+            self.assertTrue(adapters[0].runnable)
+            self.assertTrue(adapters[0].adapter_body)
+            self.assertIn("adapter-SOL-126", adapters[0].id)
+
+    def test_adapter_runner_confirms_passing_forge(self):
+        class FakeForge:
+            def run_test(self, source, name):
+                return {"status": "passed", "passed": True, "trace": "[PASS] adapter"}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = self._project(directory)
+            with patch(
+                "vuln_forge.core.orchestrator.inspect_function",
+                return_value=self._inspection(),
+            ):
+                hypotheses = _hypotheses(
+                    root,
+                    {"invariants": []},
+                    {"findings": []},
+                    "",
+                    static_report={"findings": [self._finding()]},
+                )
+            adapters = [item for item in hypotheses if item.kind == "adapter"]
+            confirmed = _run_adapters(adapters, FakeForge())
+        self.assertEqual(len(confirmed), 1)
+        self.assertEqual(confirmed[0].status, "confirmed")
+        self.assertNotIn(MARKER, confirmed[0].source)
 
 
 class GeneratorTests(unittest.TestCase):

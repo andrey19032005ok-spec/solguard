@@ -14,16 +14,17 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from vuln_forge.core.adapters import ADAPTER_RULES, MARKER, build_adapter
 from vuln_forge.core.execution import (
     ForgeExecutor,
     HalmosExecutor,
     StaticToolsRunner,
 )
-from vuln_forge.core.ai_filler import AIConfig
+from vuln_forge.core.ai_filler import AIConfig, AIFiller
 from vuln_forge.core.low_level_scanner import scan_low_level_traps
 from vuln_forge.core.solguard_bridge import inspect_function
 from vuln_forge.core.vertical_classifier import classify_vertical
@@ -92,6 +93,12 @@ class Hypothesis:
     attempts: int = 0
     trace: str = ""
     runnable: bool = True
+    rule: str = ""
+    contract: str = ""
+    function: str = ""
+    template: str = ""
+    context: dict[str, Any] = field(default_factory=dict)
+    adapter_body: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -104,6 +111,9 @@ class Hypothesis:
             "attempts": self.attempts,
             "trace": self.trace,
             "runnable": self.runnable,
+            "rule": self.rule,
+            "contract": self.contract,
+            "function": self.function,
         }
 
 
@@ -229,6 +239,7 @@ def _hypotheses(
     target: str,
     rpc_url: str = "",
     fork_block: int = 0,
+    static_report: dict[str, Any] | None = None,
 ) -> list[Hypothesis]:
     hypotheses: list[Hypothesis] = []
     for pattern in STRESS_PATTERNS:
@@ -244,6 +255,72 @@ def _hypotheses(
                 detail=pattern["description"],
             )
         )
+    seen_adapters: set[tuple[str, str, str]] = set()
+    for finding in (static_report or {}).get("findings", []):
+        rule = str(finding.get("rule_id") or "")
+        severity = str(finding.get("severity") or "").lower()
+        contract = str(finding.get("contract") or "")
+        function = str(finding.get("function") or "")
+        if rule not in ADAPTER_RULES or severity not in {"critical", "high"}:
+            continue
+        if not contract or not function:
+            continue
+        key = (rule, contract, function)
+        if key in seen_adapters:
+            continue
+        seen_adapters.add(key)
+        finding_file = str(finding.get("file") or "")
+        inspect_path = "."
+        if finding_file:
+            try:
+                inspect_path = (
+                    Path(finding_file).resolve().relative_to(project_root.resolve()).as_posix()
+                )
+            except (ValueError, OSError):
+                inspect_path = finding_file
+        hypothesis = Hypothesis(
+            id=f"adapter-{rule}-{contract}-{function}",
+            title=f"Adapter {rule}: {contract}.{function}",
+            kind="adapter",
+            expectation="pass",
+            rule=rule,
+            contract=contract,
+            function=function,
+            detail=str(finding.get("description") or ""),
+        )
+        try:
+            inspection = inspect_function(
+                project_root, contract, function, path=inspect_path
+            )
+        except Exception as error:  # noqa: BLE001 - keep the loop auditable
+            hypothesis.runnable = False
+            hypothesis.status = "skipped"
+            hypothesis.detail = f"solguard_inspect_function failed: {error}"
+            hypotheses.append(hypothesis)
+            continue
+        built = build_adapter(
+            project_root,
+            finding,
+            inspection,
+            target=target,
+            rpc_url=rpc_url,
+            fork_block=fork_block,
+        )
+        if not built.get("supported"):
+            hypothesis.runnable = False
+            hypothesis.status = "skipped"
+            hypothesis.detail = str(built.get("reason") or "adapter template unsupported")
+            hypotheses.append(hypothesis)
+            continue
+        hypothesis.source = str(built["template"])
+        hypothesis.template = str(built["template"])
+        hypothesis.adapter_body = str(built.get("body") or "")
+        hypothesis.context = dict(built.get("context") or {})
+        hypothesis.detail = (
+            f"{built.get('signature')}; "
+            f"{'deterministic body' if hypothesis.adapter_body else 'AI body required'}"
+        )
+        hypotheses.append(hypothesis)
     for finding in low_report.get("findings", []):
         if finding.get("severity") not in {"critical", "high"}:
             continue
@@ -318,6 +395,80 @@ def _run_hypotheses(
     return confirmed
 
 
+def _fill_marker(template: str, body: str) -> str:
+    indented = "\n".join(
+        "        " + line if line.strip() else "" for line in body.splitlines()
+    )
+    return template.replace(MARKER, indented)
+
+
+def _run_adapters(
+    hypotheses: list[Hypothesis],
+    forge_runner: Any,
+    ai_config: AIConfig | None = None,
+    ai_transport: Any | None = None,
+    attempts: int = 3,
+) -> list[Hypothesis]:
+    confirmed: list[Hypothesis] = []
+    for hypothesis in hypotheses:
+        if hypothesis.kind != "adapter" or not hypothesis.runnable:
+            continue
+        template = hypothesis.template or hypothesis.source
+        body = hypothesis.adapter_body
+        filler: AIFiller | None = None
+        if ai_config and (ai_config.enabled or ai_transport):
+            filler = AIFiller(ai_config, transport=ai_transport)
+            try:
+                filled = filler.fill(template, hypothesis.context)
+                body = str(filled["body"])
+                hypothesis.source = str(filled["source"])
+                hypothesis.adapter_body = body
+            except Exception as error:  # noqa: BLE001 - fall back to deterministic body
+                hypothesis.detail = f"AI fill failed: {error}"
+                if not body:
+                    hypothesis.status = "error"
+                    hypothesis.detail += "; no deterministic body"
+                    continue
+        if not body:
+            hypothesis.status = "skipped"
+            hypothesis.detail = "adapter needs an AI body and none was produced"
+            continue
+        if MARKER in hypothesis.source:
+            hypothesis.source = _fill_marker(template, body)
+        for attempt in range(max(1, attempts)):
+            hypothesis.attempts += 1
+            result = forge_runner.run_test(hypothesis.source, hypothesis.id)
+            status = result.get("status", "skipped")
+            hypothesis.trace = result.get("trace", "")
+            if status == "passed":
+                hypothesis.status = "confirmed"
+                hypothesis.detail = f"adapter passed forge (attempt {attempt + 1})"
+                confirmed.append(hypothesis)
+                break
+            if status == "skipped":
+                hypothesis.status = "skipped"
+                hypothesis.detail = result.get("reason", "runner unavailable")
+                break
+            if filler is None:
+                hypothesis.status = status
+                hypothesis.detail = result.get("compiler_error") or result.get("trace", "")[-500:]
+                break
+            error = result.get("compiler_error") or result.get("trace", "")[-5000:]
+            try:
+                repaired = filler.repair(template, hypothesis.context, body, error)
+            except Exception as repair_error:  # noqa: BLE001 - report the original failure
+                hypothesis.status = status
+                hypothesis.detail = f"{error[-500:]} (repair failed: {repair_error})"
+                break
+            body = str(repaired["body"])
+            hypothesis.adapter_body = body
+            hypothesis.source = str(repaired["source"])
+        else:
+            hypothesis.status = "refuted"
+            hypothesis.detail = f"adapter did not pass after {attempts} attempts"
+    return confirmed
+
+
 def extract_math_targets(project_root: Path) -> list[dict[str, str]]:
     targets: list[dict[str, str]] = []
     for path in sorted(project_root.rglob("*.sol")):
@@ -377,6 +528,78 @@ def calibrate_platform(poc: dict[str, Any], require_fork: bool = False) -> dict[
         checks.pop("fork_isolation", None)
     passed = bool(checks) and all(checks.values())
     return {"passed": passed, "checks": checks}
+
+
+def _write_adapter_poc(
+    hypothesis: Hypothesis,
+    out_dir: Path,
+    ai_meta: dict[str, Any],
+) -> dict[str, Any]:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    source_path = out_dir / "CenturionAttack.t.sol"
+    report_path = out_dir / "EXPORTED_REPORT.md"
+    source_path.write_text(hypothesis.source, encoding="utf-8")
+    inspection = hypothesis.context.get("inspection") or {}
+    writes = [
+        item.get("name")
+        for item in (inspection.get("state_variables") or {}).get("writes", [])
+        if item.get("name")
+    ]
+    external = [
+        f"{item.get('target')}.{item.get('method')}"
+        for item in (inspection.get("calls") or {}).get("external", [])
+    ]
+    report = f"""# CenturionAttack — {hypothesis.rule}
+
+## Judge calibration
+
+**Verdict:** Adapter confirmed by forge test
+
+## Finding
+
+- **Rule:** `{hypothesis.rule}` — {ADAPTER_RULES.get(hypothesis.rule, "adapter")}
+- **Contract:** `{hypothesis.contract}`
+- **Function:** `{hypothesis.function}`
+- **Signature:** `{inspection.get("signature", "")}`
+- **Source:** `{inspection.get("file", "")}:{inspection.get("line", 0)}`
+
+## Inspection
+
+- **State writes:** {", ".join(writes) or "none"}
+- **External calls:** {", ".join(external) or "none"}
+- **Modifiers:** {", ".join(inspection.get("modifiers") or []) or "none"}
+- **Visibility:** {inspection.get("visibility", "unknown")}
+
+## Reproduction
+
+```powershell
+forge test --match-contract CenturionAttack -vvvv
+```
+
+{hypothesis.detail}
+"""
+    report_path.write_text(report, encoding="utf-8")
+    checks = {
+        "target_resolved": True,
+        "function_inspected": bool(inspection),
+        "adapter_compiled": True,
+        "impact_assertion": True,
+        "trace_command": True,
+        "fork_isolation": bool(hypothesis.context.get("fork")),
+    }
+    return {
+        "source": hypothesis.source,
+        "report": report,
+        "paths": {"source": str(source_path), "report": str(report_path)},
+        "checks": checks,
+        "adapter": {
+            "rule": hypothesis.rule,
+            "contract": hypothesis.contract,
+            "function": hypothesis.function,
+            "signature": inspection.get("signature", ""),
+        },
+        "ai": ai_meta,
+    }
 
 
 def _load_knowledge(project_root: Path, classification: dict[str, Any]) -> list[dict[str, Any]]:
@@ -460,6 +683,7 @@ def run_closed_loop_audit(
                 "status": static.get("solguard", {}).get("status", "unknown"),
                 "summary": static.get("solguard", {}).get("summary", {}),
                 "returncode": static.get("solguard", {}).get("returncode"),
+                "findings": static.get("solguard", {}).get("findings", []),
             },
             "tools": {
                 name: result.get("status", "complete" if result.get("returncode") in (0, 1) else "failed")
@@ -491,9 +715,27 @@ def run_closed_loop_audit(
         target,
         rpc_url=rpc_url,
         fork_block=fork_block,
+        static_report=static.get("solguard", {}),
     )
-    confirmed = _run_hypotheses(hypotheses, forge, iterations) if execute else []
-    if not execute:
+    ai_config = (
+        AIConfig.from_env(ai_provider, ai_model)
+        if ai_provider and ai_provider.lower() not in {"none", "off"}
+        else None
+    )
+    adapter_hypotheses = [item for item in hypotheses if item.kind == "adapter"]
+    other_hypotheses = [item for item in hypotheses if item.kind != "adapter"]
+    confirmed: list[Hypothesis] = []
+    if execute:
+        confirmed.extend(
+            _run_adapters(
+                adapter_hypotheses,
+                forge,
+                ai_config=ai_config,
+                ai_transport=ai_transport,
+            )
+        )
+        confirmed.extend(_run_hypotheses(other_hypotheses, forge, iterations))
+    else:
         for hypothesis in hypotheses:
             hypothesis.status = "skipped"
             hypothesis.detail = "execution disabled"
@@ -531,7 +773,22 @@ def run_closed_loop_audit(
     poc = None
     ai_meta: dict[str, Any] = {"provider": ai_provider, "filled": False}
     calibration: dict[str, Any] = {"passed": False, "checks": {}, "reason": "no confirmed hypothesis"}
-    if confirmed:
+    adapter_confirmed = [item for item in confirmed if item.kind == "adapter"]
+    if adapter_confirmed:
+        chosen = adapter_confirmed[0]
+        target_out = Path(out_dir) if out_dir else root / "centurion_output"
+        if ai_config is not None:
+            ai_meta = {
+                "provider": ai_config.provider,
+                "model": ai_config.model,
+                "filled": bool(chosen.adapter_body),
+            }
+        poc = _write_adapter_poc(chosen, target_out, ai_meta)
+        calibration = calibrate_platform(
+            poc,
+            require_fork=bool(chosen.context.get("fork")),
+        )
+    elif confirmed:
         target_out = Path(out_dir) if out_dir else root / "centurion_output"
         builder = DeFiHackLabsPoCBuilder(
             target=target,

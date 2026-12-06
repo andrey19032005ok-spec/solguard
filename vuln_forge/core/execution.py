@@ -87,6 +87,7 @@ class StaticToolsRunner:
         if parsed is not None:
             result["report"] = parsed
             result["summary"] = parsed.get("summary", {})
+            result["findings"] = parsed.get("findings", [])
         return {"solguard": result}
 
 
