@@ -124,6 +124,8 @@ def extract_math_targets(project_root: str | Path) -> list[dict[str, Any]]:
             )
             if kind == "contract" and target.constructor_args:
                 target.deployable = False
+            if kind == "contract" and target.visibility not in {"external", "public"}:
+                target.deployable = False
             targets[(name, relative, target.line)] = target
     result = list(targets.values())
     by_contract: dict[tuple[str, str], list[MathTarget]] = {}
