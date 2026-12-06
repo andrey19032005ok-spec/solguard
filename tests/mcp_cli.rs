@@ -186,7 +186,7 @@ fn mcp_lifecycle_tools_and_jsonrpc_errors() {
     let init = client.initialize();
     assert_eq!(init["result"]["protocolVersion"], "2024-11-05");
     assert_eq!(init["result"]["serverInfo"]["name"], "solguard");
-    assert_eq!(init["result"]["serverInfo"]["version"], "1.0.3");
+    assert_eq!(init["result"]["serverInfo"]["version"], "1.0.4");
     assert!(init["result"]["capabilities"]["tools"].is_object());
 
     let ping = client.request(2, "ping", json!({}));

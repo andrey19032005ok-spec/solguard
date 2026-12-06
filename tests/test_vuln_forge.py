@@ -19,6 +19,7 @@ from vuln_forge.core.ai_filler import AIConfig, AIFiller
 from vuln_forge.core.adapters import MARKER, build_adapter
 from vuln_forge.core.invariant_gen import InvariantSuiteBuilder, generate_invariant_suite
 from vuln_forge.core.low_level_scanner import scan_low_level_traps
+from vuln_forge.core.math_props import extract_math_targets, symbolic_source
 from vuln_forge.core.orchestrator import (
     STRESS_PATTERNS,
     _hypotheses,
@@ -305,6 +306,57 @@ class AdapterTests(unittest.TestCase):
         self.assertNotIn(MARKER, confirmed[0].source)
 
 
+class MathPropertyTests(unittest.TestCase):
+    def test_roundtrip_and_monotonic_properties_are_real(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "src/Vault.sol").write_text(
+                """
+                pragma solidity ^0.8.20;
+                contract Vault {
+                    uint256 public totalSupply = 1e18;
+                    uint256 public totalAssets = 1e18;
+                    function convertToShares(uint256 assets) external view returns (uint256) {
+                        return assets * totalSupply / totalAssets;
+                    }
+                    function convertToAssets(uint256 shares) external view returns (uint256) {
+                        return shares * totalAssets / totalSupply;
+                    }
+                }
+                """,
+                encoding="utf-8",
+            )
+            targets = extract_math_targets(root)
+            source = symbolic_source(targets)
+        self.assertIn("testFuzz_roundtrip_Vault_convertToShares", source)
+        self.assertIn("testFuzz_monotonic_Vault_convertToShares", source)
+        self.assertIn("convertToAssets(convertToShares(x)) <= x", source)
+        self.assertIn("convertToShares must be monotonic", source)
+        self.assertNotIn("assertTrue(true)", source)
+
+    def test_muldiv_property_rejects_more_than_one_wei_leak(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "src/Math.sol").write_text(
+                """
+                pragma solidity ^0.8.20;
+                library Math {
+                    function mulDiv(uint256 a, uint256 b, uint256 c) internal pure returns (uint256) {
+                        return a * b / c;
+                    }
+                }
+                """,
+                encoding="utf-8",
+            )
+            targets = extract_math_targets(root)
+            source = symbolic_source(targets)
+        self.assertIn("testFuzz_muldiv_no_leak_Math_mulDiv", source)
+        self.assertIn("mulDiv leaked more than one wei", source)
+        self.assertNotIn("assertTrue(true)", source)
+
+
 class GeneratorTests(unittest.TestCase):
     def test_invariant_suite_and_profile(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -426,6 +478,7 @@ class ClosedLoopTests(unittest.TestCase):
             )
             self.assertEqual(result["status"], "confirmed")
             self.assertEqual(len(result["steps"]), 5)
+            self.assertEqual(result["steps"][3]["result"].get("runner"), "forge-fuzz")
             self.assertGreaterEqual(len(result["confirmed"]), 6)
             self.assertTrue(all(item["kind"] == "stress" for item in result["confirmed"]))
             self.assertTrue(

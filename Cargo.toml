@@ -1,6 +1,6 @@
 [package]
 name = "solguard"
-version = "1.0.3"
+version = "1.0.4"
 edition = "2021"
 rust-version = "1.80"
 description = "Semantic static analyzer for Solidity smart contracts"

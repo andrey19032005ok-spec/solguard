@@ -20,7 +20,7 @@ fork run against the mainnet PoolManager finished `inconclusive` with **0
 confirmed** hypotheses instead of exporting a false PoC. Full write-up:
 [`FIELD_AUDIT_2026-12-03_UNISWAP_V4_CORE.md`](FIELD_AUDIT_2026-12-03_UNISWAP_V4_CORE.md).
 
-## Field results (v0.4.0 benchmark; v1.0.3 keeps the same 28 detectors)
+## Field results (v0.4.0 benchmark; v1.0.4 keeps the same 28 detectors)
 
 The 395-file benchmark below is the measured v0.4.0 baseline. The v1.0.x
 release keeps the same detector registry and adds the Centurion KB/classifier,
@@ -441,7 +441,7 @@ solguard mcp --root .
 
 The MCP server uses the standard stdio transport: newline-delimited JSON-RPC
 2.0 on stdin/stdout, with diagnostics on stderr. It reports protocol
-`2024-11-05` and `serverInfo: {"name": "solguard", "version": "1.0.3"}`.
+`2024-11-05` and `serverInfo: {"name": "solguard", "version": "1.0.4"}`.
 Lifecycle methods (`initialize`, `notifications/initialized`, `ping`,
 `tools/list`, `tools/call`) are implemented without extra dependencies.
 
@@ -531,7 +531,7 @@ server defaults to the client's working directory; add
 
 ## GitHub Action
 
-Live release: <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v1.0.3>.
+Live release: <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v1.0.4>.
 The composite action in `action.yml` downloads the matching release archive
 (verifying `SHA256SUMS`), scans the target, uploads SARIF to GitHub Code
 Scanning, and only then fails the job when findings reach `fail_on`:
@@ -578,11 +578,11 @@ threshold check.
 - `aarch64-apple-darwin`.
 
 It publishes `SHA256SUMS` plus `solguard-<version>.vsix`. The release body comes
-from `RELEASE_NOTES_<tag>.md` (for example `RELEASE_NOTES_v1.0.3.md`). The VSIX is
+from `RELEASE_NOTES_<tag>.md` (for example `RELEASE_NOTES_v1.0.4.md`). The VSIX is
 assembled by the dependency-free `package-vsix` command:
 
 ```powershell
-cargo run --quiet -- package-vsix --source editors/vscode --output solguard-1.0.3.vsix
+cargo run --quiet -- package-vsix --source editors/vscode --output solguard-1.0.4.vsix
 ```
 
 The command writes a normal ZIP/VSIX with `[Content_Types].xml`,
@@ -590,13 +590,13 @@ The command writes a normal ZIP/VSIX with `[Content_Types].xml`,
 are not required. Install it with:
 
 ```powershell
-code --install-extension solguard-1.0.3.vsix
+code --install-extension solguard-1.0.4.vsix
 ```
 
 The extension passes every VS Code workspace folder to the multi-root LSP and
 supports diagnostics, related information, preferred autofixes and
 `solguard-disable-next-line` quick fixes. It maps any LSP `edit.changes[uri]`
-into a `vscode.WorkspaceEdit` and propagates `isPreferred`. VSIX 1.0.3 is
+into a `vscode.WorkspaceEdit` and propagates `isPreferred`. VSIX 1.0.4 is
 packaged from `editors/vscode`; the 1.0.0 build was previously validated in
 VS Code 1.148.0 on a reentrancy + `tx.origin` + unchecked-call fixture:
 preferred `msg.sender`/`require(...)` edits were offered with
@@ -786,10 +786,12 @@ confirmation and safe false-confirmation; the last corpus run is
 - `vuln_forge/core/ai_filler.py` - Gemini/DeepSeek/Ollama fills only the marked
   `_execute` block; fork setup, flash-loan helpers and impact assertions stay
   immutable.
-- `vuln_forge/core/orchestrator.py` — closed 5-step loop: static recon + Slither/Aderyn,
-  classifier/KB loading, forge-refuted stress patterns (donation, 8-9 wei,
-  multicall, returnbomb, recursive tick, slashing), Halmos edge cases and the
-  platform calibration gate.
+- `vuln_forge/core/orchestrator.py` — closed 5-step loop: SolGuard static recon,
+  classifier/KB loading, deterministic/AI protocol adapters, Forge/Halmos math
+  properties and the platform calibration gate.
+- `vuln_forge/core/math_props.py` — real Step 4 properties
+  (`convertToAssets(convertToShares(x)) <= x`, monotonicity, `mulDiv` no-leak)
+  with automatic Forge fuzz fallback when Halmos is absent.
 - `vuln_forge/generators/defihacklabs_poc.py` — `CenturionAttack.t.sol` and
   `EXPORTED_REPORT.md` with fork-block isolation, `vm.label` annotations,
   minimal-capital `deal`, Balancer/Aave/Uniswap V3 flash-loan helpers, impact

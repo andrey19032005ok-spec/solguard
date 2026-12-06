@@ -1,11 +1,11 @@
 # Centurion: отчёт по четырём реализованным блокам
 
 **Проект:** SolGuard / Centurion
-**Версия:** 1.0.3
+**Версия:** 1.0.4
 **Репозиторий:** `C:\Users\andre\OneDrive\Documenten\Проект по умолчанию\solguard`
 **Синхронизированная копия:** `D:\solguard`
 **Дата отчёта:** 6 декабря 2026
-**Последний коммит:** `v1.0.3` — адаптеры и корпус эксплойтов
+**Последний коммит:** `v1.0.4` — property fuzzing в Шаге 4
 
 ---
 
@@ -32,7 +32,7 @@
 | Symbol Grounding символов | **939** |
 | BGE-M3 индекс | **147 × 1024** (`vectors.npz`) |
 | Foundry | **1.10.1** (`forge` + `anvil`) |
-| Python-тестов (pytest) | **50 passed** |
+| Python-тестов (pytest) | **52 passed** |
 | Rust-тестов | **234 passed** |
 | CI runs | 6 успешных run + релизы `v1.0.0`/`v1.0.1`/`v1.0.2`/`v1.0.3` |
 | Файлов в `D:\solguard` | **344** |
@@ -260,20 +260,18 @@ python -m vuln_forge classify src/ --json
 гипотезы, прошедшие ожидаемый PASS/FAIL; остальные помечаются
 `refuted/noise/skipped`.
 
-**Шаг 4. Symbolic Edge-Case Proving**
+**Шаг 4. Property Fuzzing & Symbolic Edge Cases**
 
-Извлекаются функции:
+Извлекаются функции `convertToShares`, `convertToAssets`, `mulDiv` и смежные
+math-хелперы. Для них генерируются реальные свойства:
 
-- `convertToShares`
-- `convertToAssets`
-- `upscale`
-- `calculateHealth`
-- `computeDelta`
-- `mulDiv`
-- `mulUp`
-- `mulDown`
+- `convertToAssets(convertToShares(x)) <= x`;
+- монотонность `convertToShares(x1) <= convertToShares(x2)` при `x1 <= x2`;
+- `mulDiv` не округляет ниже floor и не «утекает» больше 1 wei.
 
-Для них генерируется Halmos-харнесс с `--loop` и solver timeout.
+Один и тот же harness содержит `check_*` (Halmos) и `testFuzz_*` (Foundry).
+Если Halmos установлен — запускается он; если нет, Centurion автоматически
+запускает `forge test` с fuzzing. Никаких `assertTrue(true)` больше нет.
 
 **Шаг 5. Platform Calibration Gate**
 
@@ -423,12 +421,12 @@ POST /triage -> DOWNGRADED TO MEDIUM (Sherlock: Private Mempool Front-run)
 
 ```powershell
 python -m pytest -q
-# 50 passed
+# 52 passed
 ```
 
 Разбиение:
 
-- `tests/test_vuln_forge.py` — 25 тестов (KB, classifier, scanner, generator, closed loop, stress hardening, AI repair, Ollama auto-config, protocol adapters, workbench);
+- `tests/test_vuln_forge.py` — 27 тестов (KB, classifier, scanner, generator, closed loop, stress hardening, AI repair, Ollama auto-config, protocol adapters, math properties, workbench);
 - `tests/test_triage_calibrator.py` — 14 тестов (все 4 правила, platform presets, UI/builder);
 - `tests/test_vertical_classifier.py` — 11 тестов (10 архетипов + scan_repository).
 
@@ -781,6 +779,30 @@ AI-filled PoCs:               0 (deterministic rule adapters passed first)
   на этом корпусе rule-specific шаблоны закрыли все 6 кейсов без AI.
 - Ограничение: корпус намеренно компактный и синтетический; 100% на нём не
   означает 100% recall на произвольном реальном протоколе.
+
+### 14.3. Реальный Foundry property fuzzing (Шаг 4)
+
+- `vuln_forge/core/math_props.py` заменил заглушку `assertTrue(true)`.
+- Для `convertToShares`/`convertToAssets` генерируются:
+  - `convertToAssets(convertToShares(x)) <= x`;
+  - монотонность `convertToShares(x1) <= convertToShares(x2)` при `x1 <= x2`.
+- Для `mulDiv(a,b,c)`:
+  - результат не ниже floor `(a*b)/c`;
+  - результат не больше `floor + 1` (нет утечки больше 1 wei).
+- Один harness содержит `check_*` для Halmos и `testFuzz_*` для Foundry.
+- Если Halmos не установлен, Step 4 автоматически запускает `forge test` с
+  fuzzing (256 runs по умолчанию Foundry).
+- Проверка на Vault с корректными conversion-функциями:
+
+```text
+step4 status=passed runner=forge-fuzz
+[PASS] testFuzz_monotonic_Vault_convertToShares (runs: 256)
+[PASS] testFuzz_roundtrip_Vault_convertToShares (runs: 256)
+```
+
+- Ограничения: поддержаны 1-аргументные conversion-функции и 3-аргументный
+  `mulDiv`; конструкторы с аргументами и нестандартные сигнатуры пока
+  пропускаются, а не подменяются фиктивным `assertTrue`.
 
 ---
 

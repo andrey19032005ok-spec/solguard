@@ -39,7 +39,8 @@ python -m pytest tests/test_triage_calibrator.py tests/test_vertical_classifier.
 | `core/ollama.py` | Dependency-free Ollama discovery: `/api/tags`, preferred local model (`centurion-deep` first), OpenAI-compatible `/v1` URL normalization. |
 | `core/solguard_bridge.py` | Calls `solguard_inspect_function` over MCP and feeds the exact function slice into the AI filler. |
 | `scripts/centurion_demo.py` | CorkHook + RoundingVault end-to-end demo: mock or real Ollama, `forge [PASS]`, verdict-bearing report. |
-| `core/orchestrator.py` | Five-step closed loop: SolGuard static recon, classifier/KB, deterministic/AI protocol adapters, forge refutation of stress patterns, Halmos edge cases, platform calibration. |
+| `core/orchestrator.py` | Five-step closed loop: SolGuard static recon, classifier/KB, deterministic/AI protocol adapters, Forge/Halmos math properties, platform calibration. |
+| `core/math_props.py` | Real Step 4 properties (`convertToAssets(convertToShares(x)) <= x`, monotonicity, `mulDiv` no-leak) with dual `check_*`/`testFuzz_*` harness and automatic Forge fuzz fallback when Halmos is absent. |
 | `core/adapters.py` | Turns SolGuard findings + `solguard_inspect_function` into a compilable Foundry adapter under the real signature; rule-specific impact assertions, optional AI body and compile-repair. |
 | `core/triage_calibrator.py` | Immunefi v2.3 / Sherlock / Cantina / Guardian / Remedy judge rules; Code4rena is legacy (closed May 2026). ROI, dust, principal-vs-yield, OOS, private mempool and mandatory PoC gate. |
 | `core/execution.py` | SolGuard release scanner + Forge/Halmos adapters; external Slither/Aderyn are no longer required. |
