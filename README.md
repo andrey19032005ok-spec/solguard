@@ -20,7 +20,7 @@ fork run against the mainnet PoolManager finished `inconclusive` with **0
 confirmed** hypotheses instead of exporting a false PoC. Full write-up:
 [`FIELD_AUDIT_2026-12-03_UNISWAP_V4_CORE.md`](FIELD_AUDIT_2026-12-03_UNISWAP_V4_CORE.md).
 
-## Field results (v0.4.0 benchmark; v1.0.2 keeps the same 28 detectors)
+## Field results (v0.4.0 benchmark; v1.0.3 keeps the same 28 detectors)
 
 The 395-file benchmark below is the measured v0.4.0 baseline. The v1.0.x
 release keeps the same detector registry and adds the Centurion KB/classifier,
@@ -441,7 +441,7 @@ solguard mcp --root .
 
 The MCP server uses the standard stdio transport: newline-delimited JSON-RPC
 2.0 on stdin/stdout, with diagnostics on stderr. It reports protocol
-`2024-11-05` and `serverInfo: {"name": "solguard", "version": "1.0.2"}`.
+`2024-11-05` and `serverInfo: {"name": "solguard", "version": "1.0.3"}`.
 Lifecycle methods (`initialize`, `notifications/initialized`, `ping`,
 `tools/list`, `tools/call`) are implemented without extra dependencies.
 
@@ -531,7 +531,7 @@ server defaults to the client's working directory; add
 
 ## GitHub Action
 
-Live release: <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v1.0.2>.
+Live release: <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v1.0.3>.
 The composite action in `action.yml` downloads the matching release archive
 (verifying `SHA256SUMS`), scans the target, uploads SARIF to GitHub Code
 Scanning, and only then fails the job when findings reach `fail_on`:
@@ -578,11 +578,11 @@ threshold check.
 - `aarch64-apple-darwin`.
 
 It publishes `SHA256SUMS` plus `solguard-<version>.vsix`. The release body comes
-from `RELEASE_NOTES_<tag>.md` (for example `RELEASE_NOTES_v1.0.2.md`). The VSIX is
+from `RELEASE_NOTES_<tag>.md` (for example `RELEASE_NOTES_v1.0.3.md`). The VSIX is
 assembled by the dependency-free `package-vsix` command:
 
 ```powershell
-cargo run --quiet -- package-vsix --source editors/vscode --output solguard-1.0.2.vsix
+cargo run --quiet -- package-vsix --source editors/vscode --output solguard-1.0.3.vsix
 ```
 
 The command writes a normal ZIP/VSIX with `[Content_Types].xml`,
@@ -590,13 +590,13 @@ The command writes a normal ZIP/VSIX with `[Content_Types].xml`,
 are not required. Install it with:
 
 ```powershell
-code --install-extension solguard-1.0.2.vsix
+code --install-extension solguard-1.0.3.vsix
 ```
 
 The extension passes every VS Code workspace folder to the multi-root LSP and
 supports diagnostics, related information, preferred autofixes and
 `solguard-disable-next-line` quick fixes. It maps any LSP `edit.changes[uri]`
-into a `vscode.WorkspaceEdit` and propagates `isPreferred`. VSIX 1.0.2 is
+into a `vscode.WorkspaceEdit` and propagates `isPreferred`. VSIX 1.0.3 is
 packaged from `editors/vscode`; the 1.0.0 build was previously validated in
 VS Code 1.148.0 on a reentrancy + `tx.origin` + unchecked-call fixture:
 preferred `msg.sender`/`require(...)` edits were offered with
@@ -753,6 +753,19 @@ SolGuard finding is inspected with `solguard_inspect_function`, turned into a
 real-ABI Foundry adapter (SOL-133/132/129/107/126/141), filled by the local model
 and compile-repaired until `forge test` passes. A confirmed adapter is written as
 `centurion_output/CenturionAttack.t.sol` plus `EXPORTED_REPORT.md`.
+
+### Exploit benchmark
+
+```powershell
+python scripts/benchmark_centurion.py
+python scripts/benchmark_centurion.py --no-ai
+```
+
+`benchmarks/exploits/` contains six vulnerable/safe pairs: hook sender check,
+arbitrary `transferFrom`, classic reentrancy, ERC-4626 donation, rounding, and
+unprotected initializer. The script reports static recall, static FPR, exploit
+confirmation and safe false-confirmation; the last corpus run is
+`benchmarks/exploits/results.json`.
 
 - `vuln_db/raw/kb_2026/` — 147 structured cards with Суть, корневая причина,
   антипаттерн, метод детекции and Immunefi/C4/Sherlock mapping, covering OWASP

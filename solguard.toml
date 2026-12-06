@@ -1,6 +1,6 @@
 # The repository self-scan stays green: the intentionally vulnerable demo is
 # kept in examples/ and is only scanned when passed explicitly as a file.
-exclude_paths = ["examples"]
+exclude_paths = ["examples", "benchmarks/exploits/cases"]
 
 # Optional AI provider configuration (CLI --ai-provider/--ai-model override it):
 # [ai]

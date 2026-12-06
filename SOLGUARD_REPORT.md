@@ -1,7 +1,7 @@
 # SolGuard — итоговый отчёт о разработке
 
 **Проект:** SolGuard — семантический статический анализатор Solidity  
-**Версия:** 1.0.2
+**Версия:** 1.0.3
 **Период разработки:** 27 ноября – 6 декабря 2026
 **Дата отчёта:** 6 декабря 2026
 **Статус:** Step 5, Stage 6.1–6.4, Stage 7.1–7.4, Stage 8.1–8.4, Stage 9.1–9.4, Stage 10.1–10.3, Stage 11.1–11.3, Stage 12.1–12.4, Centurion 13.1–13.5 и Stage 14.1 завершены, полевой прогон Uniswap v4-core и локальный Ollama выполнены
@@ -874,6 +874,13 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - Подтверждённый адаптер пишется как `centurion_output/CenturionAttack.t.sol` + `EXPORTED_REPORT.md`.
 - E2E на `demo_vulnerable.sol`: `status=confirmed`, `adapter-SOL-126-VulnerableVault-initialize`, локальный `centurion-deep:latest`, 1 попытка.
 
+### 5.44 Stage 14.2 — корпус эксплойтов и метрики
+
+- `benchmarks/exploits/`: 6 vulnerable/safe pairs (hook sender check, arbitrary `transferFrom`, reentrancy, ERC-4626 donation, rounding, initializer).
+- `scripts/benchmark_centurion.py`: полный audit на каждом case, static recall, static FPR, exploit confirmation, safe confirmation, JSON results.
+- Последний прогон `auto`: recall 100%, FPR 0%, exploit confirmation 100%, safe confirmation 0%; `ai_filled=0`, потому что deterministic adapters прошли первыми.
+- Результаты: `benchmarks/exploits/results.json`; корпус исключён из self-scan через `solguard.toml`.
+
 ---
 
 ## 6. Хронология разработки
@@ -918,6 +925,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | 03.12 | Stage 13.1–13.4 — Centurion + v1.0.0 | Foundry 1.10.1, BGE-M3 147×1024, SolGuard-only static recon, `solguard_query_kb`, AI fork-PoC filler, judge calibration; version 1.0.0, Uniswap v4-core field run, SOL-139/SOL-121 precision fixes, low-level 62→15 |
 | 06.12 | Local Ollama integration | auto-discovery in Rust/Python, `ai-check`, workbench `/ai/models`, compact local-fixture prompt; `centurion-deep` passes CorkHook + RoundingVault with profit 1 ETH |
 | 06.12 | Stage 14.1 — protocol adapters | SolGuard findings → `solguard_inspect_function` → real-ABI Foundry adapter → local AI fill/repair → confirmed `CenturionAttack.t.sol`; SOL-126 E2E confirmed |
+| 06.12 | Stage 14.2 — exploit corpus | 6 vuln/safe pairs, `scripts/benchmark_centurion.py`, recall/FPR/confirmation metrics; last run 100/0/100/0 |
 
 ---
 

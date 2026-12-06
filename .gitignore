@@ -4,6 +4,7 @@
 /benchmarks/.corpus/
 /benchmarks/.cache/
 /benchmarks/results.json
+/benchmarks/exploits/_runs/
 /vuln_db/index/vectors.*
 /tests/fixtures/centurion/out/
 /tests/fixtures/centurion/cache/

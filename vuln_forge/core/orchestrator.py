@@ -99,6 +99,7 @@ class Hypothesis:
     template: str = ""
     context: dict[str, Any] = field(default_factory=dict)
     adapter_body: str = ""
+    ai_filled: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -114,6 +115,7 @@ class Hypothesis:
             "rule": self.rule,
             "contract": self.contract,
             "function": self.function,
+            "ai_filled": self.ai_filled,
         }
 
 
@@ -414,27 +416,52 @@ def _run_adapters(
         if hypothesis.kind != "adapter" or not hypothesis.runnable:
             continue
         template = hypothesis.template or hypothesis.source
-        body = hypothesis.adapter_body
+        default_body = hypothesis.adapter_body
         filler: AIFiller | None = None
         if ai_config and (ai_config.enabled or ai_transport):
             filler = AIFiller(ai_config, transport=ai_transport)
-            try:
-                filled = filler.fill(template, hypothesis.context)
-                body = str(filled["body"])
-                hypothesis.source = str(filled["source"])
-                hypothesis.adapter_body = body
-            except Exception as error:  # noqa: BLE001 - fall back to deterministic body
-                hypothesis.detail = f"AI fill failed: {error}"
-                if not body:
-                    hypothesis.status = "error"
-                    hypothesis.detail += "; no deterministic body"
-                    continue
-        if not body:
+
+        # The rule-specific deterministic body is authoritative when present.
+        # Local models should fill only bodies that need protocol context, not
+        # overwrite a working template with a worse one.
+        if default_body:
+            hypothesis.attempts += 1
+            hypothesis.source = _fill_marker(template, default_body)
+            result = forge_runner.run_test(hypothesis.source, hypothesis.id)
+            status = result.get("status", "skipped")
+            hypothesis.trace = result.get("trace", "")
+            if status == "passed":
+                hypothesis.status = "confirmed"
+                hypothesis.detail = "adapter passed forge (deterministic body)"
+                confirmed.append(hypothesis)
+                continue
+            if status == "skipped":
+                hypothesis.status = "skipped"
+                hypothesis.detail = result.get("reason", "runner unavailable")
+                continue
+            if filler is None:
+                hypothesis.status = status
+                hypothesis.detail = (
+                    result.get("compiler_error")
+                    or result.get("trace", "")[-500:]
+                    or f"deterministic body failed: {status}"
+                )
+                continue
+
+        if filler is None:
             hypothesis.status = "skipped"
             hypothesis.detail = "adapter needs an AI body and none was produced"
             continue
-        if MARKER in hypothesis.source:
-            hypothesis.source = _fill_marker(template, body)
+        try:
+            filled = filler.fill(template, hypothesis.context)
+        except Exception as error:  # noqa: BLE001 - report provider failures
+            hypothesis.status = "error"
+            hypothesis.detail = f"AI fill failed: {error}"
+            continue
+        body = str(filled["body"])
+        hypothesis.adapter_body = body
+        hypothesis.source = str(filled["source"])
+        hypothesis.ai_filled = True
         for attempt in range(max(1, attempts)):
             hypothesis.attempts += 1
             result = forge_runner.run_test(hypothesis.source, hypothesis.id)
@@ -442,16 +469,12 @@ def _run_adapters(
             hypothesis.trace = result.get("trace", "")
             if status == "passed":
                 hypothesis.status = "confirmed"
-                hypothesis.detail = f"adapter passed forge (attempt {attempt + 1})"
+                hypothesis.detail = f"adapter passed forge (AI attempt {attempt + 1})"
                 confirmed.append(hypothesis)
                 break
             if status == "skipped":
                 hypothesis.status = "skipped"
                 hypothesis.detail = result.get("reason", "runner unavailable")
-                break
-            if filler is None:
-                hypothesis.status = status
-                hypothesis.detail = result.get("compiler_error") or result.get("trace", "")[-500:]
                 break
             error = result.get("compiler_error") or result.get("trace", "")[-5000:]
             try:
@@ -463,9 +486,10 @@ def _run_adapters(
             body = str(repaired["body"])
             hypothesis.adapter_body = body
             hypothesis.source = str(repaired["source"])
+            hypothesis.ai_filled = True
         else:
             hypothesis.status = "refuted"
-            hypothesis.detail = f"adapter did not pass after {attempts} attempts"
+            hypothesis.detail = f"adapter did not pass after {attempts} AI attempts"
     return confirmed
 
 
@@ -781,7 +805,7 @@ def run_closed_loop_audit(
             ai_meta = {
                 "provider": ai_config.provider,
                 "model": ai_config.model,
-                "filled": bool(chosen.adapter_body),
+                "filled": chosen.ai_filled,
             }
         poc = _write_adapter_poc(chosen, target_out, ai_meta)
         calibration = calibrate_platform(

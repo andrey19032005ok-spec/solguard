@@ -1,11 +1,11 @@
 # Centurion: отчёт по четырём реализованным блокам
 
 **Проект:** SolGuard / Centurion
-**Версия:** 1.0.2
+**Версия:** 1.0.3
 **Репозиторий:** `C:\Users\andre\OneDrive\Documenten\Проект по умолчанию\solguard`
 **Синхронизированная копия:** `D:\solguard`
 **Дата отчёта:** 6 декабря 2026
-**Последний коммит:** `v1.0.2` — авто-адаптеры SolGuard findings
+**Последний коммит:** `v1.0.3` — адаптеры и корпус эксплойтов
 
 ---
 
@@ -751,6 +751,34 @@ calibration={target_resolved:true, function_inspected:true,
 ```
 
 `SOL-107`/`SOL-129`/`SOL-132`/`SOL-141` адаптеры также генерируются и запускаются; если модели не хватает контекста для сложного протокольного сценария, гипотеза честно получает `refuted`, а не ложный PASS. Конструкторы с массивами/структурами и view-only callbacks без наблюдаемого impact пока помечаются `supported=False` с причиной.
+
+### 14.2. Корпус эксплойтов и Recall/Precision
+
+- Добавлен `benchmarks/exploits/` с 6 парами `vuln.sol`/`safe.sol`:
+  - Uniswap v4-style hook без PoolManager sender check (`SOL-133`);
+  - arbitrary `transferFrom` (`SOL-129`);
+  - classic state-after-call reentrancy (`SOL-107`);
+  - ERC-4626 first-depositor donation (`SOL-132`);
+  - rounding/truncation (`SOL-132` в текущем детекторе);
+  - unprotected initializer (`SOL-126`).
+- `scripts/benchmark_centurion.py` копирует каждый case в временный Foundry-проект
+  и гоняет полный `run_closed_loop_audit` для vuln и safe.
+- Метрики последнего прогона `--ai-provider auto`:
+
+```text
+cases:                        6
+static recall:                100.0%
+static false positive rate:   0.0%
+exploit confirmation rate:    100.0%
+safe exploit confirmation:    0.0%
+AI-filled PoCs:               0 (deterministic rule adapters passed first)
+```
+
+- `results.json` фиксирует per-case rules, confirmed adapters и safe status.
+- Ollama остаётся встроенным fallback для адаптеров без deterministic body;
+  на этом корпусе rule-specific шаблоны закрыли все 6 кейсов без AI.
+- Ограничение: корпус намеренно компактный и синтетический; 100% на нём не
+  означает 100% recall на произвольном реальном протоколе.
 
 ---
 

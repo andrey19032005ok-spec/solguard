@@ -6,6 +6,6 @@ pragma solidity ^0.8.20;
 /// from directory scans by `solguard.toml`.
 contract SafeSelfCheck {
     function version() external pure returns (string memory) {
-        return "1.0.2";
+        return "1.0.3";
     }
 }
