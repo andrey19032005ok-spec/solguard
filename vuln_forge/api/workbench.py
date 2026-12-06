@@ -217,6 +217,24 @@ def make_handler(workbench: Workbench) -> type[BaseHTTPRequestHandler]:
             if self.path == "/health":
                 self._json(200, {"status": "ok", "service": "centurion-workbench", **workbench.status()})
                 return
+            if self.path == "/ai/models":
+                from vuln_forge.core.ai_filler import AIConfig
+
+                config = AIConfig.from_env("auto")
+                ollama = config.extra.get("ollama") or {}
+                self._json(
+                    200,
+                    {
+                        "ollama": ollama,
+                        "resolved": {
+                            "provider": config.provider,
+                            "model": config.model,
+                            "base_url": config.base_url,
+                            "enabled": config.enabled,
+                        },
+                    },
+                )
+                return
             if self.path == "/last":
                 self._json(200, workbench.last_audit or {"status": "empty"})
                 return

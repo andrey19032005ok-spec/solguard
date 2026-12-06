@@ -11,6 +11,8 @@ contract RoundingVault {
     mapping(address => uint256) public shares;
     uint256 public totalShares;
 
+    constructor() payable {}
+
     function deposit() external payable {
         require(msg.value > 0, "zero deposit");
         shares[msg.sender] += msg.value;

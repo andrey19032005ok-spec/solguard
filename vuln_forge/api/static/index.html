@@ -166,13 +166,16 @@
         <div>
           <select id="aiProvider">
             <option value="">disabled</option>
+            <option value="auto">Auto (local Ollama first)</option>
             <option value="deepseek">DeepSeek</option>
             <option value="gemini">Gemini</option>
             <option value="ollama">Ollama</option>
           </select>
         </div>
         <div><input id="aiModel" placeholder="model (optional)"></div>
+        <div><button id="checkAi" type="button">Check local models</button></div>
       </div>
+      <div id="aiStatus" class="muted"></div>
       <div class="row">
         <div><label>Inspect signature</label><input id="functionSignature" placeholder="withdraw(uint256)"></div>
         <div><label>Token addresses</label><input id="tokens" placeholder="0x..., 0x..."></div>
@@ -343,9 +346,28 @@ async function buildPoc() {
     $("status").textContent = `error: ${error.message}`;
   }
 }
+async function checkAi() {
+  try {
+    const result = await api("/ai/models");
+    const models = (result.ollama?.models || []).map(model => model.name);
+    $("aiStatus").textContent = result.ollama?.available
+      ? `Ollama online: ${models.join(", ")}`
+      : "Ollama offline on 127.0.0.1:11434";
+    if (!$("aiModel").value && result.resolved?.model) {
+      $("aiModel").value = result.resolved.model;
+    }
+    if (result.ollama?.available && !$("aiProvider").value) {
+      $("aiProvider").value = "auto";
+    }
+  } catch (error) {
+    $("aiStatus").textContent = `AI check failed: ${error.message}`;
+  }
+}
 $("run").addEventListener("click", runAudit);
 $("calibrate").addEventListener("click", calibrateOnly);
 $("pocBtn").addEventListener("click", buildPoc);
+$("checkAi").addEventListener("click", checkAi);
+checkAi();
 fetch("/health").then(r => r.json()).then(x => { $("health").textContent = x.status === "ok" ? "online" : "offline"; }).catch(() => { $("health").textContent = "offline"; });
 </script>
 </body>

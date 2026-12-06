@@ -4,6 +4,6 @@ exclude_paths = ["examples"]
 
 # Optional AI provider configuration (CLI --ai-provider/--ai-model override it):
 # [ai]
-# provider = "gemini" # deepseek | gemini | ollama | custom
-# model = "gemini-3.1-flash-lite-preview"
-# base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
+# provider = "ollama" # deepseek | gemini | ollama | custom
+# model = "centurion-deep" # optional; auto-detected for Ollama
+# base_url = "http://127.0.0.1:11434/v1"

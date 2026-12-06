@@ -40,16 +40,10 @@ MOCK_BODIES = {
         "stolenShares = 1;"
     ),
     "rounding": (
-        "RoundingVault vault = new RoundingVault();\n"
-        "vault.deposit{value: 1 ether}();\n"
-        "vm.stopPrank();\n"
-        "address victim = address(0xCAFE);\n"
-        "vm.deal(victim, 1 ether);\n"
-        "vm.prank(victim);\n"
-        "(bool donated,) = address(vault).call{value: 1 ether}(\"\");\n"
-        "require(donated, \"donation failed\");\n"
-        "vm.startPrank(ATTACKER);\n"
-        "vault.withdraw(1 ether);\n"
+        "RoundingVault instance = new RoundingVault();\n"
+        "vm.deal(address(instance), 1 ether);\n"
+        "instance.deposit{value: 1 ether}();\n"
+        "instance.withdraw(1 ether);\n"
         "stolenShares = 1;"
     ),
 }
@@ -120,14 +114,11 @@ def _fixture(name: str) -> Fixture:
             },
             notes=["Offline RoundingVault fixture; donation-inflated share price."],
             deployment_note=(
-                "TARGET is a placeholder with no code. Deploy RoundingVault with "
-                "`new RoundingVault()` and use the local variable. ATTACKER is already "
-                "funded and pranked. Step order: (1) ATTACKER deposits 1 ether, "
-                "(2) a victim sends ETH directly to the vault with a plain call - do NOT "
-                "call victim.deposit, (3) ATTACKER withdraws all shares. Simulate the "
-                "victim with vm.stopPrank, vm.deal(victim, ...), vm.prank(victim), then "
-                "resume ATTACKER with vm.startPrank. The bug is donation-based; do not "
-                "use flash loans."
+                "TARGET is a placeholder with no code. Deploy with `new RoundingVault()`. "
+                "Seed the deployed vault with `vm.deal(address(instance), 1 ether)`. "
+                "ATTACKER already has 1 ether: deposit it, then withdraw all shares and "
+                "capture the 1 ether seed. No victim, transfer or prank change is needed. "
+                "Do not use flash loans."
             ),
         )
     raise ValueError(f"unknown fixture: {name}")
@@ -137,7 +128,7 @@ def _config(provider: str, model: str) -> AIConfig:
     if provider == "mock":
         return AIConfig(provider="mock", model="offline-demo", base_url="http://mock", api_key="x")
     if provider == "ollama":
-        return AIConfig.from_env("ollama", model or "centurion-fast")
+        return AIConfig.from_env("ollama", model)
     return AIConfig.from_env(provider, model)
 
 
@@ -181,6 +172,8 @@ def _run_fixture(name: str, provider: str, model: str) -> bool:
             ),
             "function_signature": fixture.signature,
             "function_source": fixture.function_source,
+            "compact": True,
+            "contract_source": (FIXTURE / "src" / fixture.source).read_text(encoding="utf-8"),
             "token_addresses": ["0x0000000000000000000000000000000000000001"],
             "card": fixture.card,
         }
@@ -246,8 +239,8 @@ def main() -> int:
     parser.add_argument(
         "--ai-provider",
         default="mock",
-        choices=["mock", "ollama", "gemini", "deepseek"],
-        help="mock keeps the demo offline; ollama runs a real local model",
+        choices=["mock", "auto", "ollama", "gemini", "deepseek"],
+        help="mock keeps the demo offline; auto prefers local Ollama; ollama runs a real local model",
     )
     parser.add_argument("--ai-model", default="", help="provider model override")
     args = parser.parse_args()

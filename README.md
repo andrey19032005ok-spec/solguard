@@ -20,12 +20,12 @@ fork run against the mainnet PoolManager finished `inconclusive` with **0
 confirmed** hypotheses instead of exporting a false PoC. Full write-up:
 [`FIELD_AUDIT_2026-12-03_UNISWAP_V4_CORE.md`](FIELD_AUDIT_2026-12-03_UNISWAP_V4_CORE.md).
 
-## Field results (v0.4.0 benchmark; v1.0.0 keeps the same 28 detectors)
+## Field results (v0.4.0 benchmark; v1.0.1 keeps the same 28 detectors)
 
-The 395-file benchmark below is the measured v0.4.0 baseline. The v1.0.0
+The 395-file benchmark below is the measured v0.4.0 baseline. The v1.0.x
 release keeps the same detector registry and adds the Centurion KB/classifier,
-MCP query/triage tooling and AI fork-PoC layer; it does not change the scanner's
-rule set for this corpus.
+MCP query/triage tooling, AI fork-PoC layer and local Ollama auto-detection; it
+does not change the scanner's rule set for this corpus.
 
 Control runs with `--include-libs`, no parser panics:
 
@@ -441,7 +441,7 @@ solguard mcp --root .
 
 The MCP server uses the standard stdio transport: newline-delimited JSON-RPC
 2.0 on stdin/stdout, with diagnostics on stderr. It reports protocol
-`2024-11-05` and `serverInfo: {"name": "solguard", "version": "1.0.0"}`.
+`2024-11-05` and `serverInfo: {"name": "solguard", "version": "1.0.1"}`.
 Lifecycle methods (`initialize`, `notifications/initialized`, `ping`,
 `tools/list`, `tools/call`) are implemented without extra dependencies.
 
@@ -531,7 +531,7 @@ server defaults to the client's working directory; add
 
 ## GitHub Action
 
-Live release: <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v1.0.0>.
+Live release: <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v1.0.1>.
 The composite action in `action.yml` downloads the matching release archive
 (verifying `SHA256SUMS`), scans the target, uploads SARIF to GitHub Code
 Scanning, and only then fails the job when findings reach `fail_on`:
@@ -578,11 +578,11 @@ threshold check.
 - `aarch64-apple-darwin`.
 
 It publishes `SHA256SUMS` plus `solguard-<version>.vsix`. The release body comes
-from `RELEASE_NOTES_<tag>.md` (for example `RELEASE_NOTES_v1.0.0.md`). The VSIX is
+from `RELEASE_NOTES_<tag>.md` (for example `RELEASE_NOTES_v1.0.1.md`). The VSIX is
 assembled by the dependency-free `package-vsix` command:
 
 ```powershell
-cargo run --quiet -- package-vsix --source editors/vscode --output solguard-1.0.0.vsix
+cargo run --quiet -- package-vsix --source editors/vscode --output solguard-1.0.1.vsix
 ```
 
 The command writes a normal ZIP/VSIX with `[Content_Types].xml`,
@@ -590,17 +590,18 @@ The command writes a normal ZIP/VSIX with `[Content_Types].xml`,
 are not required. Install it with:
 
 ```powershell
-code --install-extension solguard-1.0.0.vsix
+code --install-extension solguard-1.0.1.vsix
 ```
 
 The extension passes every VS Code workspace folder to the multi-root LSP and
 supports diagnostics, related information, preferred autofixes and
 `solguard-disable-next-line` quick fixes. It maps any LSP `edit.changes[uri]`
-into a `vscode.WorkspaceEdit` and propagates `isPreferred`. VSIX 1.0.0 is
-packaged from `editors/vscode` and was previously validated in VS Code 1.148.0
-on a reentrancy + `tx.origin` + unchecked-call fixture: preferred
-`msg.sender`/`require(...)` edits were offered with `isPreferred: true`, and
-suppress actions stayed second with `isPreferred: false`.
+into a `vscode.WorkspaceEdit` and propagates `isPreferred`. VSIX 1.0.1 is
+packaged from `editors/vscode`; the 1.0.0 build was previously validated in
+VS Code 1.148.0 on a reentrancy + `tx.origin` + unchecked-call fixture:
+preferred `msg.sender`/`require(...)` edits were offered with
+`isPreferred: true`, and suppress actions stayed second with
+`isPreferred: false`.
 
 ## Optional AI audit (DeepSeek / Gemini / Ollama)
 
@@ -628,13 +629,26 @@ Defaults:
 - Gemini uses the Google AI Studio OpenAI-compatible endpoint
   (`https://generativelanguage.googleapis.com/v1beta/openai`), the
   `gemini-3.1-flash-lite-preview` model, and `GEMINI_API_KEY`.
-- Ollama uses `http://127.0.0.1:11434/v1`, needs no key, and defaults to
-  `llama3.1`; override with `SOLGUARD_OLLAMA_BASE_URL` / `OLLAMA_HOST`.
+- Ollama uses `http://127.0.0.1:11434/v1`, needs no key, probes
+  `/api/tags`, and auto-selects an installed model (`centurion-deep`,
+  `centurion-fast`, `qwen2.5-coder`, then `llama3.1`). Override the host with
+  `SOLGUARD_OLLAMA_BASE_URL` / `OLLAMA_HOST` and the model with
+  `SOLGUARD_OLLAMA_MODEL`. When no API key is set, a running Ollama daemon is
+  selected automatically.
 - DeepSeek keeps `https://api.deepseek.com/v1` and `deepseek-chat`.
 - Custom uses `SOLGUARD_AI_BASE_URL` (or `DEEPSEEK_BASE_URL`) and optional
   `SOLGUARD_AI_API_KEY` (or `DEEPSEEK_API_KEY`).
+- `SOLGUARD_AI_PROVIDER=ollama` forces the local provider even when a cloud key
+  exists; `SOLGUARD_DISABLE_OLLAMA=1` disables local auto-detection.
 - `SOLGUARD_GEMINI_BASE_URL` and `SOLGUARD_AI_TIMEOUT_SECS` override the
   Gemini base URL and timeout.
+
+Probe the local model from the Python suite:
+
+```powershell
+python -m vuln_forge ai-check
+python -m vuln_forge ai-check --prompt "Return exactly CENTURION_OK"
+```
 
 Then:
 

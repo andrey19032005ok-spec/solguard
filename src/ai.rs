@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -30,7 +31,85 @@ const GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta/
 const GEMINI_DEFAULT_MODEL: &str = "gemini-3.1-flash-lite-preview";
 const OLLAMA_BASE_URL: &str = "http://127.0.0.1:11434/v1";
 const OLLAMA_DEFAULT_MODEL: &str = "llama3.1";
+const OLLAMA_PREFERRED_MODELS: &[&str] = &[
+    "centurion-deep",
+    "centurion-fast",
+    "qwen2.5-coder:7b",
+    "qwen2.5-coder:3b",
+    "qwen2.5-coder",
+    "qwen2.5:3b",
+    "qwen2.5",
+    "llama3.1",
+    "llama3",
+];
 const CACHE_VERSION: u32 = 1;
+
+static OLLAMA_DISCOVERY: OnceLock<Option<(String, String)>> = OnceLock::new();
+
+#[derive(Debug, Deserialize)]
+struct OllamaTags {
+    #[serde(default)]
+    models: Vec<OllamaModel>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OllamaModel {
+    #[serde(default)]
+    name: String,
+}
+
+fn ollama_env_base_url() -> Option<String> {
+    env::var("SOLGUARD_OLLAMA_BASE_URL")
+        .ok()
+        .or_else(|| env::var("OLLAMA_HOST").ok())
+        .map(|host| {
+            let host = host.trim();
+            if host.starts_with("http://") || host.starts_with("https://") {
+                host.to_owned()
+            } else {
+                format!("http://{host}")
+            }
+        })
+}
+
+/// Probe a local Ollama daemon once and pick a model that is actually installed.
+fn discover_ollama() -> Option<(String, String)> {
+    if env::var_os("SOLGUARD_DISABLE_OLLAMA").is_some() {
+        return None;
+    }
+    OLLAMA_DISCOVERY
+        .get_or_init(|| {
+            let base = ollama_env_base_url().unwrap_or_else(|| OLLAMA_BASE_URL.to_owned());
+            let root = base
+                .trim_end_matches('/')
+                .trim_end_matches("/v1")
+                .to_owned();
+            let response = ureq::get(&format!("{root}/api/tags"))
+                .timeout(Duration::from_millis(800))
+                .call()
+                .ok()?;
+            let tags: OllamaTags = response.into_json().ok()?;
+            let names: Vec<String> = tags
+                .models
+                .into_iter()
+                .map(|model| model.name)
+                .filter(|name| !name.is_empty())
+                .collect();
+            let model = OLLAMA_PREFERRED_MODELS
+                .iter()
+                .find_map(|preferred| {
+                    names
+                        .iter()
+                        .find(|name| {
+                            *name == preferred || name.starts_with(&format!("{preferred}:"))
+                        })
+                        .cloned()
+                })
+                .or_else(|| names.first().cloned())?;
+            Some((format!("{root}/v1"), model))
+        })
+        .clone()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ValueEnum)]
 #[serde(rename_all = "lowercase")]
@@ -853,19 +932,41 @@ fn client_from_options(options: &AiOptions) -> Result<AiClient> {
 /// Cache keys use the resolved model so cached PoCs and verdicts survive
 /// provider-default changes.
 pub fn resolved_model(provider: Option<AiProvider>, model: &str) -> String {
-    if model.trim().is_empty() {
-        resolve_provider(provider).default_model().to_owned()
+    if !model.trim().is_empty() {
+        return model.trim().to_owned();
+    }
+    let explicit_ollama = matches!(provider, Some(AiProvider::Ollama));
+    let provider = resolve_provider(provider);
+    if provider == AiProvider::Ollama {
+        if explicit_ollama
+            && (env::var_os("SOLGUARD_OLLAMA_BASE_URL").is_some()
+                || env::var_os("OLLAMA_HOST").is_some())
+        {
+            return env::var("SOLGUARD_OLLAMA_MODEL")
+                .ok()
+                .or_else(|| env::var("SOLGUARD_AI_MODEL").ok())
+                .filter(|value| !value.trim().is_empty())
+                .unwrap_or_else(|| OLLAMA_DEFAULT_MODEL.to_owned());
+        }
+        env::var("SOLGUARD_OLLAMA_MODEL")
+            .ok()
+            .or_else(|| env::var("SOLGUARD_AI_MODEL").ok())
+            .filter(|value| !value.trim().is_empty())
+            .or_else(|| discover_ollama().map(|(_, model)| model))
+            .unwrap_or_else(|| OLLAMA_DEFAULT_MODEL.to_owned())
     } else {
-        model.trim().to_owned()
+        provider.default_model().to_owned()
     }
 }
 
 fn resolve_provider(explicit: Option<AiProvider>) -> AiProvider {
-    select_provider(
-        explicit,
-        env::var_os("GEMINI_API_KEY").is_some(),
-        env::var_os("DEEPSEEK_API_KEY").is_some(),
-    )
+    let gemini_key = env::var_os("GEMINI_API_KEY").is_some();
+    let deepseek_key = env::var_os("DEEPSEEK_API_KEY").is_some();
+    let provider = select_provider(explicit, gemini_key, deepseek_key);
+    if explicit.is_none() && !gemini_key && !deepseek_key && discover_ollama().is_some() {
+        return AiProvider::Ollama;
+    }
+    provider
 }
 
 fn select_provider(
@@ -920,21 +1021,24 @@ fn provider_base_url(provider: AiProvider, override_url: Option<&str>) -> Result
         AiProvider::Gemini => env::var("SOLGUARD_GEMINI_BASE_URL")
             .ok()
             .or_else(|| env::var("GEMINI_BASE_URL").ok()),
-        AiProvider::Ollama => env::var("SOLGUARD_OLLAMA_BASE_URL").ok().or_else(|| {
-            env::var("OLLAMA_HOST").ok().map(|host| {
-                let host = host.trim();
-                let base = if host.starts_with("http://") || host.starts_with("https://") {
-                    host.to_owned()
-                } else {
-                    format!("http://{host}")
-                };
-                if base.ends_with("/v1") {
-                    base
-                } else {
-                    format!("{base}/v1")
-                }
+        AiProvider::Ollama => env::var("SOLGUARD_OLLAMA_BASE_URL")
+            .ok()
+            .or_else(|| {
+                env::var("OLLAMA_HOST").ok().map(|host| {
+                    let host = host.trim();
+                    let base = if host.starts_with("http://") || host.starts_with("https://") {
+                        host.to_owned()
+                    } else {
+                        format!("http://{host}")
+                    };
+                    if base.ends_with("/v1") {
+                        base
+                    } else {
+                        format!("{base}/v1")
+                    }
+                })
             })
-        }),
+            .or_else(|| discover_ollama().map(|(base, _)| base)),
         AiProvider::Custom => env::var("SOLGUARD_AI_BASE_URL")
             .ok()
             .or_else(|| env::var("DEEPSEEK_BASE_URL").ok()),

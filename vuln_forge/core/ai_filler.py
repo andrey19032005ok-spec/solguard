@@ -48,29 +48,64 @@ class AIConfig:
 
     @classmethod
     def from_env(cls, provider: str = "auto", model: str = "") -> "AIConfig":
+        from vuln_forge.core.ollama import detect, openai_base_url, preferred_model
+
         provider = (provider or "auto").lower()
+        detected: dict[str, Any] | None = None
         if provider == "auto":
-            if os.environ.get("DEEPSEEK_API_KEY"):
+            env_provider = os.environ.get("SOLGUARD_AI_PROVIDER", "").strip().lower()
+            if env_provider:
+                provider = env_provider
+            elif os.environ.get("DEEPSEEK_API_KEY"):
                 provider = "deepseek"
             elif os.environ.get("GEMINI_API_KEY"):
                 provider = "gemini"
-            elif os.environ.get("OLLAMA_HOST"):
-                provider = "ollama"
             else:
-                provider = "deepseek"
+                detected = detect(timeout=1.0)
+                provider = "ollama" if detected["available"] else "deepseek"
         defaults = PROVIDER_DEFAULTS.get(provider, {})
+        base_url = (
+            os.environ.get("SOLGUARD_AI_BASE_URL", "")
+            or defaults.get("base_url", "")
+        )
+        requested_model = model.strip()
+        if requested_model.lower() in {"auto", "default"}:
+            requested_model = ""
+        resolved_model = requested_model or os.environ.get("SOLGUARD_AI_MODEL", "")
+        if resolved_model.lower() in {"auto", "default"}:
+            resolved_model = ""
+        extra: dict[str, Any] = {}
+        if provider == "ollama":
+            if detected is None:
+                detected = detect(timeout=1.0)
+            base_url = (
+                os.environ.get("SOLGUARD_AI_BASE_URL", "")
+                or os.environ.get("SOLGUARD_OLLAMA_BASE_URL", "")
+                or os.environ.get("OLLAMA_HOST", "")
+                or detected.get("openai_base_url", "")
+                or openai_base_url()
+                or defaults.get("base_url", "")
+            )
+            resolved_model = (
+                resolved_model
+                or os.environ.get("SOLGUARD_OLLAMA_MODEL", "")
+                or preferred_model(detected.get("models", []), model)
+                or defaults.get("model", "")
+            )
+            extra["ollama"] = detected
         return cls(
             provider=provider,
-            model=model or os.environ.get("SOLGUARD_AI_MODEL", "") or defaults.get("model", ""),
-            base_url=os.environ.get("SOLGUARD_AI_BASE_URL", "") or defaults.get("base_url", ""),
+            model=resolved_model,
+            base_url=base_url,
             api_key=os.environ.get("SOLGUARD_AI_API_KEY", "")
             or (os.environ.get(defaults.get("key_env", ""), "") if defaults.get("key_env") else ""),
+            extra=extra,
         )
 
     @property
     def enabled(self) -> bool:
         if self.provider == "ollama":
-            return bool(self.base_url)
+            return bool(self.base_url and self.model)
         return bool(self.api_key and self.base_url and self.model)
 
 
@@ -126,11 +161,49 @@ class AIFiller:
         except (KeyError, IndexError, TypeError) as error:
             raise RuntimeError(f"unexpected AI response: {body}") from error
 
+    def chat(self, prompt: str) -> str:
+        """Send a raw prompt through the configured provider."""
+        return self._chat(prompt)
+
     def build_prompt(self, template: str, context: dict[str, Any]) -> str:
         card = context.get("card") or context.get("kb_card") or {}
         function = context.get("function_source") or context.get("function") or context.get("source") or ""
         signature = context.get("function_signature") or context.get("signature") or ""
         tokens = context.get("token_addresses") or context.get("tokens") or []
+        if context.get("compact"):
+            contract_source = context.get("contract_source") or function
+            return f"""Fill exactly one Foundry test block for a local fixture.
+
+PROTOCOL: {context.get("protocol", "unknown")}
+EXECUTION CONTEXT:
+{context.get("deployment_note", "")}
+
+FIXTURE CONTRACT: {context.get("fixture_contract", "")}
+FIXTURE SOURCE:
+```solidity
+{contract_source}
+```
+
+TEST STATE:
+- ATTACKER is already pranked and has 1 ether.
+- TARGET is a placeholder address with no code.
+- `stolenShares` and `profit` are declared internal variables.
+- Allowed cheatcodes: vm.deal, vm.prank, vm.startPrank, vm.stopPrank.
+
+Return ONLY Solidity statements for:
+{MARKER}
+
+Rules:
+- First statement must be exactly: {context.get("fixture_deploy_line", "")}
+- Never call `TARGET.<member>`.
+- Use the deployed local variable for every call.
+- Do NOT call vm.startPrank or vm.stopPrank; ATTACKER is already the active pranked caller.
+- `withdraw` returns no value: call `instance.withdraw(1 ether);` and then set `{context.get("stolen_shares_var", "stolenShares")} = 1;`.
+- Do not redeclare `{context.get("stolen_shares_var", "stolenShares")}` or `profit`.
+- Set `{context.get("stolen_shares_var", "stolenShares")}` to a non-zero value.
+- Do not set `profit`; the shell computes it automatically.
+- No imports, pragma, contract/function wrappers, markdown, comments or TODO.
+"""
         return f"""Target: {context.get("protocol", "unknown protocol")} on {context.get("target_chain", "unknown chain")}
 
 EXECUTION CONTEXT:

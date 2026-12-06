@@ -7,11 +7,13 @@ Run from the repository root:
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from vuln_forge.core.ai_filler import AIConfig, AIFiller
 from vuln_forge.core.invariant_gen import InvariantSuiteBuilder, generate_invariant_suite
@@ -26,6 +28,33 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class KnowledgeBaseTests(unittest.TestCase):
+    def test_auto_config_prefers_local_ollama(self):
+        detected = {
+            "available": True,
+            "base_url": "http://127.0.0.1:11434",
+            "openai_base_url": "http://127.0.0.1:11434/v1",
+            "models": [
+                {"name": "qwen2.5-coder:7b"},
+                {"name": "centurion-deep:latest"},
+            ],
+            "preferred": "centurion-deep:latest",
+        }
+        env = {
+            "DEEPSEEK_API_KEY": "",
+            "GEMINI_API_KEY": "",
+            "SOLGUARD_AI_PROVIDER": "",
+            "OLLAMA_HOST": "",
+        }
+        with patch.dict(os.environ, env, clear=False), patch(
+            "vuln_forge.core.ollama.detect", return_value=detected
+        ):
+            config = AIConfig.from_env("auto")
+        self.assertEqual(config.provider, "ollama")
+        self.assertEqual(config.model, "centurion-deep:latest")
+        self.assertEqual(config.base_url, "http://127.0.0.1:11434/v1")
+        self.assertTrue(config.enabled)
+        self.assertEqual(config.extra["ollama"]["preferred"], "centurion-deep:latest")
+
     def test_cards_have_five_attributes(self):
         cards = [
             json.loads(line)

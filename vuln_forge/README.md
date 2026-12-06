@@ -18,10 +18,13 @@ Prerequisites:
 python -m vuln_forge classify path/to/project
 python -m vuln_forge scan-low-level path/to/project --json
 python -m vuln_forge invariants test/centurion --archetype uniswap_v4_hook --contract MyHook
-python -m vuln_forge audit path/to/project --target 0x... --rpc-url $RPC_URL --fork-block 21000000 --ai-provider gemini --contract Vault --function withdraw
+python -m vuln_forge audit path/to/project --target 0x... --rpc-url $RPC_URL --fork-block 21000000 --ai-provider ollama --contract Vault --function withdraw
+python -m vuln_forge ai-check --prompt "Return exactly CENTURION_OK"
 python -m vuln_forge triage --platform cantina --chain Base --profit 1000 --capital 100 --loss 2000 --tvl 100000
 python -m vuln_forge workbench --path . --port 8787
 python scripts/centurion_demo.py
+python scripts/centurion_demo.py --fixture both --ai-provider ollama
+python scripts/centurion_demo.py --fixture rounding --ai-provider ollama --ai-model centurion-deep
 python -m unittest tests.test_vuln_forge -v
 python -m pytest tests/test_triage_calibrator.py tests/test_vertical_classifier.py -q
 ```
@@ -32,13 +35,14 @@ python -m pytest tests/test_triage_calibrator.py tests/test_vertical_classifier.
 | --- | --- |
 | `core/vertical_classifier.py` | Scores ten archetypes: Uniswap v4 Hook, Intent/ERC-7683, ERC-4626/Lending/Stablecoin, RWA, Perp DEX, LRT/Staking/DAO, Bridge, L2, ERC-4337/EIP-7702, ZK Verifier. Returns the matched invariant package and signals. |
 | `core/low_level_scanner.py` | Detects compiler/EVM traps: TSTORE poison, Yul memory overwrite/spill, EIP-7702 `extcodesize`, unbounded `.call`/returndata, SELFDESTRUCT, assembly narrowing, `sdiv(min,-1)`, `abi.encodePacked`, modifier return, L2 alias/sequencer/block-number and ERC-4337 packing. |
-| `core/ai_filler.py` | Gemini/DeepSeek/Ollama filler that replaces only `__CENTURION_AI_TODO__`; fork/labels/capital/flash-loans/assertions remain immutable. |
+| `core/ai_filler.py` | Gemini/DeepSeek/Ollama filler that replaces only `__CENTURION_AI_TODO__`; fork/labels/capital/flash-loans/assertions remain immutable. Ollama models are auto-detected, and a compile/runtime repair loop is available. |
+| `core/ollama.py` | Dependency-free Ollama discovery: `/api/tags`, preferred local model (`centurion-deep` first), OpenAI-compatible `/v1` URL normalization. |
 | `core/solguard_bridge.py` | Calls `solguard_inspect_function` over MCP and feeds the exact function slice into the AI filler. |
-| `scripts/centurion_demo.py` | Offline CorkHook end-to-end demo: AI-filled attack, `forge [PASS]`, verdict-bearing report. |
+| `scripts/centurion_demo.py` | CorkHook + RoundingVault end-to-end demo: mock or real Ollama, `forge [PASS]`, verdict-bearing report. |
 | `core/orchestrator.py` | Five-step closed loop: SolGuard static recon, classifier/KB, forge refutation of six stress patterns, Halmos edge cases, platform calibration. |
 | `core/triage_calibrator.py` | Immunefi v2.3 / Sherlock / Cantina / Guardian / Remedy judge rules; Code4rena is legacy (closed May 2026). ROI, dust, principal-vs-yield, OOS, private mempool and mandatory PoC gate. |
 | `core/execution.py` | SolGuard release scanner + Forge/Halmos adapters; external Slither/Aderyn are no longer required. |
-| `api/workbench.py` | Stdlib HTTP workbench (`/health`, `/audit`, `/triage`, `/poc`, `/last`) and programmatic facade. |
+| `api/workbench.py` | Stdlib HTTP workbench (`/health`, `/ai/models`, `/audit`, `/triage`, `/poc`, `/last`) and programmatic facade. |
 | `api/static/index.html` | Centurion UI with platform/chain selectors and judge-verdict cards. |
 | `generators/defihacklabs_poc.py` | Fork-isolated `CenturionAttack.t.sol` + `EXPORTED_REPORT.md` with labels, minimal capital, Balancer/Aave/Uniswap V3 flash-loan helpers and impact assertions. |
 | `core/invariant_gen.py` | Re-exports the six-class `InvariantSuiteBuilder`. |

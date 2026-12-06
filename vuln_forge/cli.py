@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     audit.add_argument("--fork-block", type=int, default=0)
     audit.add_argument("--out", default=None)
     audit.add_argument("--iterations", type=int, default=2)
-    audit.add_argument("--ai-provider", default="", help="deepseek, gemini, ollama, or empty")
+    audit.add_argument("--ai-provider", default="", help="auto, deepseek, gemini, ollama, or empty (auto prefers local Ollama)")
     audit.add_argument("--ai-model", default="")
     audit.add_argument("--contract", default="")
     audit.add_argument("--function", default="")
@@ -66,6 +66,12 @@ def main(argv: list[str] | None = None) -> int:
     workbench.add_argument("--chain", default="Mainnet")
     workbench.add_argument("--ai-provider", default="")
     workbench.add_argument("--ai-model", default="")
+
+    ai_check = sub.add_parser("ai-check", help="probe Ollama and test the configured AI provider")
+    ai_check.add_argument("--provider", default="auto", choices=["auto", "ollama", "gemini", "deepseek"])
+    ai_check.add_argument("--model", default="")
+    ai_check.add_argument("--prompt", default="")
+    ai_check.add_argument("--json", action="store_true")
 
     triage = sub.add_parser("triage", help="apply the judge calibration rules")
     triage.add_argument("--platform", choices=["immunefi", "sherlock", "c4", "cantina", "guardian", "remedy"], default="immunefi")
@@ -141,6 +147,39 @@ def main(argv: list[str] | None = None) -> int:
         )
         serve(workbench, args.host, args.port)
         return 0
+    if args.command == "ai-check":
+        from vuln_forge.core.ai_filler import AIConfig, AIFiller
+        from vuln_forge.core.ollama import detect
+
+        config = AIConfig.from_env(args.provider, args.model)
+        ollama = detect()
+        result = {
+            "provider": config.provider,
+            "model": config.model,
+            "base_url": config.base_url,
+            "enabled": config.enabled,
+            "ollama": ollama,
+        }
+        if args.prompt:
+            try:
+                result["reply"] = AIFiller(config).chat(args.prompt).strip()[:4000]
+            except Exception as error:  # noqa: BLE001 - CLI must report provider errors
+                result["error"] = str(error)
+        if args.json:
+            print(json.dumps(result, ensure_ascii=False, indent=2))
+        else:
+            print(f"provider: {result['provider']}")
+            print(f"model:    {result['model'] or '(none)'}")
+            print(f"base_url: {result['base_url'] or '(none)'}")
+            print(f"enabled:  {result['enabled']}")
+            print(f"ollama:   {'available' if ollama['available'] else 'unavailable'} ({ollama['base_url']})")
+            for model in ollama["models"]:
+                print(f"  - {model['name']}")
+            if "reply" in result:
+                print(f"reply:    {result['reply']}")
+            if "error" in result:
+                print(f"error:    {result['error']}")
+        return 0 if result["enabled"] and "error" not in result else 1
     if args.command == "triage":
         from vuln_forge.core.triage_calibrator import calibrate_triage
 

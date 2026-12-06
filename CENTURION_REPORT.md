@@ -1,11 +1,11 @@
 # Centurion: отчёт по четырём реализованным блокам
 
 **Проект:** SolGuard / Centurion
-**Версия:** 1.0.0
+**Версия:** 1.0.1
 **Репозиторий:** `C:\Users\andre\OneDrive\Documenten\Проект по умолчанию\solguard`
 **Синхронизированная копия:** `D:\solguard`
-**Дата отчёта:** 3 декабря 2026
-**Последний коммит:** `36ac207 Release v1.0.0 with field-hardened detectors`
+**Дата отчёта:** 6 декабря 2026
+**Последний коммит:** `v1.0.1` — локальный Ollama и второй fixture
 
 ---
 
@@ -32,7 +32,7 @@
 | Symbol Grounding символов | **939** |
 | BGE-M3 индекс | **147 × 1024** (`vectors.npz`) |
 | Foundry | **1.10.1** (`forge` + `anvil`) |
-| Python-тестов (pytest) | **46 passed** |
+| Python-тестов (pytest) | **47 passed** |
 | Rust-тестов | **234 passed** |
 | CI runs | 3 успешных run + релизный `v1.0.0` |
 | Файлов в `D:\solguard` | **344** |
@@ -423,12 +423,12 @@ POST /triage -> DOWNGRADED TO MEDIUM (Sherlock: Private Mempool Front-run)
 
 ```powershell
 python -m pytest -q
-# 46 passed
+# 47 passed
 ```
 
 Разбиение:
 
-- `tests/test_vuln_forge.py` — 21 тест (KB, classifier, scanner, generator, closed loop, stress hardening, AI repair, workbench);
+- `tests/test_vuln_forge.py` — 22 теста (KB, classifier, scanner, generator, closed loop, stress hardening, AI repair, Ollama auto-config, workbench);
 - `tests/test_triage_calibrator.py` — 14 тестов (все 4 правила, platform presets, UI/builder);
 - `tests/test_vertical_classifier.py` — 11 тестов (10 архетипов + scan_repository).
 
@@ -677,32 +677,40 @@ solguard --version            1.0.0
 - generic stress-паттерны требуют протокол-специфичных адаптеров, поэтому
   live-прогон завершился `inconclusive`, а не ложным PoC.
 
-### 13.5. Второй fixture и AI compile-repair (post-release)
+### 13.5. Второй fixture и локальный Ollama (post-release)
 
-- `RoundingVault.sol` превращён в реальную donation-инфляцию: `withdraw` считает цену shares от `address(this).balance`, поэтому прямой ETH-донор увеличивает выплату первому вкладчику.
-- `scripts/centurion_demo.py` теперь гоняет оба fixture:
+- `RoundingVault.sol` превращён в реальную donation-инфляцию: `withdraw` считает цену shares от `address(this).balance`, поэтому seed-баланс увеличивает выплату первому вкладчику.
+- `scripts/centurion_demo.py` гоняет оба fixture:
   - `--fixture cork|rounding|both` (по умолчанию `both`);
   - `--ai-provider mock|ollama|gemini|deepseek`;
-  - mock-прогон детерминированный и зелёный для обоих PoC.
-- `AIFiller` получил:
-  - `deployment_note`, `fixture_contract` и `fixture_deploy_line` в prompt;
-  - требование не вызывать `TARGET.<member>`, если это placeholder;
-  - `repair()` — повторный запрос с предыдущим телом и текстом compiler/runtime error.
+  - mock-прогон детерминированный, Ollama-прогон использует реальную локальную модель.
+- `vuln_forge/core/ollama.py` — dependency-free discovery:
+  - `/api/tags`, выбор установленной модели (`centurion-deep` → `centurion-fast` → `qwen2.5-coder` → `llama3.1`);
+  - нормализация `OLLAMA_HOST` / `SOLGUARD_OLLAMA_BASE_URL` в OpenAI-compatible `/v1`.
+- `AIConfig.from_env("auto")` теперь выбирает локальный Ollama, если нет облачных ключей; `SOLGUARD_AI_PROVIDER=ollama` форсирует local, `SOLGUARD_DISABLE_OLLAMA=1` отключает auto-detect.
+- `AIFiller` получил compact local-fixture prompt, `deployment_note`/`fixture_contract`/`fixture_deploy_line`, а также `repair()` с compiler/runtime feedback.
 - `DeFiHackLabsPoCBuilder.repair_with_ai()` сохраняет immutable shell и заменяет только маркер.
-- Демо для реального провайдера делает до 5 попыток: fill → forge → repair по ошибке.
+- `python -m vuln_forge ai-check` проверяет провайдера, список моделей и реальный prompt.
+- Workbench: `GET /ai/models`, кнопка **Check local models**, auto-выбор Ollama в UI.
+- Rust SolGuard: auto-detect локального Ollama при отсутствии ключей, выбор установленной модели, `SOLGUARD_OLLAMA_MODEL` override.
 
 Проверка реального локального AI:
 
 ```text
-mock:    CorkHook PASS, RoundingVault PASS
-ollama:  qwen2.5-coder:7b после repair исправил undeclared identifier и
-         vm.prank-override, но перепутал actor order (victim deposit);
-         qwen2.5-coder:3b/centurion-fast не следуют local-fixture ограничениям.
+ollama centurion-deep:latest
+  CorkHook:     [PASS] attempt 1/5, profit 1 ETH
+  RoundingVault:[PASS] attempt 1/5, profit 1 ETH
+
+python -m vuln_forge ai-check --prompt "Return exactly CENTURION_OK"
+  provider=ollama model=centurion-deep:latest reply=CENTURION_OK
+
+solguard scan <tx.origin fixture> --ai-verify (auto provider)
+  SOL-134 -> ai_status=filtered, structured JSON reason returned
 ```
 
-Итог: offline/mock-путь полностью зелёный; live Ollama-путь показывает, что
-compile-repair работает, но 3B-модели пока не дают стабильный exploit без
-ручного вмешательства. Gemini/DeepSeek по-прежнему требуют API-ключей.
+`qwen2.5-coder:3b`/`centurion-fast` остаются нестабильными на длинном
+fork-шаблоне; `centurion-deep` (7B) проходит compact local-fixture prompt с
+первой попытки. Gemini/DeepSeek по-прежнему требуют API-ключей.
 
 ---
 

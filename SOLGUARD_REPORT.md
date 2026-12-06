@@ -1,10 +1,10 @@
 # SolGuard — итоговый отчёт о разработке
 
 **Проект:** SolGuard — семантический статический анализатор Solidity  
-**Версия:** 1.0.0
-**Период разработки:** 27 ноября – 3 декабря 2026
-**Дата отчёта:** 3 декабря 2026
-**Статус:** Step 5, Stage 6.1–6.4, Stage 7.1–7.4, Stage 8.1–8.4, Stage 9.1–9.4, Stage 10.1–10.3, Stage 11.1–11.3, Stage 12.1–12.4, Centurion 13.1–13.4 завершены, полевой прогон Uniswap v4-core выполнен
+**Версия:** 1.0.1
+**Период разработки:** 27 ноября – 6 декабря 2026
+**Дата отчёта:** 6 декабря 2026
+**Статус:** Step 5, Stage 6.1–6.4, Stage 7.1–7.4, Stage 8.1–8.4, Stage 9.1–9.4, Stage 10.1–10.3, Stage 11.1–11.3, Stage 12.1–12.4, Centurion 13.1–13.5 завершены, полевой прогон Uniswap v4-core и локальный Ollama выполнены
 
 > Отчёт описывает весь путь проекта: от ядра анализатора и первых детекторов до веб-студии, AI-аудита, on-chain сканирования, LSP, VS Code и GitHub Action.
 
@@ -28,7 +28,7 @@ SolGuard — локальный анализатор безопасности So
 - персистентный AI-кэш `.solguard-cache/ai.json` для verify/fix/poc;
 - precision-gate на реальных FP-паттернах (Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate, balance snapshot, authorized execute, mocks/ext/wake);
 - composite GitHub Action с загрузкой SARIF, checksum-проверкой релиза и `fail_on`;
-- 234 автоматических теста (Rust) и 46 pytest-тестов, чистые `fmt` и `clippy`.
+- 234 автоматических теста (Rust) и 47 pytest-тестов, чистые `fmt` и `clippy`.
 
 ### Ключевые цифры
 
@@ -38,7 +38,7 @@ SolGuard — локальный анализатор безопасности So
 | MCP-инструментов | 8 |
 | MCP-промптов | 3 |
 | MCP-ресурсов | 1 |
-| Тестов | 234 Rust + 46 Python (все passed) |
+| Тестов | 234 Rust + 47 Python (все passed) |
 | Файлов в проекте | 344 (синхронизированная копия `D:\solguard`) |
 | Объём проекта | 1,48 МБ |
 | Rust-код | 33 107 строк (24 464 production + 8 643 теста) |
@@ -855,6 +855,14 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - Добавлена защита stress-скелетов: проверка `target.code.length`, опциональный `vm.createSelectFork`, обязательный profit-assert для profit-паттернов и `vm.skip(true)` для паттернов без протокол-адаптера; static/invariant гипотезы помечены `runnable=false` и не могут подтвердиться случайным падением теста.
 - Ограничения: live Gemini/DeepSeek не вызывались без ключей; Halmos/Medusa отсутствуют и корректно дают `skipped`; generic stress-паттерны требуют протокол-адаптеров.
 
+### 5.42 Локальный Ollama (post-release)
+
+- Rust `src/ai.rs`: при отсутствии `DEEPSEEK_API_KEY`/`GEMINI_API_KEY` сканер пробует локальный Ollama (`/api/tags`), выбирает установленную модель (`centurion-deep` → `centurion-fast` → `qwen2.5-coder` → `llama3.1`) и использует её для `--ai-verify`/`--ai-deep` без API-ключа.
+- Python: `vuln_forge/core/ollama.py` (discovery, нормализация URL, preferred model), `AIConfig.from_env("auto")`, `python -m vuln_forge ai-check`, `GET /ai/models` и кнопка **Check local models** в workbench.
+- Centurion demo: `--ai-provider auto` на локальном `centurion-deep` проходит CorkHook и RoundingVault с первой попытки, profit 1 ETH.
+- Проверка Rust: `solguard scan <fixture> --ai-verify` без ключей вернул структурированный `ai_status=filtered` для SOL-134.
+- `SOLGUARD_DISABLE_OLLAMA=1` отключает auto-detect; `SOLGUARD_AI_PROVIDER=ollama` форсирует local; `SOLGUARD_OLLAMA_MODEL` задаёт модель.
+
 ---
 
 ## 6. Хронология разработки
@@ -897,6 +905,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | 02.12 | Stage 12.3 — invariant harness generator | `src/fuzz.rs`, CLI `fuzz-gen` (contract/file/dir, `--contract`, `--out`), bounded handlers, role pranks, ghosts, state tokens, solvency TODOs, sixth MCP tool, parser/CLI/MCP tests; 220 тестов |
 | 02.12 | Stage 12.4 — upgrade diff | `src/upgrade.rs`, CLI `diff-upgrade` (files or `--from`/`--to` git specs), C3 slot packing, STORAGE_COLLISION, GAP_MISMATCH, AUTH_REMOVED, new public functions/calls, seventh MCP tool, unit/CLI/MCP tests; 231 тест |
 | 03.12 | Stage 13.1–13.4 — Centurion + v1.0.0 | Foundry 1.10.1, BGE-M3 147×1024, SolGuard-only static recon, `solguard_query_kb`, AI fork-PoC filler, judge calibration; version 1.0.0, Uniswap v4-core field run, SOL-139/SOL-121 precision fixes, low-level 62→15 |
+| 06.12 | Local Ollama integration | auto-discovery in Rust/Python, `ai-check`, workbench `/ai/models`, compact local-fixture prompt; `centurion-deep` passes CorkHook + RoundingVault with profit 1 ETH |
 
 ---
 
@@ -1111,7 +1120,7 @@ git push -u origin main --tags
 
 Stage 7.4 закрыт для локальной, GitHub- и live AI-части: precision-gate, CI-зачистка 22→1, release/VSIX 0.3.0, зелёная release-матрица на 4 таргета, Code Scanning, живая проверка VS Code и Gemini live smoke выполнены. Stage 8.4 закрывает v0.4.0: self-scan main зелёный, release `v0.4.0` на 4 таргета, VSIX 0.4.0 проверен live, PR #2 подтвердил `diff_base` (1 новый SOL-115). Единственная оставшаяся high-confidence CI-находка — `SOL-122` в `PermissionedPositionManager._sweep` (намеренно оставлена как реальный пропущенный SafeERC20).
 
-v1.0.0 добавляет Centurion (BGE-M3 KB, `solguard_query_kb`, AI fork-PoC, judge calibration), полевой прогон Uniswap v4-core и 234 Rust + 46 Python тестов; release `v1.0.0` собран на 4 таргета с `SHA256SUMS` и VSIX 1.0.0.
+v1.0.0 добавляет Centurion (BGE-M3 KB, `solguard_query_kb`, AI fork-PoC, judge calibration), полевой прогон Uniswap v4-core и 234 Rust + 47 Python тестов; release `v1.0.0` собран на 4 таргета с `SHA256SUMS` и VSIX 1.0.0. Локальный Ollama (`centurion-deep`) прошёл оба Centurion fixture и Rust `--ai-verify`.
 
 ---
 

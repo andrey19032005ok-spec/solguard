@@ -290,6 +290,7 @@ fn ai_flags_require_api_key() {
         .arg("--ai-verify")
         .arg("--no-ai-cache")
         .env_remove("DEEPSEEK_API_KEY")
+        .env("SOLGUARD_DISABLE_OLLAMA", "1")
         .env("SOLGUARD_AI_CACHE_DIR", cache)
         .output()
         .expect("run analyzer");
