@@ -1140,7 +1140,7 @@ git push -u origin main --tags
 
 Stage 7.4 закрыт для локальной, GitHub- и live AI-части: precision-gate, CI-зачистка 22→1, release/VSIX 0.3.0, зелёная release-матрица на 4 таргета, Code Scanning, живая проверка VS Code и Gemini live smoke выполнены. Stage 8.4 закрывает v0.4.0: self-scan main зелёный, release `v0.4.0` на 4 таргета, VSIX 0.4.0 проверен live, PR #2 подтвердил `diff_base` (1 новый SOL-115). Единственная оставшаяся high-confidence CI-находка — `SOL-122` в `PermissionedPositionManager._sweep` (намеренно оставлена как реальный пропущенный SafeERC20).
 
-v1.0.2 добавляет Stage 14.1: авто-адаптеры SolGuard findings → `solguard_inspect_function` → Foundry-тест под реальный ABI → локальный AI fill/repair → подтверждённый `CenturionAttack.t.sol`. Полный прогон: 234 Rust + 50 Python тестов; release `v1.0.2` собирается на 4 таргета с `SHA256SUMS` и VSIX 1.0.2.
+v1.0.3 добавляет Stage 14.2: корпус `benchmarks/exploits/`, `scripts/benchmark_centurion.py` и метрики static recall/FPR/exploit confirmation. Полный прогон: 234 Rust + 50 Python тестов; release `v1.0.3` собирается на 4 таргета с `SHA256SUMS` и VSIX 1.0.3.
 
 ---
 
