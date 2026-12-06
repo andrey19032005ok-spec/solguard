@@ -69,11 +69,12 @@ fn scans_sourcify_source_tree() {
         "settings": { "remappings": [] }
     });
     let body = serde_json::json!({
-        "status": "full",
-        "files": [
-            { "name": "src/OnchainVault.sol", "path": "contracts/full_match/1/0x0000000000000000000000000000000000000001/sources/src/OnchainVault.sol", "content": source },
-            { "name": "metadata.json", "path": "contracts/full_match/1/0x0000000000000000000000000000000000000001/metadata.json", "content": metadata.to_string() }
-        ]
+        "creationMatch": "match",
+        "runtimeMatch": "match",
+        "metadata": metadata,
+        "sources": {
+            "src/OnchainVault.sol": { "content": source }
+        }
     })
     .to_string();
     let base = serve_once(200, "application/json", body);
@@ -81,6 +82,9 @@ fn scans_sourcify_source_tree() {
     let (code, report, stderr) = run_scan(ADDRESS, &[("SOURCIFY_BASE_URL", &base)]);
     assert_eq!(code, Some(1), "stderr: {stderr}");
     assert_eq!(report["files_scanned"], 1);
+    assert!(report["workspace"]
+        .as_str()
+        .is_some_and(|value| !value.is_empty()));
     assert!(report["findings"]
         .as_array()
         .expect("findings")

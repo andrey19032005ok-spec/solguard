@@ -162,11 +162,16 @@ pub fn print_pretty(
 }
 
 /// Emits a stable, machine-readable JSON document. No ANSI codes, no prose.
-pub fn print_json(files: &[ScannedFile], summary: &Summary) -> Result<()> {
+pub fn print_json(
+    files: &[ScannedFile],
+    summary: &Summary,
+    workspace: Option<&Path>,
+) -> Result<()> {
     #[derive(Serialize)]
     struct JsonReport<'a> {
         tool: &'static str,
         version: &'static str,
+        workspace: Option<&'a str>,
         files_scanned: usize,
         summary: &'a Summary,
         findings: Vec<&'a Finding>,
@@ -176,10 +181,12 @@ pub fn print_json(files: &[ScannedFile], summary: &Summary) -> Result<()> {
         .iter()
         .flat_map(|file| file.findings.iter())
         .collect::<Vec<_>>();
+    let workspace_display = workspace.map(|path| path.to_string_lossy());
 
     let report = JsonReport {
         tool: "solguard",
         version: env!("CARGO_PKG_VERSION"),
+        workspace: workspace_display.as_deref(),
         files_scanned: files.len(),
         summary,
         findings,

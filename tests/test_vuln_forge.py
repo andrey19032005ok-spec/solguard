@@ -20,6 +20,7 @@ from vuln_forge.core.adapters import MARKER, build_adapter
 from vuln_forge.core.invariant_gen import InvariantSuiteBuilder, generate_invariant_suite
 from vuln_forge.core.low_level_scanner import scan_low_level_traps
 from vuln_forge.core.math_props import extract_math_targets, symbolic_source
+from vuln_forge.core.onchain import fetch_verified, prepare_workspace
 from vuln_forge.core.orchestrator import (
     STRESS_PATTERNS,
     _hypotheses,
@@ -355,6 +356,30 @@ class MathPropertyTests(unittest.TestCase):
         self.assertIn("testFuzz_muldiv_no_leak_Math_mulDiv", source)
         self.assertIn("mulDiv leaked more than one wei", source)
         self.assertNotIn("assertTrue(true)", source)
+
+
+class OnchainTests(unittest.TestCase):
+    def test_fetch_and_prepare_onchain_workspace(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "src/Vault.sol").write_text("contract Vault {}", encoding="utf-8")
+            report = {"workspace": str(root), "summary": {"total": 0}}
+            with patch(
+                "vuln_forge.core.onchain.run_command",
+                return_value={"returncode": 0, "stdout": json.dumps(report), "stderr": ""},
+            ), patch(
+                "vuln_forge.core.onchain.find_solguard_binary",
+                return_value=Path("solguard"),
+            ):
+                fetched = fetch_verified(
+                    "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2", "mainnet"
+                )
+            self.assertEqual(fetched["address"], "0xc02aaa39b223fe8d0a0e5c4f27ead9083c756cc2")
+            self.assertEqual(fetched["workspace"], str(root))
+            prepare_workspace(root)
+            self.assertTrue((root / "foundry.toml").is_file())
+            self.assertTrue((root / "lib/forge-std/src/Test.sol").is_file())
 
 
 class GeneratorTests(unittest.TestCase):

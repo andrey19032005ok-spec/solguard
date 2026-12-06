@@ -447,7 +447,7 @@ fn finish(
         OutputFormat::Pretty => {
             reporter::print_pretty(&output.scanned, &summary, &output.detectors, elapsed)?
         }
-        OutputFormat::Json => reporter::print_json(&output.scanned, &summary)?,
+        OutputFormat::Json => reporter::print_json(&output.scanned, &summary, Some(&output.root))?,
         OutputFormat::Sarif => {
             reporter::print_sarif(&output.scanned, &output.detectors, &output.root)?
         }

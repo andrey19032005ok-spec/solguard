@@ -129,7 +129,11 @@ def stress_test_source(
     protocol-specific adapter are skipped instead of passing on `assertTrue`.
     """
     test_name = "test_centurion_" + re.sub(r"[^A-Za-z0-9]", "_", pattern["id"])
-    target_literal = target if re.fullmatch(r"0x[a-fA-F0-9]{40}", target or "") else "address(0)"
+    target_literal = (
+        f"address(uint160({int(target, 16)}))"
+        if re.fullmatch(r"0x[a-fA-F0-9]{40}", target or "")
+        else "address(0)"
+    )
     fork_args = f", {fork_block}" if fork_block else ""
     adapter_skip = ""
     if pattern.get("adapter"):

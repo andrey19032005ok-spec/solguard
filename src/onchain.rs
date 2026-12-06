@@ -5,6 +5,7 @@
 //! materialized into a stable cache workspace and scanned with the normal
 //! workspace/sema/detector/AI pipeline.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
@@ -19,21 +20,21 @@ const DEFAULT_SOURCIFY_BASE: &str = "https://sourcify.dev/server";
 const DEFAULT_ETHERSCAN_BASE: &str = "https://api.etherscan.io/v2/api";
 
 #[derive(Debug, Clone, Deserialize)]
-struct SourcifyFile {
-    #[serde(default)]
-    name: String,
-    #[serde(default)]
-    path: String,
+struct SourcifySource {
     #[serde(default)]
     content: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
-struct SourcifyResponse {
+struct SourcifyV2Response {
     #[serde(default)]
-    status: String,
+    sources: BTreeMap<String, SourcifySource>,
     #[serde(default)]
-    files: Vec<SourcifyFile>,
+    metadata: Value,
+    #[serde(default, rename = "creationMatch")]
+    creation_match: String,
+    #[serde(default, rename = "runtimeMatch")]
+    runtime_match: String,
 }
 
 pub struct OnchainScan {
@@ -140,7 +141,7 @@ fn fetch_sourcify(address: &str, chain_id: u64) -> Result<Option<FetchedSources>
     let base =
         std::env::var("SOURCIFY_BASE_URL").unwrap_or_else(|_| DEFAULT_SOURCIFY_BASE.to_owned());
     let url = format!(
-        "{}/files/any/{chain_id}/{address}",
+        "{}/v2/contract/{chain_id}/{address}?fields=all",
         base.trim_end_matches('/')
     );
     let agent = http_agent();
@@ -157,34 +158,25 @@ fn fetch_sourcify(address: &str, chain_id: u64) -> Result<Option<FetchedSources>
     let body = response
         .into_string()
         .context("cannot read Sourcify response body")?;
-    let parsed: SourcifyResponse = serde_json::from_str(&body).context("invalid Sourcify JSON")?;
-    if parsed.files.is_empty() {
+    let parsed: SourcifyV2Response =
+        serde_json::from_str(&body).context("invalid Sourcify v2 JSON")?;
+    if parsed.sources.is_empty() {
         return Ok(None);
     }
 
-    let mut remappings = Vec::new();
-    for file in &parsed.files {
-        if is_metadata_file(&file.name) || is_metadata_file(&file.path) {
-            if let Ok(metadata) = serde_json::from_str::<Value>(&file.content) {
-                remappings = read_remappings(&metadata);
-            }
-        }
-    }
-
+    let remappings = read_remappings(&parsed.metadata);
     let mut files = Vec::new();
-    for file in parsed.files {
-        if !(file.name.to_ascii_lowercase().ends_with(".sol")
-            || file.path.to_ascii_lowercase().ends_with(".sol"))
-        {
+    for (name, source) in parsed.sources {
+        if !name.to_ascii_lowercase().ends_with(".sol") {
             continue;
         }
-        let path = sourcify_source_path(&file.name, &file.path, chain_id, address);
+        let path = safe_relative_path(&name);
         if path.as_os_str().is_empty() {
             continue;
         }
         files.push(SourceFile {
             path,
-            content: file.content,
+            content: source.content,
         });
     }
 
@@ -192,13 +184,14 @@ fn fetch_sourcify(address: &str, chain_id: u64) -> Result<Option<FetchedSources>
         return Ok(None);
     }
 
+    let full_match = parsed.creation_match == "match" && parsed.runtime_match == "match";
     Ok(Some(FetchedSources {
         files,
         remappings,
-        source: if parsed.status == "partial" {
-            "Sourcify (partial match)"
+        source: if full_match {
+            "Sourcify v2 (full match)"
         } else {
-            "Sourcify"
+            "Sourcify v2 (partial match)"
         },
     }))
 }
@@ -349,14 +342,10 @@ fn materialize(root: &Path, files: &[SourceFile], remappings: &[String]) -> Resu
 }
 
 fn cache_root(chain_id: u64, address: &str) -> PathBuf {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_nanos())
-        .unwrap_or(0);
-    std::env::temp_dir()
-        .join("solguard-onchain-cache")
-        .join(chain_id.to_string())
-        .join(format!("{address}-{}-{nonce}", std::process::id()))
+    let base = std::env::var_os("SOLGUARD_ONCHAIN_CACHE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("solguard-onchain-cache"));
+    base.join(chain_id.to_string()).join(address)
 }
 
 fn safe_relative_path(raw: &str) -> PathBuf {
@@ -376,32 +365,6 @@ fn safe_relative_path(raw: &str) -> PathBuf {
         path.set_extension("sol");
     }
     path
-}
-
-fn sourcify_source_path(name: &str, path: &str, chain_id: u64, address: &str) -> PathBuf {
-    let raw = if name.trim().is_empty() { path } else { name };
-    let normalized = raw.replace('\\', "/");
-    let prefixes = [
-        format!("contracts/full_match/{chain_id}/{address}/"),
-        format!("contracts/partial_match/{chain_id}/{address}/"),
-    ];
-    let mut stripped = normalized.as_str();
-    for prefix in &prefixes {
-        if let Some(rest) = stripped.strip_prefix(prefix) {
-            stripped = rest;
-            break;
-        }
-    }
-    if let Some((_, rest)) = stripped.split_once("/sources/") {
-        stripped = rest;
-    } else if let Some(rest) = stripped.strip_prefix("sources/") {
-        stripped = rest;
-    }
-    safe_relative_path(stripped)
-}
-
-fn is_metadata_file(name: &str) -> bool {
-    name.replace('\\', "/").ends_with("metadata.json")
 }
 
 fn read_remappings(value: &Value) -> Vec<String> {

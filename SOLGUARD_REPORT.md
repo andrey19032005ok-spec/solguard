@@ -1,7 +1,7 @@
 # SolGuard — итоговый отчёт о разработке
 
 **Проект:** SolGuard — семантический статический анализатор Solidity  
-**Версия:** 1.0.4
+**Версия:** 1.0.5
 **Период разработки:** 27 ноября – 6 декабря 2026
 **Дата отчёта:** 6 декабря 2026
 **Статус:** Step 5, Stage 6.1–6.4, Stage 7.1–7.4, Stage 8.1–8.4, Stage 9.1–9.4, Stage 10.1–10.3, Stage 11.1–11.3, Stage 12.1–12.4, Centurion 13.1–13.5 и Stage 14.1 завершены, полевой прогон Uniswap v4-core и локальный Ollama выполнены
@@ -28,7 +28,7 @@ SolGuard — локальный анализатор безопасности So
 - персистентный AI-кэш `.solguard-cache/ai.json` для verify/fix/poc;
 - precision-gate на реальных FP-паттернах (Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate, balance snapshot, authorized execute, mocks/ext/wake);
 - composite GitHub Action с загрузкой SARIF, checksum-проверкой релиза и `fail_on`;
-- 234 автоматических теста (Rust) и 52 pytest-теста, чистые `fmt` и `clippy`.
+- 234 автоматических теста (Rust) и 53 pytest-теста, чистые `fmt` и `clippy`.
 
 ### Ключевые цифры
 
@@ -38,7 +38,7 @@ SolGuard — локальный анализатор безопасности So
 | MCP-инструментов | 8 |
 | MCP-промптов | 3 |
 | MCP-ресурсов | 1 |
-| Тестов | 234 Rust + 52 Python (все passed) |
+| Тестов | 234 Rust + 53 Python (все passed) |
 | Файлов в проекте | 344 (синхронизированная копия `D:\solguard`) |
 | Объём проекта | 1,48 МБ |
 | Rust-код | 33 107 строк (24 464 production + 8 643 теста) |
@@ -889,6 +889,14 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - Проверка: `step4 status=passed runner=forge-fuzz`, 2 fuzz-теста по 256 runs.
 - Неподдерживаемые сигнатуры/конструкторы пропускаются, а не маскируются фиктивной проверкой.
 
+### 5.46 Stage 14.4 — one-command live on-chain audit
+
+- Python `vuln_forge audit --address 0x... --chain mainnet --rpc-url ...` связывает Rust `scan-address` и Centurion.
+- Sourcify переведён на v2 API (`/server/v2/contract/...`); Etherscan V2 остаётся fallback.
+- Workspace стабилен: `%TEMP%\solguard-onchain-cache\<chainId>\<address>`, JSON отдаёт `workspace`.
+- `prepare_workspace()` добавляет `foundry.toml` и forge-std shim; live address передаётся как target/fork target.
+- Проверка на WETH mainnet: Sourcify v2 full match, 1 файл, `inconclusive`, stress-тесты без compiler_error.
+
 ---
 
 ## 6. Хронология разработки
@@ -935,6 +943,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | 06.12 | Stage 14.1 — protocol adapters | SolGuard findings → `solguard_inspect_function` → real-ABI Foundry adapter → local AI fill/repair → confirmed `CenturionAttack.t.sol`; SOL-126 E2E confirmed |
 | 06.12 | Stage 14.2 — exploit corpus | 6 vuln/safe pairs, `scripts/benchmark_centurion.py`, recall/FPR/confirmation metrics; last run 100/0/100/0 |
 | 06.12 | Stage 14.3 — property fuzzing | `math_props.py`, real roundtrip/monotonic/mulDiv properties, Halmos `check_*` + Forge `testFuzz_*` fallback; 2 fuzz tests × 256 runs passed |
+| 06.12 | Stage 14.4 — on-chain one-command | Sourcify v2 + Etherscan V2, `audit --address/--chain`, stable cache workspace, Foundry prep, WETH live fork smoke |
 
 ---
 
@@ -1149,7 +1158,7 @@ git push -u origin main --tags
 
 Stage 7.4 закрыт для локальной, GitHub- и live AI-части: precision-gate, CI-зачистка 22→1, release/VSIX 0.3.0, зелёная release-матрица на 4 таргета, Code Scanning, живая проверка VS Code и Gemini live smoke выполнены. Stage 8.4 закрывает v0.4.0: self-scan main зелёный, release `v0.4.0` на 4 таргета, VSIX 0.4.0 проверен live, PR #2 подтвердил `diff_base` (1 новый SOL-115). Единственная оставшаяся high-confidence CI-находка — `SOL-122` в `PermissionedPositionManager._sweep` (намеренно оставлена как реальный пропущенный SafeERC20).
 
-v1.0.4 добавляет Stage 14.3: реальные math properties и Foundry property fuzzing в Шаге 4. Полный прогон: 234 Rust + 52 Python тестов; release `v1.0.4` собирается на 4 таргета с `SHA256SUMS` и VSIX 1.0.4.
+v1.0.5 добавляет Stage 14.4: one-command live on-chain audit (`--address`/`--chain`), Sourcify v2, стабильный workspace и fork-проверки против deployed адреса. Полный прогон: 234 Rust + 53 Python тестов; release `v1.0.5` собирается на 4 таргета с `SHA256SUMS` и VSIX 1.0.5.
 
 ---
 

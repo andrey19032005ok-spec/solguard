@@ -1,11 +1,11 @@
 # Centurion: отчёт по четырём реализованным блокам
 
 **Проект:** SolGuard / Centurion
-**Версия:** 1.0.4
+**Версия:** 1.0.5
 **Репозиторий:** `C:\Users\andre\OneDrive\Documenten\Проект по умолчанию\solguard`
 **Синхронизированная копия:** `D:\solguard`
 **Дата отчёта:** 6 декабря 2026
-**Последний коммит:** `v1.0.4` — property fuzzing в Шаге 4
+**Последний коммит:** `v1.0.5` — one-command on-chain audit
 
 ---
 
@@ -32,7 +32,7 @@
 | Symbol Grounding символов | **939** |
 | BGE-M3 индекс | **147 × 1024** (`vectors.npz`) |
 | Foundry | **1.10.1** (`forge` + `anvil`) |
-| Python-тестов (pytest) | **52 passed** |
+| Python-тестов (pytest) | **53 passed** |
 | Rust-тестов | **234 passed** |
 | CI runs | 7 успешных run + релизы `v1.0.0`/`v1.0.1`/`v1.0.2`/`v1.0.3`/`v1.0.4` |
 | Файлов в `D:\solguard` | **344** |
@@ -421,12 +421,12 @@ POST /triage -> DOWNGRADED TO MEDIUM (Sherlock: Private Mempool Front-run)
 
 ```powershell
 python -m pytest -q
-# 52 passed
+# 53 passed
 ```
 
 Разбиение:
 
-- `tests/test_vuln_forge.py` — 27 тестов (KB, classifier, scanner, generator, closed loop, stress hardening, AI repair, Ollama auto-config, protocol adapters, math properties, workbench);
+- `tests/test_vuln_forge.py` — 28 тестов (KB, classifier, scanner, generator, closed loop, stress hardening, AI repair, Ollama auto-config, protocol adapters, math properties, on-chain workspace, workbench);
 - `tests/test_triage_calibrator.py` — 14 тестов (все 4 правила, platform presets, UI/builder);
 - `tests/test_vertical_classifier.py` — 11 тестов (10 архетипов + scan_repository).
 
@@ -805,6 +805,34 @@ step4 status=passed runner=forge-fuzz
 - Ограничения: поддержаны 1-аргументные conversion-функции и 3-аргументный
   `mulDiv`; конструкторы с аргументами и нестандартные сигнатуры пока
   пропускаются, а не подменяются фиктивным `assertTrue`.
+
+### 14.4. One-command live on-chain audit (`--address` + `--chain`)
+
+- `vuln_forge/cli.py`:
+  ```powershell
+  python -m vuln_forge audit --address 0x... --chain mainnet --rpc-url ...
+  ```
+  `path` теперь опционален; адресный режим вызывает `core/onchain.py`.
+- Rust `scan-address` переведён на Sourcify v2:
+  `GET /server/v2/contract/{chainId}/{address}?fields=all`; Etherscan V2 остаётся
+  fallback при наличии `ETHERSCAN_API_KEY`.
+- Sourcify source tree материализуется в стабильный кэш:
+  `%TEMP%\solguard-onchain-cache\<chainId>\<address>`; JSON теперь содержит поле
+  `workspace`.
+- `prepare_workspace()` добавляет `foundry.toml` (`src="."`, `test="test"`) и
+  минимальный `forge-std` shim, чтобы fork-проверки могли запускаться без
+  исходного репозитория протокола.
+- `run_onchain_audit()` передаёт живой адрес как `target` и `rpc_url` в
+  orchestrator: Step 3 запускает stress/fork-тесты против deployed code.
+- Проверка на mainnet WETH
+  `0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2`:
+  - Sourcify v2 full match, 1 файл, workspace создан;
+  - `status=inconclusive` (0 high/critical findings — ожидаемо);
+  - stress-тесты выполнились, `3 noise` и `8 skipped`, без compiler_error;
+  - `onchain` metadata содержит address/chain/workspace/source.
+- Ограничения: verified source с внешними import’ами всё ещё требует
+  remappings/зависимостей; proxy-контракты и нестандартные конструкторы могут
+  требовать ручного workspace.
 
 ---
 

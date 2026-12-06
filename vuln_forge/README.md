@@ -19,6 +19,7 @@ python -m vuln_forge classify path/to/project
 python -m vuln_forge scan-low-level path/to/project --json
 python -m vuln_forge invariants test/centurion --archetype uniswap_v4_hook --contract MyHook
 python -m vuln_forge audit path/to/project --target 0x... --rpc-url $RPC_URL --fork-block 21000000 --ai-provider ollama --contract Vault --function withdraw
+python -m vuln_forge audit --address 0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2 --chain mainnet --rpc-url $RPC_URL --ai-provider auto
 python -m vuln_forge ai-check --prompt "Return exactly CENTURION_OK"
 python -m vuln_forge triage --platform cantina --chain Base --profit 1000 --capital 100 --loss 2000 --tvl 100000
 python -m vuln_forge workbench --path . --port 8787
@@ -40,6 +41,7 @@ python -m pytest tests/test_triage_calibrator.py tests/test_vertical_classifier.
 | `core/solguard_bridge.py` | Calls `solguard_inspect_function` over MCP and feeds the exact function slice into the AI filler. |
 | `scripts/centurion_demo.py` | CorkHook + RoundingVault end-to-end demo: mock or real Ollama, `forge [PASS]`, verdict-bearing report. |
 | `core/orchestrator.py` | Five-step closed loop: SolGuard static recon, classifier/KB, deterministic/AI protocol adapters, Forge/Halmos math properties, platform calibration. |
+| `core/onchain.py` | `--address/--chain` bridge: Rust `scan-address` Sourcify v2 / Etherscan V2 source fetch, workspace preparation, live-target fork audit. |
 | `core/math_props.py` | Real Step 4 properties (`convertToAssets(convertToShares(x)) <= x`, monotonicity, `mulDiv` no-leak) with dual `check_*`/`testFuzz_*` harness and automatic Forge fuzz fallback when Halmos is absent. |
 | `core/adapters.py` | Turns SolGuard findings + `solguard_inspect_function` into a compilable Foundry adapter under the real signature; rule-specific impact assertions, optional AI body and compile-repair. |
 | `core/triage_calibrator.py` | Immunefi v2.3 / Sherlock / Cantina / Guardian / Remedy judge rules; Code4rena is legacy (closed May 2026). ROI, dust, principal-vs-yield, OOS, private mempool and mandatory PoC gate. |

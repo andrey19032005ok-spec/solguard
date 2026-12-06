@@ -42,7 +42,9 @@ def main(argv: list[str] | None = None) -> int:
     invariants.add_argument("--json", action="store_true")
 
     audit = sub.add_parser("audit", help="run the 5-step closed-loop audit")
-    audit.add_argument("path")
+    audit.add_argument("path", nargs="?", default=".")
+    audit.add_argument("--address", default="", help="verified contract address for an on-chain audit")
+    audit.add_argument("--chain", default="mainnet", help="chain alias or id for --address (mainnet, base, arbitrum, ...)")
     audit.add_argument("--target", default="")
     audit.add_argument("--rpc-url", default="")
     audit.add_argument("--fork-block", type=int, default=0)
@@ -119,19 +121,34 @@ def main(argv: list[str] | None = None) -> int:
         _print(result, args.json)
         return 0
     if args.command == "audit":
-        result = run_closed_loop_audit(
-            args.path,
-            target=args.target,
-            rpc_url=args.rpc_url,
-            fork_block=args.fork_block,
-            iterations=args.iterations,
-            out_dir=args.out,
-            execute=not args.no_execute,
-            ai_provider=args.ai_provider,
-            ai_model=args.ai_model,
-            contract=args.contract,
-            function=args.function,
-        )
+        if args.address:
+            from vuln_forge.core.onchain import run_onchain_audit
+
+            result = run_onchain_audit(
+                args.address,
+                args.chain,
+                rpc_url=args.rpc_url,
+                fork_block=args.fork_block,
+                iterations=args.iterations,
+                execute=not args.no_execute,
+                ai_provider=args.ai_provider,
+                ai_model=args.ai_model,
+                out_dir=args.out,
+            )
+        else:
+            result = run_closed_loop_audit(
+                args.path,
+                target=args.target,
+                rpc_url=args.rpc_url,
+                fork_block=args.fork_block,
+                iterations=args.iterations,
+                out_dir=args.out,
+                execute=not args.no_execute,
+                ai_provider=args.ai_provider,
+                ai_model=args.ai_model,
+                contract=args.contract,
+                function=args.function,
+            )
         _print(result if args.json else _format_audit(result), args.json)
         return 0 if result["status"] in {"confirmed", "static_only", "inconclusive"} else 1
     if args.command == "workbench":
@@ -226,6 +243,10 @@ def _format_audit(result: dict) -> str:
         f"Centurion closed loop: {result['status']}",
         f"project: {result['project_root']}",
     ]
+    onchain = result.get("onchain")
+    if onchain:
+        lines.append(f"on-chain: {onchain.get('address')} chain={onchain.get('chain')}")
+        lines.append(f"workspace: {onchain.get('workspace')}")
     for step in result["steps"]:
         lines.append(f"  step {step['step']}: {step['name']} [{step.get('status', '?')}]")
     if result.get("confirmed"):
