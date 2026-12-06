@@ -34,7 +34,7 @@
 | Foundry | **1.10.1** (`forge` + `anvil`) |
 | Python-тестов (pytest) | **50 passed** |
 | Rust-тестов | **234 passed** |
-| CI runs | 4 успешных run + релизы `v1.0.0`/`v1.0.1`/`v1.0.2` |
+| CI runs | 5 успешных run + релизы `v1.0.0`/`v1.0.1`/`v1.0.2` |
 | Файлов в `D:\solguard` | **344** |
 
 ---
@@ -461,6 +461,8 @@ python scripts/rank_vectors.py --self-test
 | `v1.0.0` | `47183677458` (Release) | success |
 | `92d6cc4` | `47651332535` | success |
 | `v1.0.1` | `47651335675` (Release) | success |
+| `3e903db` | `47655460766` | success |
+| `v1.0.2` | `47655471339` (Release) | success |
 
 ---
 
