@@ -100,4 +100,3 @@ For the full project (all files, terminal, Git) use VS Code Tunnel:
 python scripts/phone_code.py --name solguard
 # https://vscode.dev/tunnel/solguard
 ```
-
