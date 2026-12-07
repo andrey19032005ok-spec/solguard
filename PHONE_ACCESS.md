@@ -46,6 +46,35 @@ If Quick Tunnel is blocked in your network (TLS/proxy), use one of:
 
 Never share a tunnel URL without the token.
 
+## Full project access (all files + terminal)
+
+The audit workbench is intentionally narrow. To use the **whole project** from a
+phone — all files, terminal, git, extensions — start a VS Code Tunnel:
+
+```powershell
+python scripts/phone_code.py --name solguard
+```
+
+On first run VS Code prints a GitHub device URL/code:
+
+```text
+https://github.com/login/device
+code: XXXX-XXXX
+```
+
+Log in on the phone, then open:
+
+```text
+https://vscode.dev/tunnel/solguard
+```
+
+This is the full remote VS Code: Explorer, terminal, Git, Copilot/other
+extensions, and every file in the project. The tunnel is tied to the PC and
+keeps the machine name stable across restarts.
+
+The workbench (`phone_access.py`) and VS Code Tunnel can run at the same time;
+they use different ports/tunnels.
+
 ## On-chain audit from the phone
 
 In **Audit inputs** fill:

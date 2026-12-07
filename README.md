@@ -18,7 +18,15 @@ python scripts/phone_access.py
 
 It prints a LAN URL with a required token and a QR code; add it to the phone's
 home screen. For access outside the LAN, use `--download-tunnel` (Cloudflare
-Quick Tunnel) or Tailscale. Details: [`PHONE_ACCESS.md`](PHONE_ACCESS.md).
+Quick Tunnel) or Tailscale. For the full project (all files, terminal, Git),
+use the VS Code Tunnel:
+
+```powershell
+python scripts/phone_code.py --name solguard
+# then open https://vscode.dev/tunnel/solguard
+```
+
+Details: [`PHONE_ACCESS.md`](PHONE_ACCESS.md).
 
 ## v1.0.0 field validation (Uniswap v4-core)
 

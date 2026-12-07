@@ -93,3 +93,11 @@ python scripts/phone_access.py --download-tunnel
 The script prints a tokenized LAN URL and QR code; the public mode uses
 Cloudflare Quick Tunnel with `--protocol http2`. The UI supports verified
 address + chain + RPC fields and can run the full audit from a phone.
+
+For the full project (all files, terminal, Git) use VS Code Tunnel:
+
+```powershell
+python scripts/phone_code.py --name solguard
+# https://vscode.dev/tunnel/solguard
+```
+
