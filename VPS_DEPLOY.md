@@ -50,6 +50,35 @@ python3 -m vuln_forge classify examples/demo_vulnerable.sol
 python3 -m unittest tests.test_vuln_forge -q
 ```
 
+## Sync phone changes back to the original
+
+The VPS checkout has a repo-scoped SSH deploy key and can push directly:
+
+```bash
+cd ~/workspace/solguard
+bash scripts/phone_sync.sh "phone: describe the change"
+```
+
+Then on the original PC checkout:
+
+```powershell
+cd C:\Users\andre\OneDrive\Documenten\Проект по умолчанию\solguard
+git pull --ff-only
+```
+
+If the phone push is rejected because the PC pushed first, `phone_sync.sh`
+automatically rebases on `origin/main` and retries. For risky experiments use a
+branch:
+
+```bash
+git checkout -b phone/experiment
+# edit...
+git add -A && git commit -m "phone experiment"
+git push -u origin phone/experiment
+```
+
+Then ask for review/merge instead of pushing to `main`.
+
 For on-chain audit:
 
 ```bash
