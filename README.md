@@ -26,7 +26,8 @@ python scripts/phone_code.py --name solguard
 # then open https://vscode.dev/tunnel/solguard
 ```
 
-Details: [`PHONE_ACCESS.md`](PHONE_ACCESS.md).
+Details: [`PHONE_ACCESS.md`](PHONE_ACCESS.md). For an always-on VPS setup see
+[`VPS_DEPLOY.md`](VPS_DEPLOY.md).
 
 ## v1.0.0 field validation (Uniswap v4-core)
 

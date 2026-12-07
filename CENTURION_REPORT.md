@@ -32,7 +32,7 @@
 | Symbol Grounding символов | **939** |
 | BGE-M3 индекс | **147 × 1024** (`vectors.npz`) |
 | Foundry | **1.10.1** (`forge` + `anvil`) |
-| Python-тестов (pytest) | **53 passed** |
+| Python-тестов (pytest) | **54 passed** |
 | Rust-тестов | **234 passed** |
 | CI runs | 9 успешных run + релизы `v1.0.0`–`v1.0.6` |
 | Файлов в `D:\solguard` | **344** |
@@ -421,12 +421,12 @@ POST /triage -> DOWNGRADED TO MEDIUM (Sherlock: Private Mempool Front-run)
 
 ```powershell
 python -m pytest -q
-# 53 passed
+# 54 passed
 ```
 
 Разбиение:
 
-- `tests/test_vuln_forge.py` — 28 тестов (KB, classifier, scanner, generator, closed loop, stress hardening, AI repair, Ollama auto-config, protocol adapters, math properties, on-chain workspace, workbench);
+- `tests/test_vuln_forge.py` — 29 тестов (KB, classifier, scanner, generator, closed loop, stress hardening, AI repair, Ollama auto-config, protocol adapters, math properties, on-chain workspace, workbench);
 - `tests/test_triage_calibrator.py` — 14 тестов (все 4 правила, platform presets, UI/builder);
 - `tests/test_vertical_classifier.py` — 11 тестов (10 архетипов + scan_repository).
 

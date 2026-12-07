@@ -28,7 +28,7 @@ SolGuard — локальный анализатор безопасности So
 - персистентный AI-кэш `.solguard-cache/ai.json` для verify/fix/poc;
 - precision-gate на реальных FP-паттернах (Solady Yul, OZ ReentrancyGuard/ERC721, Uniswap v4, proxy self-delegate, balance snapshot, authorized execute, mocks/ext/wake);
 - composite GitHub Action с загрузкой SARIF, checksum-проверкой релиза и `fail_on`;
-- 234 автоматических теста (Rust) и 53 pytest-теста, чистые `fmt` и `clippy`.
+- 234 автоматических теста (Rust) и 54 pytest-теста, чистые `fmt` и `clippy`.
 
 ### Ключевые цифры
 
@@ -38,7 +38,7 @@ SolGuard — локальный анализатор безопасности So
 | MCP-инструментов | 8 |
 | MCP-промптов | 3 |
 | MCP-ресурсов | 1 |
-| Тестов | 234 Rust + 53 Python (все passed) |
+| Тестов | 234 Rust + 54 Python (все passed) |
 | Файлов в проекте | 344 (синхронизированная копия `D:\solguard`) |
 | Объём проекта | 1,48 МБ |
 | Rust-код | 33 107 строк (24 464 production + 8 643 теста) |
