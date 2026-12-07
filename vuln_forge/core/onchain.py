@@ -17,7 +17,7 @@ from vuln_forge.core.execution import find_solguard_binary, run_command
 from vuln_forge.core.orchestrator import run_closed_loop_audit
 
 FORGE_STD = """// Minimal forge-std/Test.sol shim for on-chain Centurion workspaces.
-pragma solidity ^0.8.20;
+pragma solidity >=0.6.0 <0.9.0;
 
 interface Vm {
     function createSelectFork(string calldata url) external returns (uint256);
@@ -149,9 +149,8 @@ def prepare_workspace(root: str | Path) -> Path:
     if not (root / "foundry.toml").is_file():
         (root / "foundry.toml").write_text(FOUNDRY_TOML, encoding="utf-8")
     forge_std = root / "lib" / "forge-std" / "src" / "Test.sol"
-    if not forge_std.is_file():
-        forge_std.parent.mkdir(parents=True, exist_ok=True)
-        forge_std.write_text(FORGE_STD, encoding="utf-8")
+    forge_std.parent.mkdir(parents=True, exist_ok=True)
+    forge_std.write_text(FORGE_STD, encoding="utf-8")
     return root
 
 

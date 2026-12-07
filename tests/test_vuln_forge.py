@@ -261,6 +261,37 @@ class AdapterTests(unittest.TestCase):
         self.assertIn("uint256(uint160(target.owner()))", built["assertion"])
         self.assertIn(MARKER, built["template"])
 
+    def test_adapter_inherits_legacy_solidity_pragma(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "src/Legacy.sol").write_text(
+                "pragma solidity =0.6.6;\n"
+                "contract Legacy { address public owner; "
+                "function initialize(address newOwner) external { owner = newOwner; } }",
+                encoding="utf-8",
+            )
+            finding = {
+                "rule_id": "SOL-126",
+                "severity": "critical",
+                "contract": "Legacy",
+                "function": "initialize",
+                "file": "src/Legacy.sol",
+            }
+            inspection = {
+                "contract": "Legacy",
+                "function": "initialize",
+                "signature": "function initialize(address newOwner) external",
+                "file": "src/Legacy.sol",
+                "source": "function initialize(address newOwner) external { owner = newOwner; }",
+                "state_variables": {"writes": [{"name": "owner", "type": "address"}]},
+                "calls": {"external": []},
+            }
+            built = build_adapter(root, finding, inspection)
+        self.assertTrue(built["supported"], built.get("reason"))
+        self.assertIn("pragma solidity =0.6.6;", built["template"])
+        self.assertNotIn("pragma solidity ^0.8.20;", built["template"])
+
     def test_solguard_adapter_hypothesis_is_runnable(self):
         with tempfile.TemporaryDirectory() as directory:
             root = self._project(directory)

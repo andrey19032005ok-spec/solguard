@@ -119,6 +119,11 @@ def _solidity_string(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _source_pragma(source: str) -> str:
+    match = re.search(r"pragma\s+solidity\s+([^;]+);", source)
+    return match.group(1).strip() if match else "^0.8.20"
+
+
 def _call_args(params: list[tuple[str, str]], *, constructor: bool = False, token: bool = False) -> list[str] | None:
     args = []
     for param_type, name in params:
@@ -238,12 +243,12 @@ def build_adapter(
             token_after = (
                 "        token.mint(address(target), 1 ether);\n"
                 "        vm.prank(ATTACKER);\n"
-                "        token.approve(address(target), type(uint256).max);\n"
+                "        token.approve(address(target), 1 ether);\n"
             )
         else:
             token_after = (
                 "        vm.prank(VICTIM);\n"
-                "        token.approve(address(target), type(uint256).max);\n"
+                "        token.approve(address(target), 1 ether);\n"
             )
         extra_source = """
 contract MockERC20 {
@@ -395,8 +400,9 @@ contract ReentrancyProbe {
         assertion = 'assertGt(profit, 0, "rounding produced no attacker profit");'
 
     marker_line = f"        {MARKER}"
+    adapter_pragma = _source_pragma(source_text)
     template = f"""// SPDX-License-Identifier: MIT
-pragma solidity ^0.8.20;
+pragma solidity {adapter_pragma};
 
 import {{Test}} from "forge-std/Test.sol";
 import "{import_path}";
