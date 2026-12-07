@@ -41,7 +41,7 @@ fork run against the mainnet PoolManager finished `inconclusive` with **0
 confirmed** hypotheses instead of exporting a false PoC. Full write-up:
 [`FIELD_AUDIT_2026-12-03_UNISWAP_V4_CORE.md`](FIELD_AUDIT_2026-12-03_UNISWAP_V4_CORE.md).
 
-## Field results (v0.4.0 benchmark; v1.0.6 keeps the same 28 detectors)
+## Field results (v0.4.0 benchmark; v1.0.7 keeps the same 28 detectors)
 
 The 395-file benchmark below is the measured v0.4.0 baseline. The v1.0.x
 release keeps the same detector registry and adds the Centurion KB/classifier,
@@ -231,6 +231,20 @@ Sources are fetched from Sourcify v2 first (no key), then Etherscan V2 when
 to an on-chain cache workspace before the normal inheritance/Yul/AI pipeline
 runs. Optional base URL overrides for private gateways/tests:
 `SOURCIFY_BASE_URL`, `ETHERSCAN_BASE_URL`.
+
+## Attack surface
+
+```powershell
+cargo run --quiet -- surface . --format markdown
+cargo run --quiet -- surface . --contract Vault --format json
+```
+
+`surface` reuses the existing workspace semantic model instead of running
+detectors. It returns a state-mutation matrix (readers/writers, auth modifiers,
+internal write chains), external/value-flow entry points, access-control roles
+and setters without visible sanity checks. This works even when all 28
+detectors return zero findings. The same JSON is available over MCP as
+`solguard_attack_surface`.
 
 ## SolGuard Studio
 
@@ -462,11 +476,11 @@ solguard mcp --root .
 
 The MCP server uses the standard stdio transport: newline-delimited JSON-RPC
 2.0 on stdin/stdout, with diagnostics on stderr. It reports protocol
-`2024-11-05` and `serverInfo: {"name": "solguard", "version": "1.0.6"}`.
+`2024-11-05` and `serverInfo: {"name": "solguard", "version": "1.0.7"}`.
 Lifecycle methods (`initialize`, `notifications/initialized`, `ping`,
 `tools/list`, `tools/call`) are implemented without extra dependencies.
 
-Eight tools give an AI auditor compact semantic slices instead of whole files:
+Nine tools give an AI auditor compact semantic slices instead of whole files:
 
 | Tool | Returns |
 | --- | --- |
@@ -478,6 +492,7 @@ Eight tools give an AI auditor compact semantic slices instead of whole files:
 | `solguard_generate_fuzz_harness` | Generates a compilable handler/invariant pair with bounded inputs, role pranks, ghost accounting and state-token discovery; returns both sources and writes them to `test/invariants` |
 | `solguard_diff_upgrade` | Compares two files or `revision:path` specs and returns storage collisions, gap mismatches, removed authorization, new public functions and new external calls |
 | `solguard_query_kb` | Searches the 147-card Centurion KB by Symbol Grounding or BGE-M3 and optionally runs the triage judge (Immunefi/Sherlock/Cantina/Guardian/Remedy; Code4rena legacy) |
+| `solguard_attack_surface` | Builds a detector-independent attack-surface map: state mutation matrix, external/value-flow entry points, access-control roles and setters without visible sanity checks |
 
 The server also exposes MCP prompts `audit-workspace`, `prove-finding` and
 `review-pr-diff`, plus the on-demand resource `solguard://rules` containing all
@@ -552,7 +567,7 @@ server defaults to the client's working directory; add
 
 ## GitHub Action
 
-Live release: <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v1.0.6>.
+Live release: <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v1.0.7>.
 The composite action in `action.yml` downloads the matching release archive
 (verifying `SHA256SUMS`), scans the target, uploads SARIF to GitHub Code
 Scanning, and only then fails the job when findings reach `fail_on`:
@@ -599,11 +614,11 @@ threshold check.
 - `aarch64-apple-darwin`.
 
 It publishes `SHA256SUMS` plus `solguard-<version>.vsix`. The release body comes
-from `RELEASE_NOTES_<tag>.md` (for example `RELEASE_NOTES_v1.0.6.md`). The VSIX is
+from `RELEASE_NOTES_<tag>.md` (for example `RELEASE_NOTES_v1.0.7.md`). The VSIX is
 assembled by the dependency-free `package-vsix` command:
 
 ```powershell
-cargo run --quiet -- package-vsix --source editors/vscode --output solguard-1.0.6.vsix
+cargo run --quiet -- package-vsix --source editors/vscode --output solguard-1.0.7.vsix
 ```
 
 The command writes a normal ZIP/VSIX with `[Content_Types].xml`,
@@ -611,13 +626,13 @@ The command writes a normal ZIP/VSIX with `[Content_Types].xml`,
 are not required. Install it with:
 
 ```powershell
-code --install-extension solguard-1.0.6.vsix
+code --install-extension solguard-1.0.7.vsix
 ```
 
 The extension passes every VS Code workspace folder to the multi-root LSP and
 supports diagnostics, related information, preferred autofixes and
 `solguard-disable-next-line` quick fixes. It maps any LSP `edit.changes[uri]`
-into a `vscode.WorkspaceEdit` and propagates `isPreferred`. VSIX 1.0.6 is
+into a `vscode.WorkspaceEdit` and propagates `isPreferred`. VSIX 1.0.7 is
 packaged from `editors/vscode`; the 1.0.0 build was previously validated in
 VS Code 1.148.0 on a reentrancy + `tx.origin` + unchecked-call fixture:
 preferred `msg.sender`/`require(...)` edits were offered with

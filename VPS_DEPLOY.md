@@ -48,7 +48,12 @@ forge --version
 solguard --version
 python3 -m vuln_forge classify examples/demo_vulnerable.sol
 python3 -m unittest tests.test_vuln_forge -q
+solguard surface . --contract Vault --format markdown
 ```
+
+`solguard surface` (v1.0.7) builds the Stage 15.1 attack-surface map from the
+workspace semantic model: state mutation matrix, value-flow entry points and
+access-control roles. It also works when the 28 detectors return zero findings.
 
 ## Sync phone changes back to the original
 

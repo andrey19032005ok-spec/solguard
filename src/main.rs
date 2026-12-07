@@ -15,6 +15,7 @@ mod reporter;
 mod sema;
 mod server;
 mod source;
+mod surface;
 mod taint;
 mod upgrade;
 mod vsix;
@@ -39,7 +40,7 @@ use crate::engine::{ScanConfig, ScanOutput};
     bin_name = "solguard",
     version,
     about = "Semantic Solidity auditor, on-chain scanner and interactive studio",
-    after_help = "Examples:\n  solguard scan test.sol\n  solguard scan . --format json\n  solguard scan . --include-libs --include-tests\n  solguard scan . --git-diff origin/main\n  solguard scan . --ai-poc --verify-poc\n  solguard scan . --fail-on high\n  solguard scan-address 0x... --chain base\n  solguard fuzz-gen src/Vault.sol --out test/invariants\n  solguard diff-upgrade VaultV1.sol VaultV2.sol\n  solguard diff-upgrade --from main:src/Vault.sol --to HEAD:src/Vault.sol\n  solguard serve --port 8080\n  solguard mcp --root .\n  solguard init all\n  solguard package-vsix"
+    after_help = "Examples:\n  solguard scan test.sol\n  solguard scan . --format json\n  solguard scan . --include-libs --include-tests\n  solguard scan . --git-diff origin/main\n  solguard scan . --ai-poc --verify-poc\n  solguard scan . --fail-on high\n  solguard scan-address 0x... --chain base\n  solguard surface . --format json\n  solguard fuzz-gen src/Vault.sol --out test/invariants\n  solguard diff-upgrade VaultV1.sol VaultV2.sol\n  solguard diff-upgrade --from main:src/Vault.sol --to HEAD:src/Vault.sol\n  solguard serve --port 8080\n  solguard mcp --root .\n  solguard init all\n  solguard package-vsix"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -52,6 +53,8 @@ enum Command {
     Scan(ScanArgs),
     /// Fetch a verified contract from Sourcify/Etherscan and scan it
     ScanAddress(ScanAddressArgs),
+    /// Build a semantic attack-surface map (state, value flow, access control)
+    Surface(SurfaceArgs),
     /// Generate Foundry handler and invariant templates for a contract
     FuzzGen(FuzzGenArgs),
     /// Compare two contract versions for storage, gap and authorization regressions
@@ -102,6 +105,27 @@ struct ScanAddressArgs {
 
     #[command(flatten)]
     common: CommonScanArgs,
+}
+
+#[derive(Debug, Args)]
+struct SurfaceArgs {
+    /// Path to a .sol file or a project directory
+    #[arg(value_name = "PATH")]
+    path: PathBuf,
+
+    /// Only include this contract
+    #[arg(long, value_name = "NAME")]
+    contract: Option<String>,
+
+    /// Output format
+    #[arg(long, value_enum, default_value = "json")]
+    format: SurfaceFormat,
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum SurfaceFormat {
+    Json,
+    Markdown,
 }
 
 #[derive(Debug, Args)]
@@ -373,6 +397,16 @@ fn run(cli: Cli) -> Result<ExitCode> {
                 Some(target),
                 args.common.fail_on,
             )
+        }
+        Command::Surface(args) => {
+            let report = surface::analyze(&args.path, args.contract.as_deref())?;
+            match args.format {
+                SurfaceFormat::Json => {
+                    println!("{}", serde_json::to_string_pretty(&report)?);
+                }
+                SurfaceFormat::Markdown => print!("{}", surface::render_markdown(&report)),
+            }
+            Ok(ExitCode::SUCCESS)
         }
         Command::FuzzGen(args) => {
             let harness = fuzz::generate(&args.target, args.contract.as_deref(), &args.out)?;

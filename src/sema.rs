@@ -2671,7 +2671,7 @@ fn is_effectful_library_method(name: &str) -> bool {
         || normalized.starts_with("functioncall")
 }
 
-fn looks_like_auth_name(name: &str) -> bool {
+pub(crate) fn looks_like_auth_name(name: &str) -> bool {
     let normalized = name.to_ascii_lowercase();
     if normalized.contains("nonreentrant")
         || normalized.contains("initializ")

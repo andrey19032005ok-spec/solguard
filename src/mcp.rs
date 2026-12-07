@@ -27,7 +27,7 @@ use crate::taint::{TAINT_CALLDATA, TAINT_SENDER, TAINT_UNTRUSTED_RET, TAINT_VALU
 use crate::workspace::Workspace;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
-const SERVER_VERSION: &str = "1.0.6";
+const SERVER_VERSION: &str = "1.0.7";
 
 /// Runs the MCP server on stdin/stdout. `root` is the default base for
 /// relative tool paths.
@@ -222,6 +222,7 @@ fn call_tool(root: &Path, name: &str, args: &Value) -> Result<Value> {
         "solguard_generate_fuzz_harness" => tool_generate_fuzz_harness(root, args),
         "solguard_diff_upgrade" => tool_diff_upgrade(root, args),
         "solguard_query_kb" => tool_query_kb(args),
+        "solguard_attack_surface" => tool_attack_surface(root, args),
         other => bail!("unknown tool '{other}'"),
     }
 }
@@ -346,6 +347,19 @@ fn tools_list() -> Value {
                         }
                     },
                     "required": [],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solguard_attack_surface",
+                "description": "Build a compact semantic attack-surface map without relying on detector findings: state mutation matrix, external value-flow entry points, access-control roles and setters without visible sanity checks. Use it for business-logic audits and zero-finding repositories.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string", "description": "Project root or Solidity file, relative to the MCP root." },
+                        "contract": { "type": "string", "description": "Optional contract name filter." }
+                    },
+                    "required": ["path"],
                     "additionalProperties": false
                 }
             }
@@ -567,6 +581,12 @@ fn tool_scan(root: &Path, args: &Value) -> Result<Value> {
         "summary": output.summary,
         "findings": findings
     }))
+}
+
+fn tool_attack_surface(root: &Path, args: &Value) -> Result<Value> {
+    let path = resolve_path(root, arg_str(args, "path")?)?;
+    let report = crate::surface::analyze(&path, optional_str(args, "contract"))?;
+    serde_json::to_value(report).context("serialize attack surface")
 }
 
 fn tool_inspect_function(root: &Path, args: &Value) -> Result<Value> {

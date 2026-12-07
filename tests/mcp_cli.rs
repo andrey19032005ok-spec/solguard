@@ -186,7 +186,7 @@ fn mcp_lifecycle_tools_and_jsonrpc_errors() {
     let init = client.initialize();
     assert_eq!(init["result"]["protocolVersion"], "2024-11-05");
     assert_eq!(init["result"]["serverInfo"]["name"], "solguard");
-    assert_eq!(init["result"]["serverInfo"]["version"], "1.0.6");
+    assert_eq!(init["result"]["serverInfo"]["version"], "1.0.7");
     assert!(init["result"]["capabilities"]["tools"].is_object());
 
     let ping = client.request(2, "ping", json!({}));
@@ -194,7 +194,7 @@ fn mcp_lifecycle_tools_and_jsonrpc_errors() {
 
     let list = client.request(3, "tools/list", json!({}));
     let tools = list["result"]["tools"].as_array().expect("tools");
-    assert_eq!(tools.len(), 8);
+    assert_eq!(tools.len(), 9);
     for expected in [
         "solguard_scan",
         "solguard_inspect_function",
@@ -204,6 +204,7 @@ fn mcp_lifecycle_tools_and_jsonrpc_errors() {
         "solguard_generate_fuzz_harness",
         "solguard_diff_upgrade",
         "solguard_query_kb",
+        "solguard_attack_surface",
     ] {
         assert!(
             tools.iter().any(|tool| tool["name"] == expected),
@@ -557,6 +558,34 @@ fn mcp_query_kb_returns_cards_and_triage() {
     assert!(result["triage"]["verdict"]
         .as_str()
         .is_some_and(|verdict| verdict.contains("VALID")));
+}
+
+#[test]
+fn mcp_attack_surface_tool_returns_state_matrix() {
+    let mut client = McpClient::start(&fixture(), None);
+    client.initialize();
+    let surface = manifest_path("tests/fixtures/surface");
+    let (is_error, payload) = client.call_tool(
+        20,
+        "solguard_attack_surface",
+        json!({
+            "path": surface.to_str().expect("surface fixture path"),
+            "contract": "Vault"
+        }),
+    );
+    assert!(!is_error, "tool returned an error: {payload}");
+    assert_eq!(payload["schema_version"], "1.0");
+    assert_eq!(payload["contracts"][0]["name"], "Vault");
+    assert!(payload["contracts"][0]["state_variables"]
+        .as_array()
+        .expect("state variables")
+        .iter()
+        .any(|variable| variable["name"] == "owner"));
+    assert!(payload["contracts"][0]["entry_points"]
+        .as_array()
+        .expect("entry points")
+        .iter()
+        .any(|entry| entry["function"] == "deposit"));
 }
 
 #[cfg(windows)]
