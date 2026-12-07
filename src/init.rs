@@ -498,6 +498,7 @@ const OPENCODE_AGENTS: &str = r#"## SolGuard security workflow
 - Use `solguard_scan` before reading Solidity files; do not dump `lib/`, `node_modules/` or whole workspaces into context.
 - For every High/Critical finding call `solguard_inspect_function` to get the exact function, inherited modifiers, state reads/writes and taint summary.
 - Use `solguard_call_graph` for Router/Vault/Hook attack chains and `solguard_storage_layout` for upgrade/storage assumptions.
+- Use `solguard_attack_surface` for business-logic protocols or when `solguard_scan` returns zero findings; it maps state readers/writers, value-flow entry points and access-control roles without detector output.
 - Generate a Foundry PoC for each suspected High/Critical and verify it with `solguard_verify_poc` before reporting it.
 - For stateful contracts, call `solguard_generate_fuzz_harness` and add 2-3 protocol-specific invariant formulas.
 - For hooks, perps, intents, lending or RWA, call `solguard_query_kb` with the vertical and economic triage payload before reporting.
