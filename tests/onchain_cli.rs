@@ -3,12 +3,14 @@
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
 use serde_json::Value;
 
 const ADDRESS: &str = "0x0000000000000000000000000000000000000001";
+static CACHE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn serve_once(status: u16, content_type: &'static str, body: String) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock");
@@ -31,6 +33,11 @@ fn serve_once(status: u16, content_type: &'static str, body: String) -> String {
 }
 
 fn run_scan(address: &str, envs: &[(&str, &str)]) -> (Option<i32>, Value, String) {
+    let cache = std::env::temp_dir().join(format!(
+        "solguard-onchain-cache-test-{}-{}",
+        std::process::id(),
+        CACHE_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     let mut command = Command::new(env!("CARGO_BIN_EXE_solguard"));
     command
         .arg("scan-address")
@@ -39,6 +46,7 @@ fn run_scan(address: &str, envs: &[(&str, &str)]) -> (Option<i32>, Value, String
         .arg("1")
         .arg("--format")
         .arg("json")
+        .env("SOLGUARD_ONCHAIN_CACHE", cache)
         .env_remove("ETHERSCAN_API_KEY");
     for (key, value) in envs {
         command.env(key, value);
