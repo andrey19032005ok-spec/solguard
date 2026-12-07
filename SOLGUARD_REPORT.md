@@ -1,7 +1,7 @@
 # SolGuard — итоговый отчёт о разработке
 
 **Проект:** SolGuard — семантический статический анализатор Solidity  
-**Версия:** 1.0.5
+**Версия:** 1.0.6
 **Период разработки:** 27 ноября – 6 декабря 2026
 **Дата отчёта:** 6 декабря 2026
 **Статус:** Step 5, Stage 6.1–6.4, Stage 7.1–7.4, Stage 8.1–8.4, Stage 9.1–9.4, Stage 10.1–10.3, Stage 11.1–11.3, Stage 12.1–12.4, Centurion 13.1–13.5 и Stage 14.1 завершены, полевой прогон Uniswap v4-core и локальный Ollama выполнены
@@ -897,6 +897,13 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 - `prepare_workspace()` добавляет `foundry.toml` и forge-std shim; live address передаётся как target/fork target.
 - Проверка на WETH mainnet: Sourcify v2 full match, 1 файл, `inconclusive`, stress-тесты без compiler_error.
 
+### 5.47 Phone workbench
+
+- `scripts/phone_access.py`: LAN URL + QR + token; `--download-tunnel` запускает Cloudflare Quick Tunnel с `--protocol http2`.
+- Workbench: token auth (`X-Centurion-Token`/`?token=`), PWA manifest/icon, mobile CSS, verified address + chain + RPC fields.
+- `/health` и UI-shell публичны; `/audit`, `/ai/models`, `/last` требуют токен.
+- Проверено: LAN health/API 200; public tunnel `/health` 200 и `/ai/models` 200.
+
 ---
 
 ## 6. Хронология разработки
@@ -944,6 +951,7 @@ FP-разбор: 30 находок OZ (28 FP + 2 зависят от довер�
 | 06.12 | Stage 14.2 — exploit corpus | 6 vuln/safe pairs, `scripts/benchmark_centurion.py`, recall/FPR/confirmation metrics; last run 100/0/100/0 |
 | 06.12 | Stage 14.3 — property fuzzing | `math_props.py`, real roundtrip/monotonic/mulDiv properties, Halmos `check_*` + Forge `testFuzz_*` fallback; 2 fuzz tests × 256 runs passed |
 | 06.12 | Stage 14.4 — on-chain one-command | Sourcify v2 + Etherscan V2, `audit --address/--chain`, stable cache workspace, Foundry prep, WETH live fork smoke |
+| 07.12 | Phone access | tokenized workbench, PWA, mobile UI, LAN QR + Cloudflare Quick Tunnel (`--protocol http2`) |
 
 ---
 
@@ -1158,7 +1166,7 @@ git push -u origin main --tags
 
 Stage 7.4 закрыт для локальной, GitHub- и live AI-части: precision-gate, CI-зачистка 22→1, release/VSIX 0.3.0, зелёная release-матрица на 4 таргета, Code Scanning, живая проверка VS Code и Gemini live smoke выполнены. Stage 8.4 закрывает v0.4.0: self-scan main зелёный, release `v0.4.0` на 4 таргета, VSIX 0.4.0 проверен live, PR #2 подтвердил `diff_base` (1 новый SOL-115). Единственная оставшаяся high-confidence CI-находка — `SOL-122` в `PermissionedPositionManager._sweep` (намеренно оставлена как реальный пропущенный SafeERC20).
 
-v1.0.5 добавляет Stage 14.4: one-command live on-chain audit (`--address`/`--chain`), Sourcify v2, стабильный workspace и fork-проверки против deployed адреса. Полный прогон: 234 Rust + 53 Python тестов; release `v1.0.5` собирается на 4 таргета с `SHA256SUMS` и VSIX 1.0.5.
+v1.0.6 добавляет мобильный workbench (`scripts/phone_access.py`, PWA, токен, Quick Tunnel) и закрывает Stage 14.1–14.4. Полный прогон: 234 Rust + 53 Python тестов; release `v1.0.6` собирается на 4 таргета с `SHA256SUMS` и VSIX 1.0.6.
 
 ---
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 
 from vuln_forge.core.invariant_gen import generate_invariant_suite
@@ -62,10 +63,12 @@ def main(argv: list[str] | None = None) -> int:
     workbench.add_argument("--host", default="127.0.0.1")
     workbench.add_argument("--port", type=int, default=8787)
     workbench.add_argument("--target", default="")
+    workbench.add_argument("--address", default="", help="verified address for on-chain audits")
     workbench.add_argument("--rpc-url", default="")
     workbench.add_argument("--fork-block", type=int, default=0)
     workbench.add_argument("--platform", default="immunefi")
     workbench.add_argument("--chain", default="Mainnet")
+    workbench.add_argument("--token", default="", help="access token for phone/LAN access")
     workbench.add_argument("--ai-provider", default="")
     workbench.add_argument("--ai-model", default="")
 
@@ -161,6 +164,9 @@ def main(argv: list[str] | None = None) -> int:
             target_chain=args.chain,
             ai_provider=args.ai_provider,
             ai_model=args.ai_model,
+            address=args.address,
+            chain=args.chain,
+            token=args.token or os.environ.get("CENTURION_TOKEN", ""),
         )
         serve(workbench, args.host, args.port)
         return 0

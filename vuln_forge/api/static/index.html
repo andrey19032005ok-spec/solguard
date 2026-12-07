@@ -3,6 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080d14">
+  <link rel="manifest" href="/static/manifest.webmanifest">
   <title>Centurion Workbench</title>
   <style>
     :root {
@@ -53,6 +55,14 @@
     h3 { margin: 0 0 4px; font-size: 15px; }
     label { display: block; color: var(--muted); font-size: 12px; margin: 10px 0 4px; }
     .row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    @media (max-width: 720px) {
+      header { padding: 12px 14px; gap: 10px; }
+      main { padding: 14px; }
+      .row { grid-template-columns: 1fr; }
+      select, input, textarea { font-size: 16px; min-height: 42px; }
+      button { min-height: 44px; }
+      .actions { position: sticky; bottom: 0; background: var(--bg); padding: 10px 0; z-index: 3; }
+    }
     .full { width: 100%; }
     button {
       cursor: pointer; border: 1px solid var(--line); border-radius: 9px;
@@ -127,6 +137,8 @@
       <h2>Audit inputs</h2>
       <label>Target address (optional)</label>
       <input id="target" class="full" placeholder="0x…">
+      <label>Verified address for on-chain fetch (optional)</label>
+      <input id="verified" class="full" placeholder="0x… — Sourcify/Etherscan">
       <div class="row">
         <div><label>RPC URL</label><input id="rpc" placeholder="https://…"></div>
         <div><label>Fork block</label><input id="fork" type="number" min="0" value="0"></div>
@@ -209,8 +221,13 @@
 
 <script>
 const $ = (id) => document.getElementById(id);
+const query = new URLSearchParams(location.search);
+const token = query.get("token") || localStorage.getItem("centurion_token") || "";
+if (query.get("token")) localStorage.setItem("centurion_token", token);
 const api = async (path, options = {}) => {
-  const response = await fetch(path, options);
+  const headers = {...(options.headers || {})};
+  if (token) headers["X-Centurion-Token"] = token;
+  const response = await fetch(path, {...options, headers});
   const text = await response.text();
   let data;
   try { data = JSON.parse(text); } catch { data = { raw: text }; }
@@ -293,6 +310,8 @@ async function runAudit() {
       headers: {"Content-Type": "application/json"},
       body: JSON.stringify({
         target: $("target").value,
+        address: $("verified").value,
+        chain: $("chain").value,
         rpc_url: $("rpc").value,
         fork_block: Number($("fork").value || 0),
         platform: $("platform").value,

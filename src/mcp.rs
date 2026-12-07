@@ -27,7 +27,7 @@ use crate::taint::{TAINT_CALLDATA, TAINT_SENDER, TAINT_UNTRUSTED_RET, TAINT_VALU
 use crate::workspace::Workspace;
 
 const PROTOCOL_VERSION: &str = "2024-11-05";
-const SERVER_VERSION: &str = "1.0.5";
+const SERVER_VERSION: &str = "1.0.6";
 
 /// Runs the MCP server on stdin/stdout. `root` is the default base for
 /// relative tool paths.

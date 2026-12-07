@@ -1,11 +1,11 @@
 # Centurion: отчёт по четырём реализованным блокам
 
 **Проект:** SolGuard / Centurion
-**Версия:** 1.0.5
+**Версия:** 1.0.6
 **Репозиторий:** `C:\Users\andre\OneDrive\Documenten\Проект по умолчанию\solguard`
 **Синхронизированная копия:** `D:\solguard`
 **Дата отчёта:** 6 декабря 2026
-**Последний коммит:** `v1.0.5` — one-command on-chain audit
+**Последний коммит:** `v1.0.6` — телефонный workbench и Stage 14.1–14.4
 
 ---
 
@@ -835,6 +835,19 @@ step4 status=passed runner=forge-fuzz
 - Ограничения: verified source с внешними import’ами всё ещё требует
   remappings/зависимостей; proxy-контракты и нестандартные конструкторы могут
   требовать ручного workspace.
+
+### 14.5. Phone workbench и мобильный доступ
+
+- `scripts/phone_access.py` запускает workbench на `0.0.0.0`, печатает tokenized LAN URL, QR-код и при необходимости поднимает Cloudflare Quick Tunnel.
+- Workbench получил:
+  - token auth (`X-Centurion-Token` / `?token=`), `/health` и UI-shell публичны;
+  - mobile CSS, PWA manifest + icon;
+  - поля verified address / chain / RPC и on-chain audit через `run_onchain_audit`.
+- Проверено:
+  - LAN `health`/`ai/models` — 200;
+  - public tunnel `/health` — 200, `/ai/models` — 200;
+  - без токена `/ai/models` — 401.
+- Инструкция: `PHONE_ACCESS.md`; на телефоне открыть ссылку/QR и Add to Home Screen.
 
 ---
 

@@ -11,6 +11,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from vuln_forge.core.orchestrator import run_closed_loop_audit
 from vuln_forge.core.triage_calibrator import calibrate_triage
@@ -36,6 +37,9 @@ class Workbench:
         ai_context: dict[str, Any] | None = None,
         contract: str = "",
         function: str = "",
+        address: str = "",
+        chain: str = "mainnet",
+        token: str = "",
     ):
         self.project_root = Path(project_root)
         self.target = target
@@ -50,6 +54,9 @@ class Workbench:
         self.ai_context = ai_context or {}
         self.contract = contract
         self.function = function
+        self.address = address
+        self.chain = chain
+        self.token = token
         self.last_audit: dict[str, Any] | None = None
 
     def audit(self, **overrides: Any) -> dict[str, Any]:
@@ -61,6 +68,28 @@ class Workbench:
         ai_context = overrides.pop("ai_context", self.ai_context)
         contract = overrides.pop("contract", self.contract)
         function = overrides.pop("function", self.function)
+        address = overrides.pop("address", self.address)
+        chain = overrides.pop("chain", self.chain)
+        if address:
+            from vuln_forge.core.onchain import run_onchain_audit
+
+            result = run_onchain_audit(
+                address,
+                chain or "mainnet",
+                rpc_url=self.rpc_url,
+                fork_block=self.fork_block,
+                iterations=int(overrides.pop("iterations", 2)),
+                execute=bool(overrides.pop("execute", True)),
+                ai_provider=ai_provider,
+                ai_model=ai_model,
+                out_dir=self.out_dir,
+            )
+            self.last_audit = result
+            calibrated = self._enrich_triage(result, triage_inputs or {}, platform, target_chain)
+            result["calibrated"] = calibrated
+            if calibrated and result.get("poc"):
+                self._inject_verdict(result["poc"], calibrated[0]["verdict"])
+            return result
         options = {
             "target": self.target,
             "rpc_url": self.rpc_url,
@@ -181,6 +210,8 @@ class Workbench:
             "fork_block": self.fork_block,
             "platform": self.platform,
             "target_chain": self.target_chain,
+            "address": self.address,
+            "chain": self.chain,
             "ai_provider": self.ai_provider,
             "last_status": (self.last_audit or {}).get("status"),
             "confirmed": len((self.last_audit or {}).get("confirmed", [])),
@@ -206,18 +237,43 @@ def make_handler(workbench: Workbench) -> type[BaseHTTPRequestHandler]:
             self.end_headers()
             self.wfile.write(encoded)
 
+        def _path(self) -> str:
+            return urlsplit(self.path).path
+
+        def _authorized(self) -> bool:
+            if not workbench.token:
+                return True
+            query = parse_qs(urlsplit(self.path).query).get("token", [""])[0]
+            header = self.headers.get("X-Centurion-Token", "")
+            cookie = ""
+            for part in (self.headers.get("Cookie", "") or "").split(";"):
+                key, _, value = part.strip().partition("=")
+                if key == "centurion_token":
+                    cookie = value
+                    break
+            return workbench.token in {query, header, cookie}
+
+        def _require_token(self) -> bool:
+            if self._authorized():
+                return True
+            self._json(401, {"error": "access token required"})
+            return False
+
         def do_GET(self) -> None:  # noqa: N802
-            if self.path in {"/", "/index.html"}:
+            path = self._path()
+            if path in {"/", "/index.html"}:
                 index = STATIC_DIR / "index.html"
                 if index.is_file():
                     self._html(200, index.read_text(encoding="utf-8"))
                 else:
                     self._json(500, {"error": "static/index.html missing"})
                 return
-            if self.path == "/health":
-                self._json(200, {"status": "ok", "service": "centurion-workbench", **workbench.status()})
+            if path == "/health":
+                self._json(200, {"status": "ok", "service": "centurion-workbench"})
                 return
-            if self.path == "/ai/models":
+            if path in {"/ai/models", "/last"} and not self._require_token():
+                return
+            if path == "/ai/models":
                 from vuln_forge.core.ai_filler import AIConfig
 
                 config = AIConfig.from_env("auto")
@@ -235,14 +291,24 @@ def make_handler(workbench: Workbench) -> type[BaseHTTPRequestHandler]:
                     },
                 )
                 return
-            if self.path == "/last":
+            if path == "/last":
                 self._json(200, workbench.last_audit or {"status": "empty"})
                 return
-            if self.path.startswith("/static/"):
-                candidate = (STATIC_DIR / self.path.removeprefix("/static/")).resolve()
+            if path.startswith("/static/"):
+                candidate = (STATIC_DIR / path.removeprefix("/static/")).resolve()
                 if candidate.is_file() and STATIC_DIR.resolve() in candidate.parents:
                     suffix = candidate.suffix.lower()
-                    content_type = "text/css" if suffix == ".css" else "application/javascript" if suffix == ".js" else "text/plain"
+                    content_type = (
+                        "text/css"
+                        if suffix == ".css"
+                        else "application/javascript"
+                        if suffix == ".js"
+                        else "image/svg+xml"
+                        if suffix == ".svg"
+                        else "application/manifest+json"
+                        if suffix == ".webmanifest"
+                        else "text/plain"
+                    )
                     body = candidate.read_bytes()
                     self.send_response(200)
                     self.send_header("Content-Type", f"{content_type}; charset=utf-8")
@@ -253,6 +319,8 @@ def make_handler(workbench: Workbench) -> type[BaseHTTPRequestHandler]:
             self._json(404, {"error": "not found"})
 
         def do_POST(self) -> None:  # noqa: N802
+            if not self._require_token():
+                return
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(length) or b"{}")
@@ -261,18 +329,19 @@ def make_handler(workbench: Workbench) -> type[BaseHTTPRequestHandler]:
             except Exception as error:
                 self._json(400, {"error": f"invalid JSON: {error}"})
                 return
-            if self.path == "/audit":
+            path = self._path()
+            if path == "/audit":
                 overrides = {
                     key: body[key]
-                    for key in ("target", "rpc_url", "fork_block", "out_dir", "iterations", "platform", "target_chain", "triage_inputs", "ai_provider", "ai_model", "ai_context", "contract", "function")
+                    for key in ("target", "address", "chain", "rpc_url", "fork_block", "out_dir", "iterations", "platform", "target_chain", "triage_inputs", "ai_provider", "ai_model", "ai_context", "contract", "function")
                     if key in body
                 }
                 self._json(200, workbench.audit(**overrides))
                 return
-            if self.path == "/triage":
+            if path == "/triage":
                 self._json(200, workbench.triage(body))
                 return
-            if self.path == "/poc":
+            if path == "/poc":
                 result = workbench.build_poc(
                     exploit_name=body.get("exploit_name", "CenturionAttack"),
                     steps=body.get("steps"),
