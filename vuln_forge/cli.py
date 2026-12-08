@@ -56,6 +56,11 @@ def main(argv: list[str] | None = None) -> int:
     audit.add_argument("--contract", default="")
     audit.add_argument("--function", default="")
     audit.add_argument(
+        "--scope-file",
+        default=None,
+        help="strict contest scope: relative .sol paths, one per line",
+    )
+    audit.add_argument(
         "--fuzzer",
         choices=["foundry", "medusa", "auto"],
         default="auto",
@@ -167,6 +172,7 @@ def main(argv: list[str] | None = None) -> int:
                 function=args.function,
                 fuzzer=args.fuzzer,
                 judge_platform=args.judge_platform,
+                scope_file=args.scope_file,
             )
         _print(result if args.json else _format_audit(result), args.json)
         return 0 if result["status"] in {"confirmed", "static_only", "inconclusive"} else 1
@@ -278,6 +284,9 @@ def _format_audit(result: dict) -> str:
     if result.get("poc"):
         lines.append(f"PoC: {result['poc'].get('paths', {})}")
     return "\n".join(lines)
+
+
+
 
 
 if __name__ == "__main__":

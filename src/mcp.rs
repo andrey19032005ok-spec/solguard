@@ -554,6 +554,7 @@ fn tool_scan(root: &Path, args: &Value) -> Result<Value> {
         baseline: None,
         save_baseline: None,
         git_diff,
+        scope: None,
         verify_poc: false,
         only_verified_poc: false,
         fork_url: None,

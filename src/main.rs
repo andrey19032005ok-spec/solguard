@@ -12,6 +12,7 @@ mod mcp;
 mod onchain;
 mod poc_runner;
 mod reporter;
+mod scope;
 mod sema;
 mod server;
 mod source;
@@ -89,6 +90,10 @@ struct ScanArgs {
     #[arg(long, value_name = "REV")]
     git_diff: Option<String>,
 
+    /// Strict contest scope: relative .sol paths listed in this file
+    #[arg(long, value_name = "FILE")]
+    scope_file: Option<PathBuf>,
+
     #[command(flatten)]
     common: CommonScanArgs,
 }
@@ -116,6 +121,10 @@ struct SurfaceArgs {
     /// Only include this contract
     #[arg(long, value_name = "NAME")]
     contract: Option<String>,
+
+    /// Strict contest scope: relative .sol paths listed in this file
+    #[arg(long, value_name = "FILE")]
+    scope_file: Option<PathBuf>,
 
     /// Output format
     #[arg(long, value_enum, default_value = "json")]
@@ -303,6 +312,7 @@ impl CommonScanArgs {
             baseline: self.baseline.clone(),
             save_baseline: self.save_baseline.clone(),
             git_diff: None,
+            scope: None,
             verify_poc: self.verify_poc || self.only_verified_poc,
             only_verified_poc: self.only_verified_poc,
             fork_url: self.fork_url.clone(),
@@ -369,6 +379,10 @@ fn run(cli: Cli) -> Result<ExitCode> {
             let target = args.path.display().to_string();
             let mut config = args.common.config(args.include_libs, args.include_tests);
             config.git_diff = args.git_diff;
+            if let Some(scope_file) = &args.scope_file {
+                let root = config::root_for(&args.path);
+                config.scope = Some(scope::Scope::from_file(scope_file, &root)?);
+            }
             let output = engine::scan_workspace(&args.path, &config)?;
             finish(
                 output,
@@ -399,7 +413,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
             )
         }
         Command::Surface(args) => {
-            let report = surface::analyze(&args.path, args.contract.as_deref())?;
+            let scope = args
+                .scope_file
+                .as_ref()
+                .map(|scope_file| {
+                    scope::Scope::from_file(scope_file, &config::root_for(&args.path))
+                })
+                .transpose()?;
+            let report =
+                surface::analyze_with_scope(&args.path, args.contract.as_deref(), scope.as_ref())?;
             match args.format {
                 SurfaceFormat::Json => {
                     println!("{}", serde_json::to_string_pretty(&report)?);

@@ -78,13 +78,20 @@ class StaticToolsRunner:
         self.timeout = timeout
         self.binary = Path(binary) if binary else None
 
-    def run(self, project_root: str | Path) -> dict[str, Any]:
+    def run(
+        self,
+        project_root: str | Path,
+        scope_file: str | Path | None = None,
+    ) -> dict[str, Any]:
         root = Path(project_root)
         binary = self.binary or find_solguard_binary()
         if binary is None:
             return {"solguard": {"status": "skipped", "reason": "solguard binary not found"}}
+        command = [str(binary), "scan", str(root), "--profile", "audit", "--format", "json"]
+        if scope_file:
+            command.extend(["--scope-file", str(scope_file)])
         result = run_command(
-            [str(binary), "scan", str(root), "--profile", "audit", "--format", "json"],
+            command,
             root,
             self.timeout,
             max_chars=2_000_000,

@@ -209,6 +209,14 @@ pub struct Anomaly {
 
 /// Build the attack-surface map for `path` (a project root or one `.sol` file).
 pub fn analyze(path: &Path, contract_filter: Option<&str>) -> Result<SurfaceReport> {
+    analyze_with_scope(path, contract_filter, None)
+}
+
+pub fn analyze_with_scope(
+    path: &Path,
+    contract_filter: Option<&str>,
+    scope: Option<&crate::scope::Scope>,
+) -> Result<SurfaceReport> {
     let workspace = Workspace::discover(path, false, false)?;
     let root = workspace.root.clone();
     let mut contracts = Vec::new();
@@ -216,6 +224,9 @@ pub fn analyze(path: &Path, contract_filter: Option<&str>) -> Result<SurfaceRepo
     let mut files_analyzed = 0usize;
 
     for file in &workspace.report_files {
+        if scope.is_some_and(|scope| !scope.contains(file)) {
+            continue;
+        }
         let context = match workspace.context_for(file) {
             Ok(context) => context,
             Err(error) => {

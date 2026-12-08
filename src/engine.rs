@@ -33,6 +33,8 @@ pub struct ScanConfig {
     pub save_baseline: Option<PathBuf>,
     /// Only report findings that touch lines changed since this git revision.
     pub git_diff: Option<String>,
+    /// Strict contest scope; dependencies remain parsed but are not reported.
+    pub scope: Option<crate::scope::Scope>,
     /// Run `forge test` against generated/cached PoCs.
     pub verify_poc: bool,
     /// Drop findings whose PoC is not verified.
@@ -213,6 +215,10 @@ fn finalize(
             file.findings
                 .retain(|finding| diff.matches_finding(finding));
         }
+    }
+
+    if let Some(scope) = &options.config.scope {
+        scanned.retain(|file| scope.contains(&file.path));
     }
 
     let old_baseline = options

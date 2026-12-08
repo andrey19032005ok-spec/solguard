@@ -41,9 +41,11 @@ from vuln_forge.core.medusa_runner import (
 )
 from vuln_forge.core.low_level_scanner import scan_low_level_traps
 from vuln_forge.core.math_props import extract_math_targets, symbolic_source
+from vuln_forge.core.scope import Scope
 from vuln_forge.core.solguard_bridge import inspect_function
 from vuln_forge.core.surface_bridge import collect_attack_surface
 from vuln_forge.core.test_harvester import discover_fixtures, match_fixture
+from vuln_forge.core.triage_pack import build_triage_pack
 from vuln_forge.core.vertical_classifier import classify_vertical
 from vuln_forge.generators.defihacklabs_poc import AttackStep, DeFiHackLabsPoCBuilder
 
@@ -665,11 +667,13 @@ def run_closed_loop_audit(
     fuzzer: str = "auto",
     medusa_config: dict[str, Any] | None = None,
     judge_platform: str = "sherlock",
+    scope_file: str | Path | None = None,
 ) -> dict[str, Any]:
     root = Path(project_root)
     if not root.exists():
         raise FileNotFoundError(f"project root not found: {root}")
     root = root.resolve()
+    scope = Scope.from_file(scope_file, root) if scope_file else None
     tools = tools_runner or StaticToolsRunner()
     forge = forge_runner or ForgeExecutor(root)
     halmos = halmos_runner or HalmosExecutor(root)
@@ -683,9 +687,34 @@ def run_closed_loop_audit(
         fixture_error = str(error)
 
     low_report = scan_low_level_traps(root)
-    static = tools.run(root) if execute else {"solguard": {"status": "skipped"}}
+    if scope is not None:
+        low_report["findings"] = [
+            item
+            for item in low_report.get("findings", [])
+            if scope.contains(root / str(item.get("file") or ""))
+        ]
+        low_report["summary"] = {
+            "total": len(low_report["findings"]),
+            "critical": sum(
+                1 for item in low_report["findings"] if item.get("severity") == "critical"
+            ),
+            "high": sum(
+                1 for item in low_report["findings"] if item.get("severity") == "high"
+            ),
+            "medium": sum(
+                1 for item in low_report["findings"] if item.get("severity") == "medium"
+            ),
+            "by_code": {},
+        }
+    if execute:
+        try:
+            static = tools.run(root, scope_file=scope_file)
+        except TypeError:
+            static = tools.run(root)
+    else:
+        static = {"solguard": {"status": "skipped"}}
     attack_surface = (
-        collect_attack_surface(root)
+        collect_attack_surface(root, scope_file=scope_file)
         if execute
         else {"status": "skipped", "reason": "execution disabled"}
     )
@@ -1119,7 +1148,7 @@ def run_closed_loop_audit(
     else:
         status = "static_only"
 
-    return {
+    payload = {
         "project_root": str(root),
         "status": status,
         "steps": steps,
@@ -1128,6 +1157,17 @@ def run_closed_loop_audit(
         "poc": poc,
         "calibration": calibration,
     }
+    try:
+        payload["triage_pack"] = build_triage_pack(
+            payload,
+            root,
+            target_out,
+            surface=attack_surface,
+            scope=scope,
+        )
+    except Exception as error:  # noqa: BLE001 - pack generation is auxiliary
+        payload["triage_pack"] = {"status": "error", "reason": str(error)}
+    return payload
 
 
 def run_closed_loop_json(project_root: str | Path, **kwargs: Any) -> str:

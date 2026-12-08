@@ -33,3 +33,6 @@ silently ignored.
 - [Stage 19.2] [P2] `vuln_forge/core/judge_calibration.py` — impact parsing covers explicit profit/victim-loss/capital logs; non-numeric price/share anomalies rely on the `impact_verified` assertion gate.
 - [Stage 19.2] [P2] `vuln_forge/core/orchestrator.py` — submission reports are generated for adapter/DeFi PoCs; invariant-only confirmations have no standalone `CenturionAttack.t.sol` replay export yet.
 - [Stage 19.2] [P3] `vuln_forge/core/judge_calibration.py` — USD/platform thresholds are applied only when explicit USD metrics are supplied; otherwise severity uses the base hint and local wei-level economic rules.
+- [Stage 20.1] [P2] `src/scope.rs` — scope is file-level; function-level narrowing is only available through diff-audit, not a plain scan.
+- [Stage 20.1] [P2] `vuln_forge/core/triage_pack.py` — HOT_LEADS ranking is heuristic; ACCESS_MATRIX upgrade markers are text-based and do not resolve every proxy pattern.
+- [Stage 20.1] [P3] `src/scope.rs` — scope entries must exist at parse time; deleted files or paths from another branch fail the whole audit.

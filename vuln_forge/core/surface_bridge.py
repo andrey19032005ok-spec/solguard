@@ -14,6 +14,7 @@ def collect_attack_surface(
     contract: str = "",
     binary: str | Path | None = None,
     timeout: int = 180,
+    scope_file: str | Path | None = None,
 ) -> dict[str, Any]:
     """Return a compact status/report wrapper; never fail the whole audit."""
     root = Path(project_root)
@@ -23,6 +24,8 @@ def collect_attack_surface(
     command = [str(resolved), "surface", str(root), "--format", "json"]
     if contract:
         command.extend(["--contract", contract])
+    if scope_file:
+        command.extend(["--scope-file", str(scope_file)])
     result = run_command(command, root, timeout, max_chars=8_000_000)
     if result.get("timed_out"):
         return {

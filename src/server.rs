@@ -232,6 +232,7 @@ fn config_from_web(ai: Option<WebAi>) -> ScanConfig {
         baseline: None,
         save_baseline: None,
         git_diff: None,
+        scope: None,
         verify_poc: false,
         only_verified_poc: false,
         fork_url: None,
