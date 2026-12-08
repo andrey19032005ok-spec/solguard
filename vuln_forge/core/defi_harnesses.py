@@ -481,6 +481,7 @@ def run_defi_harnesses(
             "status": "confirmed" if status == "passed" else "refuted" if status == "failed" else status,
             "trace": str(result.get("trace") or "")[-8000:],
             "returncode": result.get("returncode"),
+            "source": harness.source,
         }
         if status == "passed":
             confirmed += 1

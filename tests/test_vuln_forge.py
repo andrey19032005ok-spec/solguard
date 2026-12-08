@@ -497,7 +497,12 @@ class ClosedLoopTests(unittest.TestCase):
 
     class FakeForge:
         def run_test(self, source, name):
-            return {"status": "passed", "passed": True, "trace": "[PASS] synthetic", "reason": ""}
+            return {
+                "status": "passed",
+                "passed": True,
+                "trace": "[PASS] synthetic\nprofit (wei): 1000000000000000000",
+                "reason": "",
+            }
 
     class FakeHalmos:
         def run_symbolic(self, source, name):
@@ -577,7 +582,11 @@ class ClosedLoopTests(unittest.TestCase):
             self.assertIn("vm.deal(ATTACKER, MINIMAL_CAPITAL)", source)
             self.assertIn("flashLoan", source)
             self.assertIn("assertGt(profit", source)
-            self.assertIn("-vvvv", (out / "EXPORTED_REPORT.md").read_text(encoding="utf-8"))
+            report = (out / "EXPORTED_REPORT.md").read_text(encoding="utf-8")
+            self.assertIn("-vvvv", report)
+            self.assertIn("Calibrated Severity", report)
+            self.assertIn("Proof of Concept", report)
+            self.assertIn("Mitigation", report)
 
     def test_no_execution_is_static_only_and_has_no_poc(self):
         with tempfile.TemporaryDirectory() as directory:

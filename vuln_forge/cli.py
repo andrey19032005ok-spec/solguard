@@ -61,6 +61,12 @@ def main(argv: list[str] | None = None) -> int:
         default="auto",
         help="stateful fuzzer: auto prefers Medusa, falls back to Foundry",
     )
+    audit.add_argument(
+        "--judge-platform",
+        choices=["sherlock", "c4", "cantina"],
+        default="sherlock",
+        help="contest rules used by the judge calibration gate",
+    )
     audit.add_argument("--no-execute", action="store_true")
     audit.add_argument("--json", action="store_true")
 
@@ -144,6 +150,7 @@ def main(argv: list[str] | None = None) -> int:
                 ai_model=args.ai_model,
                 out_dir=args.out,
                 fuzzer=args.fuzzer,
+                judge_platform=args.judge_platform,
             )
         else:
             result = run_closed_loop_audit(
@@ -159,6 +166,7 @@ def main(argv: list[str] | None = None) -> int:
                 contract=args.contract,
                 function=args.function,
                 fuzzer=args.fuzzer,
+                judge_platform=args.judge_platform,
             )
         _print(result if args.json else _format_audit(result), args.json)
         return 0 if result["status"] in {"confirmed", "static_only", "inconclusive"} else 1

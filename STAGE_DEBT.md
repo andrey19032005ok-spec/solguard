@@ -29,3 +29,7 @@ silently ignored.
 - [Stage 19.1] [P1] `benchmarks/realworld/` — real bug classes `ch_liquidation_debt`, `med_withdraw_queue_dos`, `low_admin_sanity` have no detector/harness coverage and are honest misses.
 - [Stage 19.1] [P2] `benchmarks/realworld/` — PoC confirmation is 85.7%; `ch_upgrade_storage_collision` is static-only and has no executable upgrade replay.
 - [Stage 19.1] [P3] `scripts/benchmark_realworld.py` — noise budget counts raw static/low-level findings on safe cases; it does not yet separate detector families or deduplicate overlaps.
+- [Stage 19.2] [P2] `vuln_forge/core/judge_calibration.py` — admin dependency is detected by source/trace patterns (`vm.prank(owner)`, `onlyOwner`, malicious-owner preconditions); indirect role checks inside internal helpers can be missed.
+- [Stage 19.2] [P2] `vuln_forge/core/judge_calibration.py` — impact parsing covers explicit profit/victim-loss/capital logs; non-numeric price/share anomalies rely on the `impact_verified` assertion gate.
+- [Stage 19.2] [P2] `vuln_forge/core/orchestrator.py` — submission reports are generated for adapter/DeFi PoCs; invariant-only confirmations have no standalone `CenturionAttack.t.sol` replay export yet.
+- [Stage 19.2] [P3] `vuln_forge/core/judge_calibration.py` — USD/platform thresholds are applied only when explicit USD metrics are supplied; otherwise severity uses the base hint and local wei-level economic rules.

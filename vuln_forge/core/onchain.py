@@ -167,6 +167,7 @@ def run_onchain_audit(
     out_dir: str | Path | None = None,
     binary: str | Path | None = None,
     fuzzer: str = "auto",
+    judge_platform: str = "sherlock",
 ) -> dict[str, Any]:
     fetched = fetch_verified(address, chain, binary=binary)
     workspace = prepare_workspace(fetched["workspace"])
@@ -181,6 +182,7 @@ def run_onchain_audit(
         ai_provider=ai_provider,
         ai_model=ai_model,
         fuzzer=fuzzer,
+        judge_platform=judge_platform,
     )
     result["onchain"] = {
         "address": fetched["address"],

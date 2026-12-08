@@ -29,6 +29,11 @@ from vuln_forge.core.ai_filler import AIConfig, AIFiller
 from vuln_forge.core.defi_harnesses import run_defi_harnesses
 from vuln_forge.core.hypothesis_engine import run_hypothesis_loop
 from vuln_forge.core.invariant_engine import run_stateful_invariants
+from vuln_forge.core.judge_calibration import (
+    calibrate_submission,
+    parse_impact,
+    render_submission_report,
+)
 from vuln_forge.core.medusa_runner import (
     MedusaConfig,
     medusa_available,
@@ -659,6 +664,7 @@ def run_closed_loop_audit(
     invariant_depth: int = 32,
     fuzzer: str = "auto",
     medusa_config: dict[str, Any] | None = None,
+    judge_platform: str = "sherlock",
 ) -> dict[str, Any]:
     root = Path(project_root)
     if not root.exists():
@@ -945,10 +951,16 @@ def run_closed_loop_audit(
     poc = None
     ai_meta: dict[str, Any] = {"provider": ai_provider, "filled": False}
     calibration: dict[str, Any] = {"passed": False, "checks": {}, "reason": "no confirmed hypothesis"}
+    judge_finding: dict[str, Any] = {}
+    target_out = Path(out_dir) if out_dir else root / "centurion_output"
     adapter_confirmed = [item for item in confirmed if item.kind == "adapter"]
+    defi_confirmed = [
+        item
+        for item in (defi_result.get("harnesses") or [])
+        if item.get("status") == "confirmed"
+    ]
     if adapter_confirmed:
         chosen = adapter_confirmed[0]
-        target_out = Path(out_dir) if out_dir else root / "centurion_output"
         if ai_config is not None:
             ai_meta = {
                 "provider": ai_config.provider,
@@ -956,12 +968,48 @@ def run_closed_loop_audit(
                 "filled": chosen.ai_filled,
             }
         poc = _write_adapter_poc(chosen, target_out, ai_meta)
-        calibration = calibrate_platform(
-            poc,
-            require_fork=bool(chosen.context.get("fork")),
+        poc["trace"] = chosen.trace
+        judge_finding = {
+            "severity": "high",
+            "description": chosen.detail,
+            "file": (chosen.context.get("inspection") or {}).get("file", ""),
+            "function": chosen.function,
+            "line": (chosen.context.get("inspection") or {}).get("line", 0),
+        }
+        for finding in (steps[0].get("solguard", {}) or {}).get("findings", []):
+            if finding.get("rule_id") == chosen.rule:
+                judge_finding = {**finding, "description": finding.get("description", chosen.detail)}
+                break
+    elif defi_confirmed:
+        chosen_defi = defi_confirmed[0]
+        poc = {
+            "source": chosen_defi.get("source", ""),
+            "trace": chosen_defi.get("trace", ""),
+            "checks": {
+                "target_resolved": True,
+                "harness_compiled": True,
+                "impact_assertion": True,
+                "trace_command": True,
+            },
+            "adapter": {
+                "kind": chosen_defi.get("kind"),
+                "contract": chosen_defi.get("contract_name"),
+                "function": ", ".join(chosen_defi.get("functions") or []),
+            },
+            "impact_verified": True,
+            "ai": ai_meta,
+        }
+        judge_finding = {
+            "severity": "high",
+            "description": chosen_defi.get("title", ""),
+            "attack_class": chosen_defi.get("attack_class", ""),
+            "function": ", ".join(chosen_defi.get("functions") or []),
+        }
+        (target_out / "CenturionAttack.t.sol").write_text(
+            str(poc["source"]), encoding="utf-8"
         )
     elif confirmed:
-        target_out = Path(out_dir) if out_dir else root / "centurion_output"
+        chosen = confirmed[0]
         builder = DeFiHackLabsPoCBuilder(
             target=target,
             rpc_url=rpc_url,
@@ -997,7 +1045,59 @@ def run_closed_loop_audit(
                 ai_meta = {"provider": ai_provider, "filled": False, "error": str(error)}
         poc = builder.build(target_out)
         poc["ai"] = ai_meta
-        calibration = calibrate_platform(poc, require_fork=bool(rpc_url))
+        poc["trace"] = chosen.trace
+    if poc is not None and not judge_finding:
+        judge_finding = {
+            "severity": "high",
+            "description": poc.get("exploit_name", "confirmed exploit"),
+        }
+    if poc is not None:
+        source = str(poc.get("source") or "")
+        if not poc.get("impact_verified"):
+            poc["impact_verified"] = bool(
+                (poc.get("checks") or {}).get("impact_assertion")
+                or re.search(r"assert(?:Gt|Ge|Lt|Le|Eq)\s*\(", source)
+            )
+        judge = calibrate_submission(
+            poc,
+            judge_finding,
+            platform=judge_platform,
+            bug_class=str(judge_finding.get("attack_class") or ""),
+            dos=str(judge_finding.get("attack_class") or "").lower() == "dos",
+        )
+        poc["judge"] = judge
+        impact = parse_impact(str(poc.get("trace") or ""), source)
+        poc["impact"] = impact
+        if judge.get("valid"):
+            path_lines = [
+                line.strip()
+                for line in str(poc.get("trace") or "").splitlines()
+                if "calldata=" in line or "call_" in line
+            ][:10]
+            if not path_lines:
+                path_lines = [str(judge_finding.get("function") or "confirmed exploit path")]
+            report = render_submission_report(
+                title=str(poc.get("exploit_name") or judge_finding.get("title") or "Centurion finding"),
+                severity=str(judge.get("calibrated_severity") or "invalid"),
+                summary=str(judge_finding.get("description") or "Confirmed by Forge execution."),
+                root_cause=(
+                    f"- **File:** `{judge_finding.get('file', 'unknown')}:{judge_finding.get('line', 0)}`\n"
+                    f"- **Function:** `{judge_finding.get('function', 'unknown')}`"
+                ),
+                attack_path=path_lines,
+                impact=impact,
+                poc_source=source,
+                command="forge test --match-contract CenturionAttack -vvvv",
+                mitigation=str(judge_finding.get("recommendation") or "Apply checks-effects-interactions, explicit accounting deltas and a reentrancy guard."),
+                judge=judge,
+            )
+            (target_out / "EXPORTED_REPORT.md").write_text(report, encoding="utf-8")
+            poc["report"] = report
+        calibration = {
+            "passed": bool(judge.get("valid")),
+            "checks": poc.get("checks", {}),
+            "judge": judge,
+        }
     steps.append(
         {
             "step": 5,
@@ -1007,9 +1107,12 @@ def run_closed_loop_audit(
         }
     )
 
-    if confirmed and calibration.get("passed"):
+    execution_confirmed = bool(confirmed) or bool(defi_confirmed) or (
+        invariant_result.get("status") == "confirmed"
+    )
+    if execution_confirmed and calibration.get("passed"):
         status = "confirmed"
-    elif confirmed:
+    elif execution_confirmed:
         status = "needs_calibration"
     elif execute:
         status = "inconclusive"
