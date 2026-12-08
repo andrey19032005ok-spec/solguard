@@ -1,0 +1,11 @@
+{
+  "id": "med_fee_on_transfer",
+  "severity": "medium",
+  "attack_class": "fee_on_transfer",
+  "expected_rules": [
+    "SOL-144"
+  ],
+  "expected_confirmed_by": "static",
+  "source_note": "Fee-on-transfer inbound credit class",
+  "loc": 36
+}

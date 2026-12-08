@@ -24,3 +24,8 @@ silently ignored.
 - [Stage 18.3] [P2] `vuln_forge/core/math_props.py` — `mint_redeem_no_arbitrage` is generated only for payable `mint`; the common ERC-4626 `mint(uint256)` path is not yet covered.
 - [Stage 18.3] [P2] `vuln_forge/core/math_props.py` — paired properties use `vm.deal` and native ETH; Halmos compatibility is not validated because the Halmos binary is absent.
 - [Stage 18.3] [P3] `vuln_forge/core/math_props.py` — pair detection is name-based and file-local; inherited/proxy pair functions are not resolved.
+- [Stage 19.1] [P1] `benchmarks/realworld/` — static recall is 100% because the corpus is intentionally class-aligned with existing detectors; this does not prove recall on unseen production code.
+- [Stage 19.1] [P1] `vuln_forge/core/invariant_engine.py` — generic solvency/no-free-money invariants produce safe-case FPs on cross-function reentrancy and liquidation/debt protocols (2/20 safe controls, 10% FPR); protocol-aware ghost accounting is required.
+- [Stage 19.1] [P1] `benchmarks/realworld/` — real bug classes `ch_liquidation_debt`, `med_withdraw_queue_dos`, `low_admin_sanity` have no detector/harness coverage and are honest misses.
+- [Stage 19.1] [P2] `benchmarks/realworld/` — PoC confirmation is 85.7%; `ch_upgrade_storage_collision` is static-only and has no executable upgrade replay.
+- [Stage 19.1] [P3] `scripts/benchmark_realworld.py` — noise budget counts raw static/low-level findings on safe cases; it does not yet separate detector families or deduplicate overlaps.

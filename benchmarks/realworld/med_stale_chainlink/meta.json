@@ -1,0 +1,11 @@
+{
+  "id": "med_stale_chainlink",
+  "severity": "medium",
+  "attack_class": "oracle_manipulation",
+  "expected_rules": [
+    "SOL-128"
+  ],
+  "expected_confirmed_by": "static",
+  "source_note": "Chainlink stale/zero answer class",
+  "loc": 33
+}

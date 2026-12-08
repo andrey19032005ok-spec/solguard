@@ -1,0 +1,11 @@
+{
+  "id": "med_eip712_replay",
+  "severity": "medium",
+  "attack_class": "signature_replay",
+  "expected_rules": [
+    "SOL-125"
+  ],
+  "expected_confirmed_by": "static",
+  "source_note": "EIP-712 / ecrecover replay class",
+  "loc": 32
+}

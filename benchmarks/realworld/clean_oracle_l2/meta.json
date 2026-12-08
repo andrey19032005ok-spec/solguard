@@ -1,0 +1,9 @@
+{
+  "id": "clean_oracle_l2",
+  "severity": "clean",
+  "attack_class": "clean_control",
+  "expected_rules": [],
+  "expected_confirmed_by": "none",
+  "source_note": "Clean L2 Chainlink consumer",
+  "loc": 42
+}

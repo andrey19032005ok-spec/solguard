@@ -1,0 +1,11 @@
+{
+  "id": "med_decimals_mismatch",
+  "severity": "medium",
+  "attack_class": "oracle_manipulation",
+  "expected_rules": [
+    "SOL-145"
+  ],
+  "expected_confirmed_by": "static",
+  "source_note": "Token decimals mismatch class",
+  "loc": 20
+}

@@ -1,0 +1,9 @@
+{
+  "id": "ch_cross_function_reentrancy",
+  "severity": "high",
+  "attack_class": "callback_bypass",
+  "expected_rules": [],
+  "expected_confirmed_by": "defi_harness",
+  "source_note": "Cross-function reentrancy class",
+  "loc": 65
+}

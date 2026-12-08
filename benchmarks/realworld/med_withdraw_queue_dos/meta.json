@@ -1,0 +1,9 @@
+{
+  "id": "med_withdraw_queue_dos",
+  "severity": "medium",
+  "attack_class": "dos",
+  "expected_rules": [],
+  "expected_confirmed_by": "none",
+  "source_note": "Withdrawal queue zero-transfer/DoS class",
+  "loc": 42
+}

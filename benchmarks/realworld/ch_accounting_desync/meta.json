@@ -1,0 +1,9 @@
+{
+  "id": "ch_accounting_desync",
+  "severity": "high",
+  "attack_class": "accounting_desync",
+  "expected_rules": [],
+  "expected_confirmed_by": "stateful_invariant",
+  "source_note": "C4/Sherlock reward-debt desync class",
+  "loc": 88
+}

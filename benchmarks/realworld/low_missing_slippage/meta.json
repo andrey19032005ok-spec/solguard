@@ -1,0 +1,11 @@
+{
+  "id": "low_missing_slippage",
+  "severity": "low",
+  "attack_class": "slippage",
+  "expected_rules": [
+    "SOL-127"
+  ],
+  "expected_confirmed_by": "static",
+  "source_note": "Missing slippage protection class",
+  "loc": 28
+}

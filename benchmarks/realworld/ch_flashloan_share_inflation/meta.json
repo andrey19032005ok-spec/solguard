@@ -1,0 +1,11 @@
+{
+  "id": "ch_flashloan_share_inflation",
+  "severity": "critical",
+  "attack_class": "flashloan_manipulation",
+  "expected_rules": [
+    "SOL-132"
+  ],
+  "expected_confirmed_by": "adapter",
+  "source_note": "ERC-4626 donation/share inflation class",
+  "loc": 86
+}

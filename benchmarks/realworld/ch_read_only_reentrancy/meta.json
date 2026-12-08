@@ -1,0 +1,9 @@
+{
+  "id": "ch_read_only_reentrancy",
+  "severity": "high",
+  "attack_class": "read_only_reentrancy",
+  "expected_rules": [],
+  "expected_confirmed_by": "defi_harness",
+  "source_note": "Read-only oracle/reentrancy class",
+  "loc": 65
+}

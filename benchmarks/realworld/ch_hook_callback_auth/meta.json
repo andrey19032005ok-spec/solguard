@@ -1,0 +1,11 @@
+{
+  "id": "ch_hook_callback_auth",
+  "severity": "critical",
+  "attack_class": "callback_bypass",
+  "expected_rules": [
+    "SOL-133"
+  ],
+  "expected_confirmed_by": "adapter",
+  "source_note": "Uniswap v4 hook caller-auth class",
+  "loc": 36
+}

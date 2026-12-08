@@ -1,0 +1,9 @@
+{
+  "id": "low_admin_sanity",
+  "severity": "low",
+  "attack_class": "access_escalation",
+  "expected_rules": [],
+  "expected_confirmed_by": "none",
+  "source_note": "Missing setter sanity checks class",
+  "loc": 17
+}

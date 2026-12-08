@@ -1,0 +1,11 @@
+{
+  "id": "ch_upgrade_storage_collision",
+  "severity": "critical",
+  "attack_class": "upgrade_storage_collision",
+  "expected_rules": [
+    "SOL-139"
+  ],
+  "expected_confirmed_by": "adapter",
+  "source_note": "Upgradeable implementation / storage-layout class",
+  "loc": 26
+}

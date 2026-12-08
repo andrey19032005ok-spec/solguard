@@ -1,0 +1,11 @@
+{
+  "id": "med_rounding_drain",
+  "severity": "medium",
+  "attack_class": "rounding_drain",
+  "expected_rules": [
+    "SOL-132"
+  ],
+  "expected_confirmed_by": "adapter",
+  "source_note": "Rounding direction/truncation class",
+  "loc": 60
+}

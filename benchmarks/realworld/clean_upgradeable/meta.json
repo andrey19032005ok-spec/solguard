@@ -1,0 +1,9 @@
+{
+  "id": "clean_upgradeable",
+  "severity": "clean",
+  "attack_class": "clean_control",
+  "expected_rules": [],
+  "expected_confirmed_by": "none",
+  "source_note": "Clean upgradeable layout control",
+  "loc": 28
+}

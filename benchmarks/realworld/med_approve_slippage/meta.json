@@ -1,0 +1,11 @@
+{
+  "id": "med_approve_slippage",
+  "severity": "medium",
+  "attack_class": "slippage",
+  "expected_rules": [
+    "SOL-146"
+  ],
+  "expected_confirmed_by": "static",
+  "source_note": "ERC-20 approve/deadline hygiene class",
+  "loc": 35
+}

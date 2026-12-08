@@ -1,0 +1,9 @@
+{
+  "id": "clean_v4_hook",
+  "severity": "clean",
+  "attack_class": "clean_control",
+  "expected_rules": [],
+  "expected_confirmed_by": "none",
+  "source_note": "Clean v4-style hook caller check",
+  "loc": 24
+}

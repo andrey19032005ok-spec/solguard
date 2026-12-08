@@ -1,0 +1,686 @@
+{
+  "ai_provider": "disabled",
+  "metrics": {
+    "cases": 20,
+    "recall": 0.8125,
+    "recall_by_severity": {
+      "critical": 1.0,
+      "high": 0.75,
+      "low": 0.5,
+      "medium": 0.8571428571428571
+    },
+    "static_recall": 1.0,
+    "poc_confirmation_rate": 0.8571428571428571,
+    "poc_by_source": {
+      "adapter": 3,
+      "defi_harness": 2,
+      "stateful_invariant": 3
+    },
+    "safe_cases": 20,
+    "safe_false_positive_rate": 0.1,
+    "safe_noise_findings": 2,
+    "safe_loc": 841,
+    "noise_budget_per_10k_loc": 23.781212841854934,
+    "execution_recall": 0.8571428571428571
+  },
+  "cases": [
+    {
+      "id": "ch_accounting_desync",
+      "severity": "high",
+      "attack_class": "accounting_desync",
+      "expected_rules": [],
+      "expected_confirmed_by": "stateful_invariant",
+      "source_note": "C4/Sherlock reward-debt desync class",
+      "loc": 88,
+      "vuln_rules": [
+        "CALL_GAS_UNBOUNDED"
+      ],
+      "vuln_status": "needs_calibration",
+      "static_hit": null,
+      "execution_hit": true,
+      "detected": true,
+      "execution_sources": {
+        "adapter": false,
+        "stateful_invariant": true,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    },
+    {
+      "id": "ch_cross_function_reentrancy",
+      "severity": "high",
+      "attack_class": "callback_bypass",
+      "expected_rules": [],
+      "expected_confirmed_by": "defi_harness",
+      "source_note": "Cross-function reentrancy class",
+      "loc": 65,
+      "vuln_rules": [
+        "CALL_GAS_UNBOUNDED",
+        "SOL-107"
+      ],
+      "vuln_status": "confirmed",
+      "static_hit": null,
+      "execution_hit": true,
+      "detected": true,
+      "execution_sources": {
+        "adapter": false,
+        "stateful_invariant": true,
+        "defi_harness": true,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "needs_calibration",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": true,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": true,
+      "noise_findings": 1
+    },
+    {
+      "id": "ch_flashloan_share_inflation",
+      "severity": "critical",
+      "attack_class": "flashloan_manipulation",
+      "expected_rules": [
+        "SOL-132"
+      ],
+      "expected_confirmed_by": "adapter",
+      "source_note": "ERC-4626 donation/share inflation class",
+      "loc": 86,
+      "vuln_rules": [
+        "SOL-122",
+        "SOL-132"
+      ],
+      "vuln_status": "needs_calibration",
+      "static_hit": true,
+      "execution_hit": true,
+      "detected": true,
+      "execution_sources": {
+        "adapter": true,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    },
+    {
+      "id": "ch_hook_callback_auth",
+      "severity": "critical",
+      "attack_class": "callback_bypass",
+      "expected_rules": [
+        "SOL-133"
+      ],
+      "expected_confirmed_by": "adapter",
+      "source_note": "Uniswap v4 hook caller-auth class",
+      "loc": 36,
+      "vuln_rules": [
+        "SOL-133"
+      ],
+      "vuln_status": "confirmed",
+      "static_hit": true,
+      "execution_hit": true,
+      "detected": true,
+      "execution_sources": {
+        "adapter": true,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    },
+    {
+      "id": "ch_liquidation_debt",
+      "severity": "high",
+      "attack_class": "liquidation_bypass",
+      "expected_rules": [],
+      "expected_confirmed_by": "none",
+      "source_note": "Liquidation/debt accounting class",
+      "loc": 42,
+      "vuln_rules": [],
+      "vuln_status": "needs_calibration",
+      "static_hit": null,
+      "execution_hit": null,
+      "detected": false,
+      "execution_sources": {
+        "adapter": false,
+        "stateful_invariant": true,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "needs_calibration",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": true,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": true,
+      "noise_findings": 1
+    },
+    {
+      "id": "ch_read_only_reentrancy",
+      "severity": "high",
+      "attack_class": "read_only_reentrancy",
+      "expected_rules": [],
+      "expected_confirmed_by": "defi_harness",
+      "source_note": "Read-only oracle/reentrancy class",
+      "loc": 65,
+      "vuln_rules": [
+        "CALL_GAS_UNBOUNDED",
+        "SOL-107"
+      ],
+      "vuln_status": "confirmed",
+      "static_hit": null,
+      "execution_hit": true,
+      "detected": true,
+      "execution_sources": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": true,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    },
+    {
+      "id": "ch_upgrade_storage_collision",
+      "severity": "critical",
+      "attack_class": "upgrade_storage_collision",
+      "expected_rules": [
+        "SOL-139"
+      ],
+      "expected_confirmed_by": "adapter",
+      "source_note": "Upgradeable implementation / storage-layout class",
+      "loc": 26,
+      "vuln_rules": [
+        "SOL-139"
+      ],
+      "vuln_status": "inconclusive",
+      "static_hit": true,
+      "execution_hit": false,
+      "detected": true,
+      "execution_sources": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    },
+    {
+      "id": "clean_erc4626",
+      "severity": "clean",
+      "attack_class": "clean_control",
+      "expected_rules": [],
+      "expected_confirmed_by": "none",
+      "source_note": "Clean ERC-4626-style vault control",
+      "loc": 36,
+      "vuln_rules": [],
+      "vuln_status": "inconclusive",
+      "static_hit": null,
+      "execution_hit": null,
+      "detected": null,
+      "execution_sources": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    },
+    {
+      "id": "clean_oracle_l2",
+      "severity": "clean",
+      "attack_class": "clean_control",
+      "expected_rules": [],
+      "expected_confirmed_by": "none",
+      "source_note": "Clean L2 Chainlink consumer",
+      "loc": 42,
+      "vuln_rules": [],
+      "vuln_status": "inconclusive",
+      "static_hit": null,
+      "execution_hit": null,
+      "detected": null,
+      "execution_sources": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    },
+    {
+      "id": "clean_upgradeable",
+      "severity": "clean",
+      "attack_class": "clean_control",
+      "expected_rules": [],
+      "expected_confirmed_by": "none",
+      "source_note": "Clean upgradeable layout control",
+      "loc": 28,
+      "vuln_rules": [
+        "SOL-139"
+      ],
+      "vuln_status": "inconclusive",
+      "static_hit": null,
+      "execution_hit": null,
+      "detected": null,
+      "execution_sources": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    },
+    {
+      "id": "clean_v4_hook",
+      "severity": "clean",
+      "attack_class": "clean_control",
+      "expected_rules": [],
+      "expected_confirmed_by": "none",
+      "source_note": "Clean v4-style hook caller check",
+      "loc": 24,
+      "vuln_rules": [],
+      "vuln_status": "inconclusive",
+      "static_hit": null,
+      "execution_hit": null,
+      "detected": null,
+      "execution_sources": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    },
+    {
+      "id": "low_admin_sanity",
+      "severity": "low",
+      "attack_class": "access_escalation",
+      "expected_rules": [],
+      "expected_confirmed_by": "none",
+      "source_note": "Missing setter sanity checks class",
+      "loc": 17,
+      "vuln_rules": [],
+      "vuln_status": "inconclusive",
+      "static_hit": null,
+      "execution_hit": null,
+      "detected": false,
+      "execution_sources": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    },
+    {
+      "id": "low_missing_slippage",
+      "severity": "low",
+      "attack_class": "slippage",
+      "expected_rules": [
+        "SOL-127"
+      ],
+      "expected_confirmed_by": "static",
+      "source_note": "Missing slippage protection class",
+      "loc": 28,
+      "vuln_rules": [
+        "SOL-127"
+      ],
+      "vuln_status": "inconclusive",
+      "static_hit": true,
+      "execution_hit": null,
+      "detected": true,
+      "execution_sources": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    },
+    {
+      "id": "med_approve_slippage",
+      "severity": "medium",
+      "attack_class": "slippage",
+      "expected_rules": [
+        "SOL-146"
+      ],
+      "expected_confirmed_by": "static",
+      "source_note": "ERC-20 approve/deadline hygiene class",
+      "loc": 35,
+      "vuln_rules": [
+        "SOL-127",
+        "SOL-146"
+      ],
+      "vuln_status": "inconclusive",
+      "static_hit": true,
+      "execution_hit": null,
+      "detected": true,
+      "execution_sources": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    },
+    {
+      "id": "med_decimals_mismatch",
+      "severity": "medium",
+      "attack_class": "oracle_manipulation",
+      "expected_rules": [
+        "SOL-145"
+      ],
+      "expected_confirmed_by": "static",
+      "source_note": "Token decimals mismatch class",
+      "loc": 20,
+      "vuln_rules": [
+        "SOL-145"
+      ],
+      "vuln_status": "inconclusive",
+      "static_hit": true,
+      "execution_hit": null,
+      "detected": true,
+      "execution_sources": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    },
+    {
+      "id": "med_eip712_replay",
+      "severity": "medium",
+      "attack_class": "signature_replay",
+      "expected_rules": [
+        "SOL-125"
+      ],
+      "expected_confirmed_by": "static",
+      "source_note": "EIP-712 / ecrecover replay class",
+      "loc": 32,
+      "vuln_rules": [
+        "SOL-125",
+        "SOL-148"
+      ],
+      "vuln_status": "inconclusive",
+      "static_hit": true,
+      "execution_hit": null,
+      "detected": true,
+      "execution_sources": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    },
+    {
+      "id": "med_fee_on_transfer",
+      "severity": "medium",
+      "attack_class": "fee_on_transfer",
+      "expected_rules": [
+        "SOL-144"
+      ],
+      "expected_confirmed_by": "static",
+      "source_note": "Fee-on-transfer inbound credit class",
+      "loc": 36,
+      "vuln_rules": [
+        "SOL-122",
+        "SOL-129",
+        "SOL-144"
+      ],
+      "vuln_status": "inconclusive",
+      "static_hit": true,
+      "execution_hit": null,
+      "detected": true,
+      "execution_sources": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    },
+    {
+      "id": "med_rounding_drain",
+      "severity": "medium",
+      "attack_class": "rounding_drain",
+      "expected_rules": [
+        "SOL-132"
+      ],
+      "expected_confirmed_by": "adapter",
+      "source_note": "Rounding direction/truncation class",
+      "loc": 60,
+      "vuln_rules": [
+        "SOL-132"
+      ],
+      "vuln_status": "confirmed",
+      "static_hit": true,
+      "execution_hit": true,
+      "detected": true,
+      "execution_sources": {
+        "adapter": true,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    },
+    {
+      "id": "med_stale_chainlink",
+      "severity": "medium",
+      "attack_class": "oracle_manipulation",
+      "expected_rules": [
+        "SOL-128"
+      ],
+      "expected_confirmed_by": "static",
+      "source_note": "Chainlink stale/zero answer class",
+      "loc": 33,
+      "vuln_rules": [
+        "SOL-128"
+      ],
+      "vuln_status": "inconclusive",
+      "static_hit": true,
+      "execution_hit": null,
+      "detected": true,
+      "execution_sources": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    },
+    {
+      "id": "med_withdraw_queue_dos",
+      "severity": "medium",
+      "attack_class": "dos",
+      "expected_rules": [],
+      "expected_confirmed_by": "none",
+      "source_note": "Withdrawal queue zero-transfer/DoS class",
+      "loc": 42,
+      "vuln_rules": [
+        "CALL_GAS_UNBOUNDED",
+        "SOL-107"
+      ],
+      "vuln_status": "inconclusive",
+      "static_hit": null,
+      "execution_hit": null,
+      "detected": false,
+      "execution_sources": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_rules": [],
+      "safe_status": "inconclusive",
+      "safe_execution": {
+        "adapter": false,
+        "stateful_invariant": false,
+        "defi_harness": false,
+        "ai_hypothesis": false
+      },
+      "safe_false_positive": false,
+      "noise_findings": 0
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "id": "clean_erc4626",
+  "severity": "clean",
+  "attack_class": "clean_control",
+  "expected_rules": [],
+  "expected_confirmed_by": "none",
+  "source_note": "Clean ERC-4626-style vault control",
+  "loc": 36
+}
