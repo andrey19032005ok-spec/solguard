@@ -9,8 +9,10 @@ mod delegate_storage;
 mod divide_before_multiply;
 mod donation_attack;
 mod eip7702;
+mod erc20_approve_deadline;
 mod erc4626_inflation;
 mod fee_on_transfer;
+mod fee_on_transfer_inbound;
 mod missing_slippage;
 mod msg_value_loop;
 mod permit_deadline;
@@ -19,6 +21,8 @@ mod reentrancy;
 mod rounding_direction;
 mod stale_oracle;
 mod storage_collision_upgradeable;
+mod token_decimals_mismatch;
+mod token_utils;
 mod transient_storage;
 mod tx_origin;
 mod unchecked_call;
@@ -40,8 +44,10 @@ pub use delegate_storage::DelegateStorageDetector;
 pub use divide_before_multiply::DivideBeforeMultiplyDetector;
 pub use donation_attack::DonationAttackDetector;
 pub use eip7702::Eip7702BrokenEoaAssumptionDetector;
+pub use erc20_approve_deadline::Erc20ApproveDeadlineDetector;
 pub use erc4626_inflation::Erc4626InflationDetector;
 pub use fee_on_transfer::FeeOnTransferDetector;
+pub use fee_on_transfer_inbound::FeeOnTransferInboundDetector;
 pub use missing_slippage::MissingSlippageDetector;
 pub use msg_value_loop::MsgValueInLoopDetector;
 pub use permit_deadline::UnsafePermitOrInfiniteDeadlineDetector;
@@ -50,6 +56,7 @@ pub use reentrancy::ReentrancyDetector;
 pub use rounding_direction::WrongRoundingDirectionDetector;
 pub use stale_oracle::StaleOraclePriceDetector;
 pub use storage_collision_upgradeable::StorageCollisionUpgradeableDetector;
+pub use token_decimals_mismatch::TokenDecimalsMismatchDetector;
 pub use transient_storage::TransientStorageNotClearedDetector;
 pub use tx_origin::TxOriginDetector;
 pub use unchecked_call::UncheckedCallDetector;
@@ -94,5 +101,8 @@ pub fn default_detectors() -> Vec<Box<dyn Detector>> {
         Box::new(WrongRoundingDirectionDetector),
         Box::new(DecimalScalingDetector),
         Box::new(ZeroTruncationDetector),
+        Box::new(FeeOnTransferInboundDetector),
+        Box::new(TokenDecimalsMismatchDetector),
+        Box::new(Erc20ApproveDeadlineDetector),
     ]
 }
