@@ -18,8 +18,9 @@ use std::sync::Arc;
 use solang_parser::pt::{
     Base, CatchClause, CodeLocation, Comment, ContractPart, ContractTy, Expression,
     FunctionAttribute, FunctionDefinition, FunctionTy, Identifier, Loc, Mutability, Parameter,
-    SourceUnit, SourceUnitPart, Statement, Type, UsingList, VariableAttribute, VariableDefinition,
-    Visibility, YulBlock, YulExpression, YulFunctionCall, YulStatement, YulSwitchOptions,
+    SourceUnit, SourceUnitPart, Statement, StorageLocation, Type, UsingList, VariableAttribute,
+    VariableDefinition, Visibility, YulBlock, YulExpression, YulFunctionCall, YulStatement,
+    YulSwitchOptions,
 };
 
 use crate::ast;
@@ -528,6 +529,9 @@ pub struct InheritedFunction {
 pub struct ExternalCallEnvironment {
     pub libraries: HashSet<String>,
     pub using_methods: HashMap<String, bool>,
+    /// Library functions whose first parameter is a storage pointer and that
+    /// are not `view`/`pure`. Calls to these mutate the pointed-to state.
+    pub storage_methods: HashSet<String>,
     /// Functions declared `view` or `pure` anywhere in the parsed workspace.
     pub read_only_methods: HashSet<String>,
 }
@@ -537,6 +541,7 @@ impl ExternalCallEnvironment {
         let mut library_functions = HashMap::<String, Vec<String>>::new();
         let mut using_directives = Vec::<UsingList>::new();
         let mut read_only_methods = HashSet::new();
+        let mut storage_methods = HashSet::new();
 
         for unit in units {
             for part in &unit.0 {
@@ -544,16 +549,34 @@ impl ExternalCallEnvironment {
                     SourceUnitPart::ContractDefinition(contract) => {
                         if matches!(contract.ty, ContractTy::Library(_)) {
                             if let Some(name) = &contract.name {
-                                let functions = contract
-                                    .parts
-                                    .iter()
-                                    .filter_map(|part| match part {
-                                        ContractPart::FunctionDefinition(function) => {
-                                            function.name.as_ref().map(|name| name.name.clone())
-                                        }
-                                        _ => None,
-                                    })
-                                    .collect::<Vec<_>>();
+                                let mut functions = Vec::new();
+                                for part in &contract.parts {
+                                    let ContractPart::FunctionDefinition(function) = part else {
+                                        continue;
+                                    };
+                                    let Some(function_name) = &function.name else {
+                                        continue;
+                                    };
+                                    functions.push(function_name.name.clone());
+                                    let first_is_storage = function
+                                        .params
+                                        .first()
+                                        .and_then(|(_, parameter)| parameter.as_ref())
+                                        .is_some_and(|parameter| {
+                                            matches!(
+                                                parameter.storage,
+                                                Some(StorageLocation::Storage(_))
+                                            )
+                                        });
+                                    if first_is_storage
+                                        && !matches!(
+                                            function_mutability(function),
+                                            StateMutability::View | StateMutability::Pure
+                                        )
+                                    {
+                                        storage_methods.insert(function_name.name.clone());
+                                    }
+                                }
                                 library_functions.insert(name.name.clone(), functions);
                             }
                         }
@@ -597,6 +620,7 @@ impl ExternalCallEnvironment {
         let mut environment = Self {
             libraries: library_functions.keys().cloned().collect(),
             using_methods: HashMap::new(),
+            storage_methods,
             read_only_methods,
         };
 
@@ -633,6 +657,7 @@ impl ExternalCallEnvironment {
 
     fn merge(&mut self, other: Self) {
         self.libraries.extend(other.libraries);
+        self.storage_methods.extend(other.storage_methods);
         self.read_only_methods.extend(other.read_only_methods);
         for (method, effectful) in other.using_methods {
             self.using_methods
@@ -727,6 +752,7 @@ impl AnalysisContext {
         context.collect_declarations(&inherited);
         context.attach_cross_contract_calls();
         context.analyze_function_bodies();
+        context.attribute_storage_pointer_writes();
         if context.workspace_index.is_none() {
             context.compute_local_taint_summaries();
         }
@@ -987,6 +1013,181 @@ impl AnalysisContext {
         for (function, indexed) in self.functions.iter_mut().zip(local.indexed_functions) {
             function.taint_summary = indexed.taint_summary;
         }
+    }
+
+    /// Adds writes performed through `storage` locals and library calls that
+    /// take a storage pointer (e.g. `Pool.initialize(_getPool(id), ...)`).
+    fn attribute_storage_pointer_writes(&mut self) {
+        let discovered = self.storage_pointer_writes();
+        for (index, writes) in discovered {
+            let Some(function) = self.functions.get_mut(index) else {
+                continue;
+            };
+            for (name, loc) in writes {
+                function.writes_state.insert(name.clone());
+                function.state_writes.push(StateAccess { name, loc });
+            }
+            function.state_writes.sort_by_key(|access| {
+                source::loc_span(access.loc)
+                    .map(|(start, _)| start)
+                    .unwrap_or(usize::MAX)
+            });
+            function.state_writes.dedup_by(|left, right| {
+                left.name == right.name && source::loc_span(left.loc) == source::loc_span(right.loc)
+            });
+        }
+    }
+
+    fn state_names_for(&self, contract: Option<usize>) -> HashSet<String> {
+        self.state_variables
+            .iter()
+            .filter(|variable| Some(variable.contract_index) == contract)
+            .map(|variable| variable.name.clone())
+            .collect()
+    }
+
+    fn storage_pointer_writes(&self) -> HashMap<usize, Vec<(String, Loc)>> {
+        let mut returning = HashMap::<(Option<usize>, String, usize), String>::new();
+        for function in &self.functions {
+            let Some(body) = function.body() else {
+                continue;
+            };
+            let returns_storage = function.definition.returns.iter().any(|(_, parameter)| {
+                parameter.as_ref().is_some_and(|parameter| {
+                    matches!(parameter.storage, Some(StorageLocation::Storage(_)))
+                })
+            });
+            if !returns_storage {
+                continue;
+            }
+            let state_names = self.state_names_for(function.contract_index);
+            let mut found = None;
+            ast::for_each_statement(body, &mut |statement| {
+                if let Statement::Return(_, Some(expression)) = statement {
+                    if let Some(name) = storage_root(
+                        expression,
+                        &HashMap::new(),
+                        &state_names,
+                        &HashMap::new(),
+                        function.contract_index,
+                    ) {
+                        found = Some(name);
+                    }
+                }
+            });
+            if let Some(name) = found {
+                returning.insert(
+                    (
+                        function.contract_index,
+                        function.name.clone(),
+                        function.params.len(),
+                    ),
+                    name,
+                );
+            }
+        }
+
+        let mut storage_parameters = HashMap::<(Option<usize>, String, usize), Vec<usize>>::new();
+        for function in &self.functions {
+            if function.is_view_or_pure() {
+                continue;
+            }
+            let indices = function
+                .definition
+                .params
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (_, parameter))| {
+                    parameter
+                        .as_ref()
+                        .is_some_and(|parameter| {
+                            matches!(parameter.storage, Some(StorageLocation::Storage(_)))
+                        })
+                        .then_some(index)
+                })
+                .collect::<Vec<_>>();
+            if !indices.is_empty() {
+                storage_parameters.insert(
+                    (
+                        function.contract_index,
+                        function.name.clone(),
+                        function.params.len(),
+                    ),
+                    indices,
+                );
+            }
+        }
+
+        let mut result = HashMap::new();
+        for (index, function) in self.functions.iter().enumerate() {
+            if function.is_view_or_pure() {
+                continue;
+            }
+            let Some(body) = function.body() else {
+                continue;
+            };
+            let state_names = self.state_names_for(function.contract_index);
+            if state_names.is_empty() {
+                continue;
+            }
+            let mut aliases = HashMap::<String, String>::new();
+            // Two passes resolve storage aliases that point at other aliases.
+            for _ in 0..2 {
+                ast::for_each_statement(body, &mut |statement| match statement {
+                    Statement::VariableDefinition(_, declaration, Some(initializer)) => {
+                        if matches!(declaration.storage, Some(StorageLocation::Storage(_))) {
+                            if let Some(name) =
+                                declaration.name.as_ref().map(|name| name.name.clone())
+                            {
+                                if let Some(root) = storage_root(
+                                    initializer,
+                                    &aliases,
+                                    &state_names,
+                                    &returning,
+                                    function.contract_index,
+                                ) {
+                                    aliases.insert(name, root);
+                                }
+                            }
+                        }
+                    }
+                    Statement::Expression(_, Expression::Assign(_, left, right)) => {
+                        if let Expression::Variable(identifier) = left.as_ref() {
+                            if let Some(root) = storage_root(
+                                right,
+                                &aliases,
+                                &state_names,
+                                &returning,
+                                function.contract_index,
+                            ) {
+                                aliases.insert(identifier.name.clone(), root);
+                            }
+                        }
+                    }
+                    _ => {}
+                });
+            }
+
+            let mut writes = Vec::new();
+            ast::for_each_statement(body, &mut |statement| {
+                ast::for_each_statement_expression(statement, &mut |expression| {
+                    collect_storage_writes(
+                        expression,
+                        &aliases,
+                        &state_names,
+                        &returning,
+                        function.contract_index,
+                        &self.external_env,
+                        &storage_parameters,
+                        &mut writes,
+                    );
+                });
+            });
+            if !writes.is_empty() {
+                result.insert(index, writes);
+            }
+        }
+        result
     }
 
     fn analyze_function_bodies(&mut self) {
@@ -2669,6 +2870,147 @@ fn is_known_read_only_method(name: &str) -> bool {
             | "previewredeem"
             | "asset"
     )
+}
+
+fn storage_root(
+    expression: &Expression,
+    aliases: &HashMap<String, String>,
+    state_names: &HashSet<String>,
+    returning: &HashMap<(Option<usize>, String, usize), String>,
+    contract: Option<usize>,
+) -> Option<String> {
+    match expression {
+        Expression::Variable(identifier) => aliases.get(&identifier.name).cloned().or_else(|| {
+            state_names
+                .contains(&identifier.name)
+                .then(|| identifier.name.clone())
+        }),
+        Expression::Parenthesis(_, inner) => {
+            storage_root(inner, aliases, state_names, returning, contract)
+        }
+        Expression::ArraySubscript(_, base, _)
+        | Expression::ArraySlice(_, base, _, _)
+        | Expression::MemberAccess(_, base, _) => {
+            storage_root(base, aliases, state_names, returning, contract)
+        }
+        Expression::FunctionCall(_, callee, args) => {
+            let Expression::Variable(identifier) = callee.as_ref() else {
+                return None;
+            };
+            returning
+                .get(&(contract, identifier.name.clone(), args.len()))
+                .cloned()
+        }
+        _ => None,
+    }
+}
+
+fn storage_instance_root(
+    expression: &Expression,
+    aliases: &HashMap<String, String>,
+    state_names: &HashSet<String>,
+    returning: &HashMap<(Option<usize>, String, usize), String>,
+    contract: Option<usize>,
+) -> Option<String> {
+    if let Expression::Variable(identifier) = expression {
+        // A plain state-variable receiver is a contract instance; only an
+        // explicit storage alias is a pointer into another state variable.
+        return aliases.get(&identifier.name).cloned();
+    }
+    storage_root(expression, aliases, state_names, returning, contract)
+}
+
+#[allow(clippy::too_many_arguments)] // explicit storage-walk context
+fn collect_storage_writes(
+    expression: &Expression,
+    aliases: &HashMap<String, String>,
+    state_names: &HashSet<String>,
+    returning: &HashMap<(Option<usize>, String, usize), String>,
+    contract: Option<usize>,
+    environment: &ExternalCallEnvironment,
+    storage_parameters: &HashMap<(Option<usize>, String, usize), Vec<usize>>,
+    writes: &mut Vec<(String, Loc)>,
+) {
+    match expression {
+        Expression::Assign(_, left, _)
+        | Expression::AssignOr(_, left, _)
+        | Expression::AssignAnd(_, left, _)
+        | Expression::AssignXor(_, left, _)
+        | Expression::AssignShiftLeft(_, left, _)
+        | Expression::AssignShiftRight(_, left, _)
+        | Expression::AssignAdd(_, left, _)
+        | Expression::AssignSubtract(_, left, _)
+        | Expression::AssignMultiply(_, left, _)
+        | Expression::AssignDivide(_, left, _)
+        | Expression::AssignModulo(_, left, _) => {
+            if let Some(name) = storage_root(left, aliases, state_names, returning, contract) {
+                writes.push((name, expression.loc()));
+            }
+        }
+        Expression::Delete(_, inner)
+        | Expression::PreIncrement(_, inner)
+        | Expression::PreDecrement(_, inner)
+        | Expression::PostIncrement(_, inner)
+        | Expression::PostDecrement(_, inner) => {
+            if let Some(name) = storage_root(inner, aliases, state_names, returning, contract) {
+                writes.push((name, expression.loc()));
+            }
+        }
+        Expression::FunctionCall(_, callee, args) => {
+            if let Expression::Variable(identifier) = callee.as_ref() {
+                if let Some(indices) =
+                    storage_parameters.get(&(contract, identifier.name.clone(), args.len()))
+                {
+                    for index in indices {
+                        if let Some(argument) = args.get(*index) {
+                            if let Some(name) =
+                                storage_root(argument, aliases, state_names, returning, contract)
+                            {
+                                writes.push((name, expression.loc()));
+                            }
+                        }
+                    }
+                }
+            }
+            if let Expression::MemberAccess(_, base, member) = callee.as_ref() {
+                if environment.storage_methods.contains(member.name.as_str()) {
+                    if let Expression::Variable(identifier) = base.as_ref() {
+                        if environment.libraries.contains(&identifier.name) {
+                            if let Some(first) = args.first() {
+                                if let Some(name) =
+                                    storage_root(first, aliases, state_names, returning, contract)
+                                {
+                                    writes.push((name, expression.loc()));
+                                }
+                            }
+                        } else if let Some(name) =
+                            storage_instance_root(base, aliases, state_names, returning, contract)
+                        {
+                            writes.push((name, expression.loc()));
+                        }
+                    } else if let Some(name) =
+                        storage_instance_root(base, aliases, state_names, returning, contract)
+                    {
+                        writes.push((name, expression.loc()));
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+
+    ast::for_each_expr_child(expression, &mut |child| {
+        collect_storage_writes(
+            child,
+            aliases,
+            state_names,
+            returning,
+            contract,
+            environment,
+            storage_parameters,
+            writes,
+        );
+    });
 }
 
 fn is_effectful_library_method(name: &str) -> bool {

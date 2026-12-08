@@ -769,11 +769,12 @@ fn build_inheritance(
             .iter()
             .filter_map(|variable| variable.name.as_ref().map(|name| name.name.clone()))
             .collect::<HashSet<_>>();
-        let mut function_signatures = declaration
+        let function_signatures = declaration
             .functions
             .iter()
             .map(function_signature)
             .collect::<HashSet<_>>();
+        let mut inherited_slots = HashMap::<(String, usize), usize>::new();
 
         let mut bundle = InheritedContract::default();
         for ancestor in ancestors {
@@ -790,12 +791,24 @@ fn build_inheritance(
                 if function.ty == solang_parser::pt::FunctionTy::Constructor {
                     continue;
                 }
-                if function_signatures.insert(function_signature(function)) {
-                    bundle.functions.push(InheritedFunction {
-                        definition: function.clone(),
-                        origin_contract: ancestor_decl.name.clone(),
-                    });
+                // Interfaces often declare the same function before the
+                // concrete base implementation is visited. Keep the concrete
+                // body so inherited writers and modifiers are visible.
+                if function.body.is_none() {
+                    continue;
                 }
+                let signature = function_signature(function);
+                if function_signatures.contains(&signature)
+                    || inherited_slots.contains_key(&signature)
+                {
+                    continue;
+                }
+                let slot = bundle.functions.len();
+                bundle.functions.push(InheritedFunction {
+                    definition: function.clone(),
+                    origin_contract: ancestor_decl.name.clone(),
+                });
+                inherited_slots.insert(signature, slot);
             }
         }
 
@@ -1551,6 +1564,57 @@ mod tests {
             "using-for library call must be internal: {:?}",
             read.external_calls
         );
+    }
+
+    #[test]
+    fn inherited_concrete_function_replaces_interface_stub() {
+        let root = temp_dir("inherited-concrete");
+        fs::create_dir_all(root.join("src")).expect("src");
+        fs::write(
+            root.join("foundry.toml"),
+            "[profile.default]\nsrc = \"src\"\nlibs = []\n",
+        )
+        .expect("foundry.toml");
+        fs::write(
+            root.join("src/Child.sol"),
+            r#"
+                pragma solidity ^0.8.20;
+                interface I {
+                    function setValue(uint256 value) external;
+                }
+                abstract contract Base {
+                    uint256 public value;
+                    function setValue(uint256 next) external virtual {
+                        value = next;
+                    }
+                }
+                contract Child is I, Base {}
+            "#,
+        )
+        .expect("source");
+
+        let workspace = Workspace::discover(&root, false, false).expect("workspace");
+        let context = workspace
+            .context_for(&root.join("src/Child.sol"))
+            .expect("context");
+        let child_index = context
+            .contracts
+            .iter()
+            .position(|contract| contract.name == "Child")
+            .expect("Child contract");
+        let setter = context
+            .functions
+            .iter()
+            .find(|function| {
+                function.name == "setValue" && function.contract_index == Some(child_index)
+            })
+            .expect("Child.setValue exists");
+        assert!(setter.inherited);
+        assert!(
+            setter.body().is_some(),
+            "concrete body must win over interface"
+        );
+        assert!(setter.writes_state.contains("value"));
     }
 
     #[test]

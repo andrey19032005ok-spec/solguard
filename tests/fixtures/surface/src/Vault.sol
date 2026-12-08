@@ -8,8 +8,19 @@ interface IToken {
     function balanceOf(address account) external view returns (uint256);
 }
 
+library PoolLib {
+    struct State {
+        uint256 value;
+    }
+
+    function set(State storage self, uint256 value) internal {
+        self.value = value;
+    }
+}
+
 contract Vault is Base {
     mapping(address => uint256) public balances;
+    mapping(uint256 => PoolLib.State) internal pools;
     IToken public token;
     uint256 public total;
     uint256 internal syncedFee;
@@ -21,6 +32,10 @@ contract Vault is Base {
     }
 
     modifier initializer() {
+        _;
+    }
+
+    modifier onlyWhenUnlocked() {
         _;
     }
 
@@ -55,11 +70,15 @@ contract Vault is Base {
         _syncFee();
     }
 
-    function deposit(uint256 amount) external payable {
+    function deposit(uint256 amount) external payable onlyWhenUnlocked {
         balances[msg.sender] += amount;
         total += amount;
         _syncFee();
         require(token.transfer(address(this), amount), "transfer failed");
+    }
+
+    function mint(uint256 amount) external {
+        total += amount;
     }
 
     function withdraw(address payable to, uint256 amount) external {
@@ -71,5 +90,26 @@ contract Vault is Base {
 
     function readTotal() external view returns (uint256) {
         return total + fee;
+    }
+
+    function _getPool(uint256 id) internal view returns (PoolLib.State storage) {
+        return pools[id];
+    }
+
+    function writePool(uint256 id, uint256 value) external {
+        PoolLib.set(_getPool(id), value);
+    }
+
+    function writePoolAlias(uint256 id, uint256 value) external {
+        PoolLib.State storage pool = _getPool(id);
+        PoolLib.set(pool, value);
+    }
+
+    function _setPool(PoolLib.State storage pool, uint256 value) internal {
+        PoolLib.set(pool, value);
+    }
+
+    function writePoolHelper(uint256 id, uint256 value) external {
+        _setPool(_getPool(id), value);
     }
 }

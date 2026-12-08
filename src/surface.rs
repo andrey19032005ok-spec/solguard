@@ -5,7 +5,7 @@
 //! is required. This lets the LLM layer reason about a protocol even when the
 //! static detectors return zero findings.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -13,8 +13,8 @@ use anyhow::Result;
 use serde::Serialize;
 
 use crate::sema::{
-    looks_like_auth_name, AnalysisContext, ContractInfo, ContractKind, FunctionInfo,
-    FunctionVisibility, StateMutability, VariableVisibility, WorkspaceIndex,
+    AnalysisContext, ContractInfo, ContractKind, FunctionInfo, FunctionVisibility, StateMutability,
+    VariableVisibility, WorkspaceIndex,
 };
 use crate::source;
 use crate::taint::{
@@ -161,6 +161,7 @@ pub struct TaintSurface {
 #[derive(Debug, Clone, Serialize)]
 pub struct AccessControlSurface {
     pub privileged: Vec<RoleGroup>,
+    pub guards: Vec<RoleGroup>,
     pub inline_auth: Vec<FunctionRef>,
     pub setters_missing_sanity_checks: Vec<SetterCheck>,
 }
@@ -292,6 +293,7 @@ fn analyze_contract(
     index: &WorkspaceIndex,
     root: &Path,
 ) -> ContractSurface {
+    let auth_modifiers = auth_modifier_names(context, contract);
     let mut state_variables = Vec::new();
     for &variable_index in &contract.state_variables {
         let variable = &context.state_variables[variable_index];
@@ -321,7 +323,7 @@ fn analyze_contract(
                     signature: signature(function),
                     visibility: visibility_name(function.visibility).to_owned(),
                     modifiers: function.modifiers.clone(),
-                    auth: function.has_auth_check,
+                    auth: function_auth(function, &auth_modifiers),
                     direct,
                     via,
                     file: function_file(context, root, index, function),
@@ -346,6 +348,7 @@ fn analyze_contract(
             .filter(|writer| {
                 !writer.auth
                     && !has_initializer_guard(writer)
+                    && !is_token_operation(&writer.function)
                     && writer.direct
                     && matches!(writer.visibility.as_str(), "public" | "external")
             })
@@ -380,23 +383,35 @@ fn analyze_contract(
 
     let mut access = AccessControlSurface {
         privileged: Vec::new(),
+        guards: Vec::new(),
         inline_auth: Vec::new(),
         setters_missing_sanity_checks: Vec::new(),
     };
     let mut roles: BTreeMap<String, Vec<FunctionRef>> = BTreeMap::new();
+    let mut guards: BTreeMap<String, Vec<FunctionRef>> = BTreeMap::new();
     for &function_index in &contract.functions {
         let function = &context.functions[function_index];
         if !is_surface_function(function) {
             continue;
         }
-        if function.has_auth_check {
-            let auth_modifiers = function
-                .modifiers
-                .iter()
-                .filter(|modifier| looks_like_auth_name(modifier))
-                .cloned()
-                .collect::<Vec<_>>();
-            if auth_modifiers.is_empty() {
+        for modifier in &function.modifiers {
+            if is_guard_modifier_name(modifier) {
+                guards
+                    .entry(modifier.clone())
+                    .or_default()
+                    .push(function_ref(context, root, index, &contract.name, function));
+            }
+        }
+        let function_roles = function
+            .modifiers
+            .iter()
+            .filter(|modifier| {
+                auth_modifiers.contains(*modifier) || is_auth_modifier_name(modifier)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if function_roles.is_empty() {
+            if function_auth(function, &auth_modifiers) {
                 access.inline_auth.push(function_ref(
                     context,
                     root,
@@ -404,22 +419,27 @@ fn analyze_contract(
                     &contract.name,
                     function,
                 ));
-            } else {
-                for modifier in auth_modifiers {
-                    roles.entry(modifier).or_default().push(function_ref(
-                        context,
-                        root,
-                        index,
-                        &contract.name,
-                        function,
-                    ));
-                }
+            }
+        } else {
+            for modifier in function_roles {
+                roles.entry(modifier).or_default().push(function_ref(
+                    context,
+                    root,
+                    index,
+                    &contract.name,
+                    function,
+                ));
             }
         }
         if function.is_exposed()
             && (!function.writes_state.is_empty() || !function.transitive_writes.is_empty())
         {
-            if let Some(check) = setter_check(context, &contract.name, function) {
+            if let Some(check) = setter_check(
+                context,
+                &contract.name,
+                function,
+                function_auth(function, &auth_modifiers),
+            ) {
                 access.setters_missing_sanity_checks.push(check);
             }
         }
@@ -427,6 +447,14 @@ fn analyze_contract(
     for (role, mut functions) in roles {
         sort_function_refs(&mut functions);
         access.privileged.push(RoleGroup {
+            role: role.clone(),
+            modifier: Some(role),
+            functions,
+        });
+    }
+    for (role, mut functions) in guards {
+        sort_function_refs(&mut functions);
+        access.guards.push(RoleGroup {
             role: role.clone(),
             modifier: Some(role),
             functions,
@@ -517,6 +545,91 @@ fn has_initializer_guard(writer: &WriterRef) -> bool {
         .any(|modifier| modifier.to_ascii_lowercase().contains("initializ"))
 }
 
+fn is_token_operation(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "transfer" | "transferfrom" | "approve" | "mint" | "burn"
+    )
+}
+
+fn normalized_modifier(name: &str) -> String {
+    name.to_ascii_lowercase().replace(['_', '-'], "")
+}
+
+fn is_guard_modifier_name(name: &str) -> bool {
+    let normalized = normalized_modifier(name);
+    matches!(
+        normalized.as_str(),
+        "onlywhenunlocked"
+            | "nonreentrant"
+            | "whennotpaused"
+            | "whenpaused"
+            | "nodelegatecall"
+            | "lock"
+            | "unlocked"
+            | "reentrancyguard"
+            | "notentered"
+            | "entered"
+            | "initializer"
+            | "reinitializer"
+            | "onlyinitializing"
+            | "onlyproxy"
+    ) || normalized.contains("reentrancy")
+}
+
+fn is_auth_modifier_name(name: &str) -> bool {
+    let normalized = normalized_modifier(name);
+    if is_guard_modifier_name(name)
+        || normalized.contains("initializ")
+        || normalized.contains("nonreentrant")
+    {
+        return false;
+    }
+    normalized == "auth"
+        || normalized.starts_with("requiresauth")
+        || normalized.starts_with("onlyowner")
+        || normalized.starts_with("onlyrole")
+        || normalized.starts_with("onlyadmin")
+        || normalized.starts_with("onlygovern")
+        || normalized.starts_with("onlycontroller")
+        || normalized.starts_with("onlyauthoriz")
+        || normalized.starts_with("onlyauthoris")
+        || normalized.starts_with("onlyminter")
+        || normalized.starts_with("onlymanager")
+        || normalized.starts_with("onlyguardian")
+        || normalized.starts_with("onlyoperator")
+        || normalized.starts_with("onlydao")
+        || normalized.starts_with("onlycouncil")
+        || normalized.starts_with("onlyexecutor")
+}
+
+fn auth_modifier_names(context: &AnalysisContext, contract: &ContractInfo) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for &function_index in &contract.functions {
+        let function = &context.functions[function_index];
+        if matches!(function.kind, solang_parser::pt::FunctionTy::Modifier)
+            && (is_auth_modifier_name(&function.name)
+                || (function.has_auth_check && !function.auth_check_locs.is_empty()))
+        {
+            names.insert(function.name.clone());
+        }
+        for modifier in &function.modifiers {
+            if is_auth_modifier_name(modifier) {
+                names.insert(modifier.clone());
+            }
+        }
+    }
+    names
+}
+
+fn function_auth(function: &FunctionInfo, auth_modifiers: &HashSet<String>) -> bool {
+    function
+        .modifiers
+        .iter()
+        .any(|modifier| auth_modifiers.contains(modifier) || is_auth_modifier_name(modifier))
+        || (function.has_auth_check && !function.auth_check_locs.is_empty())
+}
+
 fn is_surface_function(function: &FunctionInfo) -> bool {
     !matches!(
         function.kind,
@@ -551,7 +664,12 @@ fn entry_reasons(function: &FunctionInfo) -> Vec<String> {
     {
         reasons.push("user_controlled_target".to_owned());
     }
-    if !taint.param_to_sink.is_empty() {
+    let dangerous_sink = function.external_calls.iter().any(|call| {
+        call.kind == crate::sema::ExternalCallKind::DelegateCall
+            || call.target_is_parameter
+            || call.target_is_caller
+    }) || !taint.param_to_transfer_from.is_empty();
+    if dangerous_sink {
         reasons.push("tainted_sink".to_owned());
     }
     if function
@@ -602,10 +720,40 @@ fn setter_check(
     context: &AnalysisContext,
     contract: &str,
     function: &FunctionInfo,
+    auth: bool,
 ) -> Option<SetterCheck> {
     // Inherited bodies live in another source file; do not guess from the
     // current file's text.
     if function.inherited {
+        return None;
+    }
+    let normalized = function.name.to_ascii_lowercase();
+    const OPERATIONS: &[&str] = &[
+        "mint",
+        "burn",
+        "swap",
+        "donate",
+        "deposit",
+        "withdraw",
+        "transfer",
+        "transferfrom",
+        "approve",
+        "settle",
+        "take",
+        "sync",
+        "unlock",
+        "modifyliquidity",
+        "repay",
+        "borrow",
+        "liquidate",
+    ];
+    if OPERATIONS.contains(&normalized.as_str()) {
+        return None;
+    }
+    let config_name = ["set", "update", "change", "configure", "initialize", "init"]
+        .iter()
+        .any(|prefix| normalized.starts_with(prefix));
+    if !config_name && !auth {
         return None;
     }
     let params = function
@@ -659,6 +807,12 @@ fn is_numeric_type(type_name: &str) -> bool {
 /// Byte-window bound check. The function is explicitly heuristic: it only
 /// looks for a comparison operator near a parameter name.
 fn param_has_bound(text: &str, name: &str) -> bool {
+    if text.contains(&format!("{name}.validate("))
+        || text.contains(&format!("{name}.check("))
+        || text.contains(&format!("{name}.require("))
+    {
+        return true;
+    }
     let haystack = text.as_bytes();
     let needle = name.as_bytes();
     if needle.is_empty() || haystack.len() < needle.len() {
@@ -969,6 +1123,7 @@ pub fn render_markdown(report: &SurfaceReport) -> String {
         let _ = writeln!(out, "### Access control");
         let _ = writeln!(out);
         if contract.access_control.privileged.is_empty()
+            && contract.access_control.guards.is_empty()
             && contract.access_control.inline_auth.is_empty()
         {
             let _ = writeln!(out, "No privileged functions were detected.");
@@ -981,6 +1136,19 @@ pub fn render_markdown(report: &SurfaceReport) -> String {
                 .collect::<Vec<_>>()
                 .join(", ");
             let _ = writeln!(out, "- `{}`: {}", role.role, functions);
+        }
+        if !contract.access_control.guards.is_empty() {
+            let _ = writeln!(out);
+            let _ = writeln!(out, "Guards / state locks:");
+            for role in &contract.access_control.guards {
+                let functions = role
+                    .functions
+                    .iter()
+                    .map(|function| function.signature.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let _ = writeln!(out, "- `{}`: {}", role.role, functions);
+            }
         }
         if !contract.access_control.inline_auth.is_empty() {
             let functions = contract
@@ -1088,6 +1256,10 @@ mod tests {
         assert!(deposit.payable);
         assert!(deposit.reasons.contains(&"token_transfer".to_owned()));
         assert!(deposit.reasons.contains(&"external_call".to_owned()));
+        assert!(
+            !deposit.reasons.contains(&"tainted_sink".to_owned()),
+            "a token transfer to a trusted state target is not a tainted sink"
+        );
 
         let withdraw = contract
             .entry_points
@@ -1097,6 +1269,7 @@ mod tests {
         assert!(withdraw
             .reasons
             .contains(&"user_controlled_target".to_owned()));
+        assert!(withdraw.reasons.contains(&"tainted_sink".to_owned()));
 
         let owner_role = contract
             .access_control
@@ -1108,6 +1281,30 @@ mod tests {
             .functions
             .iter()
             .any(|function| function.function == "setFee"));
+
+        assert!(
+            !contract
+                .access_control
+                .privileged
+                .iter()
+                .any(|group| group.role == "onlyWhenUnlocked"),
+            "reentrancy guard must not be treated as an auth role"
+        );
+        let guard = contract
+            .access_control
+            .guards
+            .iter()
+            .find(|group| group.role == "onlyWhenUnlocked")
+            .expect("onlyWhenUnlocked guard");
+        assert!(guard
+            .functions
+            .iter()
+            .any(|function| function.function == "deposit"));
+        assert!(contract
+            .access_control
+            .setters_missing_sanity_checks
+            .iter()
+            .all(|check| check.function != "mint"));
 
         let set_fee = contract
             .access_control
@@ -1154,6 +1351,25 @@ mod tests {
             .contracts
             .iter()
             .any(|contract| contract.name == "Vault"));
+    }
+
+    #[test]
+    fn detects_storage_pointer_and_library_writes() {
+        let report = analyze(&fixture(), Some("Vault")).expect("surface");
+        let contract = &report.contracts[0];
+        let pools = contract
+            .state_variables
+            .iter()
+            .find(|variable| variable.name == "pools")
+            .expect("pools variable");
+        let writers = pools
+            .writers
+            .iter()
+            .map(|writer| writer.function.as_str())
+            .collect::<Vec<_>>();
+        assert!(writers.contains(&"writePool"), "writers: {writers:?}");
+        assert!(writers.contains(&"writePoolAlias"), "writers: {writers:?}");
+        assert!(writers.contains(&"writePoolHelper"), "writers: {writers:?}");
     }
 
     #[test]
