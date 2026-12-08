@@ -75,6 +75,20 @@ def main(argv: list[str] | None = None) -> int:
     audit.add_argument("--no-execute", action="store_true")
     audit.add_argument("--json", action="store_true")
 
+    diff_audit = sub.add_parser("diff-audit", help="audit only changed Solidity in a git diff")
+    diff_audit.add_argument("repo", nargs="?", default=".")
+    diff_audit.add_argument("--base", required=True, help="base git revision")
+    diff_audit.add_argument("--head", default="HEAD", help="head git revision")
+    diff_audit.add_argument("--out", default=None)
+    diff_audit.add_argument("--no-execute", action="store_true")
+    diff_audit.add_argument("--json", action="store_true")
+
+    watch = sub.add_parser("watch", help="poll proxy implementations and alert on upgrades")
+    watch.add_argument("--config", required=True, help="JSON/YAML watchtower config")
+    watch.add_argument("--state", default=None, help="state JSON path")
+    watch.add_argument("--no-execute", action="store_true")
+    watch.add_argument("--json", action="store_true")
+
     workbench = sub.add_parser("workbench", help="serve the Centurion HTTP workbench")
     workbench.add_argument("--path", default=".")
     workbench.add_argument("--host", default="127.0.0.1")
@@ -176,6 +190,28 @@ def main(argv: list[str] | None = None) -> int:
             )
         _print(result if args.json else _format_audit(result), args.json)
         return 0 if result["status"] in {"confirmed", "static_only", "inconclusive"} else 1
+    if args.command == "diff-audit":
+        from vuln_forge.core.diff_audit import run_diff_audit
+
+        result = run_diff_audit(
+            args.repo,
+            args.base,
+            args.head,
+            out_dir=args.out,
+            execute=not args.no_execute,
+        )
+        _print(result if args.json else _format_diff_audit(result), args.json)
+        return 0
+    if args.command == "watch":
+        from vuln_forge.core.watchtower import run_watchtower
+
+        result = run_watchtower(
+            args.config,
+            state_path=args.state,
+            execute=not args.no_execute,
+        )
+        _print(result if args.json else _format_watchtower(result), args.json)
+        return 0
     if args.command == "workbench":
         workbench = Workbench(
             args.path,
@@ -283,6 +319,38 @@ def _format_audit(result: dict) -> str:
             lines.append(f"  - {item['id']}: {item['detail']}")
     if result.get("poc"):
         lines.append(f"PoC: {result['poc'].get('paths', {})}")
+    return "\n".join(lines)
+
+
+def _format_diff_audit(result: dict) -> str:
+    lines = [
+        f"Diff audit: {result.get('status')}",
+        f"changed .sol files: {len(result.get('changed_files') or [])}",
+    ]
+    for item in result.get("changed_files") or []:
+        lines.append(f"  - {item}")
+    delta = result.get("surface_delta") or {}
+    if delta:
+        lines.append(
+            "surface: "
+            f"new_contracts={len(delta.get('new_contracts') or [])} "
+            f"new_entry_points={len(delta.get('new_entry_points') or [])} "
+            f"new_tainted_sinks={len(delta.get('new_tainted_sinks') or [])}"
+        )
+    return "\n".join(lines)
+
+
+def _format_watchtower(result: dict) -> str:
+    lines = [
+        f"Watchtower: {result.get('status')}",
+        f"state: {result.get('state')}",
+        f"alerts: {len(result.get('alerts') or [])}",
+    ]
+    for alert in result.get("alerts") or []:
+        lines.append(
+            f"  - {alert.get('chain')}:{alert.get('address')} "
+            f"impl={alert.get('implementation')} reasons={','.join(alert.get('reasons') or [])}"
+        )
     return "\n".join(lines)
 
 

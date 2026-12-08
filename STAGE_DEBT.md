@@ -36,3 +36,8 @@ silently ignored.
 - [Stage 20.1] [P2] `src/scope.rs` — scope is file-level; function-level narrowing is only available through diff-audit, not a plain scan.
 - [Stage 20.1] [P2] `vuln_forge/core/triage_pack.py` — HOT_LEADS ranking is heuristic; ACCESS_MATRIX upgrade markers are text-based and do not resolve every proxy pattern.
 - [Stage 20.1] [P3] `src/scope.rs` — scope entries must exist at parse time; deleted files or paths from another branch fail the whole audit.
+- [Stage 20.2] [P1] `vuln_forge/core/diff_audit.py` — targeting is file-level: all entry points in changed files are audited, while changed functions are only listed in the report.
+- [Stage 20.2] [P2] `vuln_forge/core/watchtower.py` — implementation/source changes trigger a lightweight audit; old-vs-new storage layout diff inside the watchtower is not yet wired.
+- [Stage 20.2] [P2] `vuln_forge/core/watchtower.py` — YAML configs require PyYAML; RPC transport is HTTP JSON-RPC only (no websocket/subscription).
+- [Stage 20.2] [P3] `vuln_forge/core/watchtower.py` — local state file has no cross-process lock, so concurrent watch runs can race.
+- [Stage 20.2] [P3] `vuln_forge/core/diff_audit.py` — temporary worktrees live under `centurion_output`; a hard crash can leave them behind until `git worktree prune`.
