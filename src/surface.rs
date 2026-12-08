@@ -34,6 +34,7 @@ pub struct SurfaceReport {
     pub project: ProjectSurface,
     pub contracts: Vec<ContractSurface>,
     pub anomalies: Vec<Anomaly>,
+    pub informational: Vec<Anomaly>,
     pub warnings: Vec<String>,
 }
 
@@ -80,6 +81,7 @@ pub struct StateVariableSurface {
     pub readers: Vec<FunctionRef>,
     pub writers: Vec<WriterRef>,
     pub anomalies: Vec<VariableAnomaly>,
+    pub informational: Vec<VariableAnomaly>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -253,6 +255,7 @@ pub fn analyze(path: &Path, contract_filter: Option<&str>) -> Result<SurfaceRepo
     }
 
     let mut anomalies = Vec::new();
+    let mut informational = Vec::new();
     for contract in &contracts {
         for variable in &contract.state_variables {
             for anomaly in &variable.anomalies {
@@ -262,6 +265,15 @@ pub fn analyze(path: &Path, contract_filter: Option<&str>) -> Result<SurfaceRepo
                     kind: anomaly.kind.clone(),
                     functions: anomaly.functions.clone(),
                     detail: anomaly.detail.clone(),
+                });
+            }
+            for note in &variable.informational {
+                informational.push(Anomaly {
+                    contract: contract.name.clone(),
+                    variable: variable.name.clone(),
+                    kind: note.kind.clone(),
+                    functions: note.functions.clone(),
+                    detail: note.detail.clone(),
                 });
             }
         }
@@ -283,6 +295,7 @@ pub fn analyze(path: &Path, contract_filter: Option<&str>) -> Result<SurfaceRepo
         },
         contracts,
         anomalies,
+        informational,
         warnings,
     })
 }
@@ -339,6 +352,7 @@ fn analyze_contract(
         });
 
         let mut anomalies = Vec::new();
+        let mut informational = Vec::new();
         let has_privileged_writer = writers.iter().any(|writer| writer.auth);
         // Only direct exposed writes make a variable attacker-controlled.
         // Transitive writes through a shared internal fee/accounting helper
@@ -358,15 +372,31 @@ fn analyze_contract(
             let mut functions = unprotected;
             functions.sort();
             functions.dedup();
-            anomalies.push(VariableAnomaly {
-                kind: "unprotected_writer".to_owned(),
-                functions: functions.clone(),
-                detail: format!(
-                    "`{}` is also written by an auth-protected function, but {} has no access check",
-                    variable.name,
-                    functions.join(", ")
-                ),
-            });
+            let container =
+                variable.type_name.contains("mapping") || variable.type_name.starts_with("struct");
+            let detail = format!(
+                "`{}` is also written by an auth-protected function, but {} has no access check",
+                variable.name,
+                functions.join(", ")
+            );
+            if container && functions.len() >= 2 {
+                informational.push(VariableAnomaly {
+                    kind: "mixed_access_core_state".to_owned(),
+                    functions: functions.clone(),
+                    detail: format!(
+                        "mapping or struct `{}` has {} permissionless writers and separate auth writers; \
+                         treat as core state, not a missing admin modifier",
+                        variable.name,
+                        functions.len()
+                    ),
+                });
+            } else {
+                anomalies.push(VariableAnomaly {
+                    kind: "unprotected_writer".to_owned(),
+                    functions: functions.clone(),
+                    detail,
+                });
+            }
         }
 
         state_variables.push(StateVariableSurface {
@@ -378,6 +408,7 @@ fn analyze_contract(
             readers,
             writers,
             anomalies,
+            informational,
         });
     }
 
@@ -654,6 +685,9 @@ fn entry_reasons(function: &FunctionInfo) -> Vec<String> {
     if function.external_calls.iter().any(is_token_call) {
         reasons.push("token_transfer".to_owned());
     }
+    if has_state_mutation(function) {
+        reasons.push("state_writer".to_owned());
+    }
     let taint = &function.taint_summary;
     if function
         .external_calls
@@ -680,6 +714,14 @@ fn entry_reasons(function: &FunctionInfo) -> Vec<String> {
         reasons.push("callback_parameter".to_owned());
     }
     reasons
+}
+
+fn has_state_mutation(function: &FunctionInfo) -> bool {
+    !function.is_view_or_pure()
+        && (!function.transitive_writes.is_empty()
+            || !function.writes_state.is_empty()
+            || !function.yul_sstore_locs.is_empty()
+            || !function.yul_tstore_locs.is_empty())
 }
 
 fn is_token_call(call: &crate::sema::ExternalCallInfo) -> bool {
@@ -768,11 +810,26 @@ fn setter_check(
     if params.is_empty() {
         return None;
     }
+    // Upgradeable-style initializers take a domain key (PoolKey, struct,
+    // bytes) and are not simple admin config setters.
+    if normalized.starts_with("initialize")
+        && params.iter().any(|(_, type_name)| {
+            type_name.contains("Key")
+                || type_name.contains("Params")
+                || type_name.contains("struct")
+                || type_name.contains("bytes")
+        })
+    {
+        return None;
+    }
     let (start, end) = source::loc_span(function.loc)?;
     let body = context.source.get(start..end)?;
     let mut missing = Vec::new();
     let mut affected = Vec::new();
     for (name, type_name) in &params {
+        if param_validated_in_callee(context, function, name) {
+            continue;
+        }
         if type_name.contains("address") {
             if !body.contains("address(0)") && !body.contains("address(0x0)") {
                 missing.push("zero_check".to_owned());
@@ -798,6 +855,42 @@ fn setter_check(
         missing,
         heuristic: true,
     })
+}
+
+fn param_validated_in_callee(
+    context: &AnalysisContext,
+    function: &FunctionInfo,
+    param: &str,
+) -> bool {
+    let Some((start, end)) = source::loc_span(function.loc) else {
+        return false;
+    };
+    let Some(body) = context.source.get(start..end) else {
+        return false;
+    };
+    for candidate in &context.functions {
+        if candidate.inherited
+            || candidate.name == function.name
+            || !body.contains(&format!("{}(", candidate.name))
+        {
+            continue;
+        }
+        let Some((candidate_start, candidate_end)) = source::loc_span(candidate.loc) else {
+            continue;
+        };
+        let Some(text) = context.source.get(candidate_start..candidate_end) else {
+            continue;
+        };
+        if text.contains(param)
+            && (text.contains("require(")
+                || text.contains("revert")
+                || text.contains("validate(")
+                || param_has_bound(text, param))
+        {
+            return true;
+        }
+    }
+    false
 }
 
 fn is_numeric_type(type_name: &str) -> bool {
@@ -1069,9 +1162,20 @@ pub fn render_markdown(report: &SurfaceReport) -> String {
             let anomalies = variable
                 .anomalies
                 .iter()
-                .map(|anomaly| anomaly.kind.as_str())
+                .map(|anomaly| anomaly.kind.clone())
                 .collect::<Vec<_>>()
                 .join(", ");
+            let informational = variable
+                .informational
+                .iter()
+                .map(|note| format!("{} (info)", note.kind))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let flags = if anomalies.is_empty() {
+                informational
+            } else {
+                anomalies
+            };
             let _ = writeln!(
                 out,
                 "| `{}` | `{}` | {} | {} | {} |",
@@ -1079,7 +1183,7 @@ pub fn render_markdown(report: &SurfaceReport) -> String {
                 variable.type_name,
                 cell(&readers),
                 cell(&writers),
-                cell(&anomalies)
+                cell(&flags)
             );
         }
         let _ = writeln!(out);
@@ -1194,6 +1298,24 @@ pub fn render_markdown(report: &SurfaceReport) -> String {
             }
             let _ = writeln!(out);
         }
+        if contract
+            .state_variables
+            .iter()
+            .any(|variable| !variable.informational.is_empty())
+        {
+            let _ = writeln!(out, "### Informational");
+            let _ = writeln!(out);
+            for variable in &contract.state_variables {
+                for note in &variable.informational {
+                    let _ = writeln!(
+                        out,
+                        "- `{}` `{}`: {}",
+                        variable.name, note.kind, note.detail
+                    );
+                }
+            }
+            let _ = writeln!(out);
+        }
     }
 
     out
@@ -1256,6 +1378,7 @@ mod tests {
         assert!(deposit.payable);
         assert!(deposit.reasons.contains(&"token_transfer".to_owned()));
         assert!(deposit.reasons.contains(&"external_call".to_owned()));
+        assert!(deposit.reasons.contains(&"state_writer".to_owned()));
         assert!(
             !deposit.reasons.contains(&"tainted_sink".to_owned()),
             "a token transfer to a trusted state target is not a tainted sink"
@@ -1305,6 +1428,11 @@ mod tests {
             .setters_missing_sanity_checks
             .iter()
             .all(|check| check.function != "mint"));
+        assert!(contract
+            .access_control
+            .setters_missing_sanity_checks
+            .iter()
+            .all(|check| check.function != "initializeDomain"));
 
         let set_fee = contract
             .access_control
@@ -1370,6 +1498,18 @@ mod tests {
         assert!(writers.contains(&"writePool"), "writers: {writers:?}");
         assert!(writers.contains(&"writePoolAlias"), "writers: {writers:?}");
         assert!(writers.contains(&"writePoolHelper"), "writers: {writers:?}");
+        assert!(
+            pools.anomalies.is_empty(),
+            "core mapping with many permissionless writers must not be a strict anomaly"
+        );
+        assert!(pools
+            .informational
+            .iter()
+            .any(|note| note.kind == "mixed_access_core_state"));
+        assert!(report
+            .informational
+            .iter()
+            .any(|note| note.variable == "pools" && note.kind == "mixed_access_core_state"));
     }
 
     #[test]
