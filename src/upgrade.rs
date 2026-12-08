@@ -328,6 +328,7 @@ fn compare_sides(old: &Side, new: &Side, requested: Option<&str>) -> Result<Upgr
     let new_functions = function_map(&new.workspace, new_contract)?;
 
     let mut findings = Vec::new();
+    compare_linearization(&old_layout, &new_layout, &mut findings);
     compare_storage(&old_layout, &new_layout, &mut findings);
     compare_gaps(&old_layout, &new_layout, &mut findings);
     let new_public_functions = compare_functions(&old_functions, &new_functions, &mut findings);
@@ -757,18 +758,49 @@ fn array_size(expression: &Expression) -> Option<u64> {
     value.replace('_', "").parse().ok()
 }
 
+fn compare_linearization(old: &Layout, new: &Layout, findings: &mut Vec<UpgradeFinding>) {
+    let old_layers = old.layer_names.iter().cloned().collect::<BTreeSet<_>>();
+    let new_layers = new.layer_names.iter().cloned().collect::<BTreeSet<_>>();
+    if old_layers != new_layers || old.layer_names == new.layer_names {
+        return;
+    }
+    findings.push(UpgradeFinding {
+        kind: STORAGE_COLLISION,
+        severity: SEVERITY_CRITICAL,
+        message: format!(
+            "C3 storage linearization order changed: [{}] -> [{}]",
+            old.layer_names.join(", "),
+            new.layer_names.join(", ")
+        ),
+        contract: Some(new.layer_names.last().cloned().unwrap_or_default()),
+        variable: None,
+        function: None,
+        slot: None,
+        old_slot: None,
+        new_slot: None,
+        old_type: None,
+        new_type: None,
+        old_protection: None,
+        new_protection: None,
+        lost: None,
+        old_gap: None,
+        new_gap: None,
+        expected_gap: None,
+    });
+}
+
 fn compare_storage(old: &Layout, new: &Layout, findings: &mut Vec<UpgradeFinding>) {
     let old_map = old
         .vars
         .iter()
         .filter(|variable| !variable.gap)
-        .map(|variable| ((variable.layer, variable.name.clone()), variable))
+        .map(|variable| ((variable.contract.clone(), variable.name.clone()), variable))
         .collect::<BTreeMap<_, _>>();
     let new_map = new
         .vars
         .iter()
         .filter(|variable| !variable.gap)
-        .map(|variable| ((variable.layer, variable.name.clone()), variable))
+        .map(|variable| ((variable.contract.clone(), variable.name.clone()), variable))
         .collect::<BTreeMap<_, _>>();
 
     for (key, old_var) in &old_map {
@@ -780,7 +812,7 @@ fn compare_storage(old: &Layout, new: &Layout, findings: &mut Vec<UpgradeFinding
                     "storage variable `{}` was removed from {} (slot {})",
                     old_var.name, old_var.contract, old_var.slot
                 ),
-                contract: Some(new_layer_name(new, old_var.layer)),
+                contract: Some(old_var.contract.clone()),
                 variable: Some(old_var.name.clone()),
                 function: None,
                 slot: Some(old_var.slot),
@@ -816,7 +848,7 @@ fn compare_storage(old: &Layout, new: &Layout, findings: &mut Vec<UpgradeFinding
                 kind: STORAGE_COLLISION,
                 severity: SEVERITY_CRITICAL,
                 message,
-                contract: Some(new_layer_name(new, old_var.layer)),
+                contract: Some(new_var.contract.clone()),
                 variable: Some(old_var.name.clone()),
                 function: None,
                 slot: Some(old_var.slot),
@@ -1636,6 +1668,94 @@ mod tests {
             .new_external_calls
             .iter()
             .any(|call| call.function == "sweep()" && call.method == "transfer"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_removed_variable_and_removed_gap() {
+        let old = r#"
+            pragma solidity ^0.8.20;
+            contract Vault {
+                uint256 public a;
+                uint256 public b;
+                uint256[48] private __gap;
+            }
+        "#;
+        let new = r#"
+            pragma solidity ^0.8.20;
+            contract Vault {
+                uint256 public a;
+            }
+        "#;
+        let dir = project("removed", old, new);
+        let report = compare(&dir);
+        assert!(!report.compatible);
+        assert!(report.findings.iter().any(|finding| {
+            finding.kind == STORAGE_COLLISION && finding.variable.as_deref() == Some("b")
+        }));
+        assert!(report
+            .findings
+            .iter()
+            .any(|finding| finding.kind == GAP_MISMATCH));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_c3_base_order_change() {
+        let old = r#"
+            pragma solidity ^0.8.20;
+            contract A { uint256 public a; }
+            contract B { uint256 public b; }
+            contract Vault is A, B {
+                uint256 public value;
+            }
+        "#;
+        let new = r#"
+            pragma solidity ^0.8.20;
+            contract A { uint256 public a; }
+            contract B { uint256 public b; }
+            contract Vault is B, A {
+                uint256 public value;
+            }
+        "#;
+        let dir = project("reorder", old, new);
+        let report = compare(&dir);
+        assert!(!report.compatible);
+        assert!(report.findings.iter().any(|finding| finding
+            .message
+            .contains("C3 storage linearization order changed")));
+        assert!(report.findings.iter().any(|finding| {
+            finding.kind == STORAGE_COLLISION
+                && finding.variable.as_deref() == Some("a")
+                && finding.old_slot == Some(0)
+                && finding.new_slot == Some(1)
+        }));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detects_mapping_type_change() {
+        let old = r#"
+            pragma solidity ^0.8.20;
+            contract Vault {
+                mapping(address => uint256) public balances;
+            }
+        "#;
+        let new = r#"
+            pragma solidity ^0.8.20;
+            contract Vault {
+                mapping(address => uint128) public balances;
+            }
+        "#;
+        let dir = project("mapping-type", old, new);
+        let report = compare(&dir);
+        assert!(!report.compatible);
+        assert!(report.findings.iter().any(|finding| {
+            finding.kind == STORAGE_COLLISION
+                && finding.variable.as_deref() == Some("balances")
+                && finding.old_type.as_deref() == Some("mapping(address => uint256)")
+                && finding.new_type.as_deref() == Some("mapping(address => uint128)")
+        }));
         let _ = fs::remove_dir_all(&dir);
     }
 }

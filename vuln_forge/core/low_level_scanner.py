@@ -286,18 +286,8 @@ def _scan_common(text: str, relative: str, findings: list[dict[str, Any]]) -> No
             _line_of(text, match.start()) if match else 0,
             "Use explicit length updates and copy/zero the intended range.",
         )
-    if re.search(r"\bassembly\b", clean) and re.search(r"\b(?:uint8|uint16|uint32|bool|address)\s*\(", clean):
-        match = re.search(r"\bassembly\b", clean)
-        _add(
-            findings,
-            "ASSEMBLY_NARROW_TYPE",
-            "medium",
-            "assembly",
-            "Assembly values written into uint8/bool/address variables may retain polluted high bits.",
-            relative,
-            _line_of(text, match.start()) if match else 0,
-            "Mask/clean values with and(...) before assigning to narrow types.",
-        )
+    # ASSEMBLY_NARROW_TYPE is now a Rust Yul-AST detector (SOL-150). The old
+    # file-wide regex was too noisy for lawful `and`/`shr`/`signextend` masks.
     modifier = re.search(r"\bmodifier\s+\w+\s*(?:\([^)]*\))?\s*\{", clean)
     if modifier:
         start = modifier.end()

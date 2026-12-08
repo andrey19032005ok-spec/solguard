@@ -9,6 +9,8 @@ use crate::detector::{Confidence, Detector, Finding, Severity};
 use crate::sema::{AnalysisContext, ContractKind, FunctionInfo};
 use crate::source;
 
+use super::upgradeable_utils::is_upgradeable_context;
+
 const RULE_ID: &str = "SOL-139";
 const RULE_NAME: &str = "delegate-storage-collision-or-uninitialized-impl";
 const TITLE: &str = "Uninitialized implementation or delegatecall storage collision";
@@ -100,25 +102,7 @@ fn uninitialized_implementation(
     contract_index: usize,
 ) -> Option<solang_parser::pt::Loc> {
     let contract = context.contracts.get(contract_index)?;
-    let upgradeable_base = contract.bases.iter().any(|base| {
-        let base = base.to_ascii_lowercase();
-        base.contains("uups")
-            || base.contains("initializable")
-            || base.contains("erc1967")
-            || base.contains("upgradeable")
-    });
-    let has_initializer = contract
-        .functions
-        .iter()
-        .filter_map(|index| context.function(*index))
-        .any(|function| {
-            function.name.eq_ignore_ascii_case("initialize")
-                && function.modifiers.iter().any(|modifier| {
-                    let lower = modifier.to_ascii_lowercase();
-                    lower.contains("initializer") || lower.contains("reinitializer")
-                })
-        });
-    if !(upgradeable_base || has_initializer) {
+    if !is_upgradeable_context(context, contract) {
         return None;
     }
 

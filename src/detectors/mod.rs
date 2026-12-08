@@ -27,6 +27,7 @@ mod stale_oracle;
 mod storage_collision_upgradeable;
 mod token_decimals_mismatch;
 mod token_utils;
+mod transient_branch;
 mod transient_storage;
 mod tx_origin;
 mod unchecked_call;
@@ -34,7 +35,9 @@ mod unchecked_erc20;
 mod unprotected_call;
 mod unprotected_initializer;
 mod unsafe_ecrecover;
+mod upgradeable_utils;
 mod weak_randomness;
+mod yul_narrow_type;
 mod zero_truncation;
 
 use crate::detector::Detector;
@@ -64,6 +67,7 @@ pub use rounding_direction::WrongRoundingDirectionDetector;
 pub use stale_oracle::StaleOraclePriceDetector;
 pub use storage_collision_upgradeable::StorageCollisionUpgradeableDetector;
 pub use token_decimals_mismatch::TokenDecimalsMismatchDetector;
+pub use transient_branch::TransientBranchClearDetector;
 pub use transient_storage::TransientStorageNotClearedDetector;
 pub use tx_origin::TxOriginDetector;
 pub use unchecked_call::UncheckedCallDetector;
@@ -72,6 +76,7 @@ pub use unprotected_call::UnprotectedCallDetector;
 pub use unprotected_initializer::UnprotectedInitializerDetector;
 pub use unsafe_ecrecover::UnsafeEcrecoverDetector;
 pub use weak_randomness::WeakRandomnessDetector;
+pub use yul_narrow_type::YulNarrowTypeDetector;
 pub use zero_truncation::ZeroTruncationDetector;
 
 /// All detectors enabled by the scanner.
@@ -114,5 +119,7 @@ pub fn default_detectors() -> Vec<Box<dyn Detector>> {
         Box::new(L2SequencerOracleDetector),
         Box::new(Eip712SignatureDetector),
         Box::new(L2TimingDetector),
+        Box::new(YulNarrowTypeDetector),
+        Box::new(TransientBranchClearDetector),
     ]
 }

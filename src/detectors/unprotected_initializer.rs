@@ -6,6 +6,8 @@ use crate::ast::{for_each_expr_child, for_each_statement};
 use crate::detector::{Detector, Finding, Severity};
 use crate::sema::AnalysisContext;
 
+use super::upgradeable_utils::is_upgradeable_context;
+
 const RULE_ID: &str = "SOL-126";
 const RULE_NAME: &str = "unprotected-initializer";
 const TITLE: &str = "Unprotected upgradeable initializer";
@@ -38,6 +40,15 @@ impl Detector for UnprotectedInitializerDetector {
                 || !is_initializer_name(&function.name)
                 || (function.writes_state.is_empty() && function.transitive_writes.is_empty())
             {
+                continue;
+            }
+            let Some(contract_index) = function.contract_index else {
+                continue;
+            };
+            let Some(contract) = context.contracts.get(contract_index) else {
+                continue;
+            };
+            if !is_upgradeable_context(context, contract) {
                 continue;
             }
 
@@ -187,6 +198,22 @@ mod tests {
         assert!(findings
             .iter()
             .all(|finding| finding.severity == crate::detector::Severity::Critical));
+    }
+
+    #[test]
+    fn ignores_ordinary_initialize_without_proxy_evidence() {
+        let source = r#"
+            pragma solidity ^0.8.20;
+            contract PoolManager {
+                mapping(bytes32 => bool) public initializedPools;
+                function initialize(bytes32 poolId) external {
+                    initializedPools[poolId] = true;
+                }
+            }
+        "#;
+        assert!(UnprotectedInitializerDetector
+            .check(&context(source))
+            .is_empty());
     }
 
     #[test]

@@ -166,6 +166,28 @@ class ScannerTests(unittest.TestCase):
             self.assertIn("TRANSIENT_NOT_CLEARED", codes)
             self.assertIn("ABI_ENCODEPACKED_DYNAMIC", codes)
 
+    def test_assembly_narrow_type_is_owned_by_rust_ast(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "src").mkdir()
+            (root / "src/Narrow.sol").write_text(
+                """
+                pragma solidity ^0.8.24;
+                contract Narrow {
+                    function f() external pure returns (uint16 value) {
+                        assembly { value := calldataload(4) }
+                    }
+                    function safe() external pure returns (uint16 value) {
+                        assembly { value := and(calldataload(4), 0xffff) }
+                    }
+                }
+                """,
+                encoding="utf-8",
+            )
+            report = scan_low_level_traps(root)
+            codes = {finding["code"] for finding in report["findings"]}
+            self.assertNotIn("ASSEMBLY_NARROW_TYPE", codes)
+
     def test_low_level_field_precision(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

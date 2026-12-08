@@ -48,7 +48,7 @@ impl Detector for Eip712SignatureDetector {
                 .contains("7fffffffffffffffffffffffffffffff5d576e7357a4501ddfe92f46681b20a0");
 
         for function in &context.functions {
-            if function.inherited || !function.is_exposed() {
+            if function.inherited || !function.is_exposed() || function.is_view_or_pure() {
                 continue;
             }
             let Some(body) = function.body() else {
