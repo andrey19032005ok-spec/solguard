@@ -26,6 +26,7 @@ from vuln_forge.core.execution import (
     StaticToolsRunner,
 )
 from vuln_forge.core.ai_filler import AIConfig, AIFiller
+from vuln_forge.core.hypothesis_engine import run_hypothesis_loop
 from vuln_forge.core.invariant_engine import run_stateful_invariants
 from vuln_forge.core.low_level_scanner import scan_low_level_traps
 from vuln_forge.core.math_props import extract_math_targets, symbolic_source
@@ -745,15 +746,40 @@ def run_closed_loop_audit(
         for hypothesis in hypotheses:
             hypothesis.status = "skipped"
             hypothesis.detail = "execution disabled"
+    hypothesis_result: dict[str, Any] = {
+        "status": "skipped",
+        "reason": "execution disabled",
+    }
+    if execute:
+        if ai_config is None and ai_transport is None:
+            hypothesis_result = {
+                "status": "skipped",
+                "reason": "AI provider disabled",
+            }
+        else:
+            hypothesis_result = run_hypothesis_loop(
+                root,
+                attack_surface,
+                classification,
+                knowledge,
+                ai_config=ai_config,
+                ai_transport=ai_transport,
+                forge_runner=forge,
+                fixtures=fixtures,
+                out_dir=(Path(out_dir) / "hypotheses") if out_dir else None,
+            )
     steps.append(
         {
             "step": 3,
             "name": "Iterative Refutation via Execution",
             "status": "complete" if execute else "skipped",
             "tested": len(hypotheses),
-            "confirmed": len(confirmed),
+            "confirmed": len(confirmed) + int(hypothesis_result.get("confirmed", 0)),
+            "llm_confirmed": int(hypothesis_result.get("confirmed", 0)),
+            "llm_refuted": int(hypothesis_result.get("refuted", 0)),
             "discarded": len(hypotheses) - len(confirmed),
             "hypotheses": [hypothesis.to_dict() for hypothesis in hypotheses],
+            "hypothesis_engine": hypothesis_result,
         }
     )
 

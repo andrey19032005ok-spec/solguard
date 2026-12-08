@@ -182,8 +182,13 @@ def test_non_virtual_setup_does_not_generate_override(tmp_path: Path) -> None:
     assert match is not None
     shell = render_shell(match, tmp_path / "test" / "centurion")
     assert shell.set_up_override == ""
+    assert shell.set_up_virtual is False
     assert shell.import_path == "../Vault.t.sol"
     assert shell.pragma == "^0.8.20"
+    built = build_adapter(tmp_path, finding(), inspection(), fixture=match)
+    assert built["supported"] is True
+    assert "function setUp() public override" not in built["template"]
+    assert "vm.deal(CENTURION_ATTACKER, 10 ether);" in built["template"]
 
 
 def test_virtual_setup_generates_super_call_and_preserves_pragma(tmp_path: Path) -> None:

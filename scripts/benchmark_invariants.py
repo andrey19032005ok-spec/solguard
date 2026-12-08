@@ -15,7 +15,10 @@ from vuln_forge.core.invariant_engine import run_stateful_invariants
 from vuln_forge.core.surface_bridge import collect_attack_surface
 from vuln_forge.core.vertical_classifier import classify_vertical
 
-CASES = ("vuln", "safe")
+CASES = {
+    "01_basic_claim": ROOT / "benchmarks" / "invariants",
+    "02_multistep_desync": ROOT / "benchmarks" / "invariants" / "02_multistep_desync",
+}
 FIXTURE = ROOT / "tests" / "fixtures" / "centurion" / "lib" / "forge-std" / "src" / "Test.sol"
 
 
@@ -46,42 +49,50 @@ def main() -> int:
     results: dict[str, dict] = {}
     with tempfile.TemporaryDirectory(prefix="centurion-invariants-") as temp:
         temp_root = Path(temp)
-        for case in CASES:
-            project = prepare_project(
-                ROOT / "benchmarks" / "invariants" / f"{case}.sol",
-                temp_root / case,
-            )
-            surface = collect_attack_surface(project)
-            if surface.get("status") != "complete":
-                print(f"{case}: surface failed: {surface}")
-                return 1
-            artifacts = (
-                ROOT / "benchmarks" / "invariants" / "artifacts" / case
-                if args.keep_artifacts
-                else temp_root / "artifacts" / case
-            )
-            result = run_stateful_invariants(
-                project,
-                surface,
-                classify_vertical(project),
-                runs=args.runs,
-                depth=args.depth,
-                out_dir=artifacts,
-            )
-            results[case] = result
-            print(
-                f"{case}: status={result.get('status')} "
-                f"broken={result.get('broken_invariant') or '-'} "
-                f"sequence={len(result.get('sequence', []))}"
-            )
-            for line in result.get("sequence", []):
-                print(f"  {line}")
-            if result.get("reason"):
-                print(f"  reason: {result['reason']}")
+        for case, case_dir in CASES.items():
+            case_results: dict[str, dict] = {}
+            for variant in ("vuln", "safe"):
+                project = prepare_project(
+                    case_dir / f"{variant}.sol",
+                    temp_root / f"{case}-{variant}",
+                )
+                surface = collect_attack_surface(project)
+                if surface.get("status") != "complete":
+                    print(f"{case}/{variant}: surface failed: {surface}")
+                    return 1
+                artifacts = (
+                    ROOT / "benchmarks" / "invariants" / "artifacts" / case / variant
+                    if args.keep_artifacts
+                    else temp_root / "artifacts" / case / variant
+                )
+                result = run_stateful_invariants(
+                    project,
+                    surface,
+                    classify_vertical(project),
+                    runs=args.runs,
+                    depth=args.depth,
+                    out_dir=artifacts,
+                )
+                case_results[variant] = result
+                print(
+                    f"{case}/{variant}: status={result.get('status')} "
+                    f"broken={result.get('broken_invariant') or '-'} "
+                    f"sequence={len(result.get('sequence', []))}"
+                )
+                for line in result.get("sequence", []):
+                    print(f"  {line}")
+                if result.get("reason"):
+                    print(f"  reason: {result['reason']}")
+            results[case] = case_results
 
-    vuln = results.get("vuln", {})
-    safe = results.get("safe", {})
-    ok = vuln.get("status") == "confirmed" and safe.get("status") == "passed"
+    ok = True
+    for case, case_result in results.items():
+        vuln = case_result.get("vuln", {})
+        safe = case_result.get("safe", {})
+        if vuln.get("status") != "confirmed" or safe.get("status") != "passed":
+            ok = False
+        if case.startswith("02") and len(vuln.get("sequence", [])) < 2:
+            ok = False
     print("RESULT:", "PASS" if ok else "FAIL")
     return 0 if ok else 1
 

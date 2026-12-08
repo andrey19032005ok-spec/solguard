@@ -93,6 +93,7 @@ class Fixture:
     source: str
     is_abstract: bool
     test_function_count: int = 0
+    set_up_inherited: bool = False
 
 
 @dataclass(frozen=True)
@@ -135,6 +136,9 @@ class HarvestedShell:
     base_contract: str
     set_up_override: str
     target_variable: str
+    set_up_virtual: bool = False
+    set_up_inherited: bool = False
+    set_up_visibility: str = "public"
 
 
 # ---------------------------------------------------------------------------
@@ -618,6 +622,7 @@ def discover_fixtures(project_root: str | Path) -> list[Fixture]:
                 test_function_count=sum(
                     1 for name, _ in merged.functions if name.startswith("test")
                 ),
+                set_up_inherited=contract.setup is None and merged.setup is not None,
             )
         )
     return fixtures
@@ -801,4 +806,7 @@ def render_shell(
         base_contract=fixture.contract,
         set_up_override=override,
         target_variable=match.variable.name,
+        set_up_virtual=fixture.set_up_virtual,
+        set_up_inherited=fixture.set_up_inherited,
+        set_up_visibility=fixture.set_up_visibility,
     )

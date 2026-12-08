@@ -64,6 +64,14 @@ contract Test {
         require(left > right, "assertGt");
     }
 
+    function assertLt(uint256 left, uint256 right, string memory message) internal pure {
+        require(left < right, message);
+    }
+
+    function assertLt(uint256 left, uint256 right) internal pure {
+        require(left < right, "assertLt");
+    }
+
     function assertTrue(bool value, string memory message) internal pure {
         require(value, message);
     }

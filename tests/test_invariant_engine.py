@@ -175,6 +175,67 @@ def test_virtual_fixture_uses_super_setup_in_invariant(tmp_path: Path) -> None:
     assert "address(vault)" in plan.invariant_source
 
 
+def test_non_virtual_fixture_is_wrapped_in_harness(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "test").mkdir()
+    shutil.copyfile(
+        ROOT / "benchmarks" / "invariants" / "vuln.sol",
+        tmp_path / "src" / "RewardVault.sol",
+    )
+    (tmp_path / "test" / "Vault.t.sol").write_text(
+        """
+        pragma solidity ^0.8.20;
+        import "forge-std/Test.sol";
+        import {RewardVault} from "../src/RewardVault.sol";
+        contract VaultTest is Test {
+            RewardVault internal vault;
+            function setUp() public {
+                vault = new RewardVault();
+            }
+        }
+        """,
+        encoding="utf-8",
+    )
+    (tmp_path / "lib" / "forge-std" / "src").mkdir(parents=True)
+    shutil.copyfile(SHIM, tmp_path / "lib" / "forge-std" / "src" / "Test.sol")
+    (tmp_path / "foundry.toml").write_text(
+        '[profile.default]\nsrc = "src"\ntest = "test"\nlibs = ["lib"]\nsolc_version = "0.8.20"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "remappings.txt").write_text(
+        "forge-std/=lib/forge-std/src/\n", encoding="utf-8"
+    )
+    fixtures = discover_fixtures(tmp_path)
+    match = match_fixture(fixtures, "RewardVault", "src/RewardVault.sol", purpose="invariant")
+    assert match is not None
+    assert match.fixture.set_up_virtual is False
+    surface = _surface(
+        [
+            ("claim", "claim()", False),
+            ("deposit", "deposit()", True),
+            ("withdraw", "withdraw(uint256)", False),
+        ]
+    )
+    surface["contracts"][0]["name"] = "RewardVault"
+    surface["contracts"][0]["file"] = "src/RewardVault.sol"
+    plan = build_invariant_plan(tmp_path, surface, fixture=match)
+    assert not isinstance(plan, dict)
+    assert "contract CenturionHarness is VaultTest" in plan.invariant_source
+    assert "function centurionSetUp() public" in plan.invariant_source
+    assert "harness.centurionSetUp();" in plan.invariant_source
+    assert "contract CenturionInvariant is Test" in plan.invariant_source
+    assert "function setUp() public override" not in plan.invariant_source
+    if shutil.which("forge") is not None:
+        result = run_stateful_invariants(
+            tmp_path,
+            surface,
+            runs=8,
+            depth=4,
+            out_dir=tmp_path / "out-harness",
+        )
+        assert result["status"] == "confirmed", result
+
+
 def test_missing_surface_is_skipped() -> None:
     result = run_stateful_invariants("/tmp/project", {"contracts": []})
     assert result["status"] == "skipped"

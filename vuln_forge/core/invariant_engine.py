@@ -271,16 +271,25 @@ def _ghost_operation(entry: HandlerEntry) -> str:
     lowered = entry.function.lower()
     amount = _amount_expression(entry)
     if any(token in lowered for token in ("deposit", "stake", "supply", "lock")):
-        return f"ghost_totalDeposited += {amount};"
+        return (
+            f"ghost_totalDeposited += {amount};\n"
+            f"if (actor == attacker) ghost_attackerDeposited += {amount};"
+        )
     if any(token in lowered for token in ("withdraw", "redeem", "unstake", "exit")):
-        return f"ghost_totalWithdrawn += {amount};"
+        return (
+            f"ghost_totalWithdrawn += {amount};\n"
+            f"if (actor == attacker) ghost_attackerWithdrawn += {amount};"
+        )
     if (
         "claim" in lowered
         or "harvest" in lowered
         or "getreward" in lowered
         or "collectreward" in lowered
     ):
-        return "ghost_rewardsClaimed += 1 ether;"
+        return (
+            "ghost_rewardsClaimed += 1 ether;\n"
+            "if (actor == attacker) ghost_attackerClaimed += 1 ether;"
+        )
     return ""
 
 
@@ -314,7 +323,11 @@ def _render_handler(entries: list[HandlerEntry], pragma: str) -> str:
             encoded += f", {arguments}"
         encoded += ")"
         ghost = _ghost_operation(entry)
-        ghost_line = f"            {ghost}\n" if ghost else ""
+        ghost_line = (
+            "".join(f"            {line}\n" for line in ghost.splitlines())
+            if ghost
+            else ""
+        )
         function_name = entry.function_name
         functions.append(
             f"""    function {function_name}({parameter_text}) public {{
@@ -350,6 +363,9 @@ contract CenturionHandler is Test {{
     uint256 public ghost_totalDeposited;
     uint256 public ghost_totalWithdrawn;
     uint256 public ghost_rewardsClaimed;
+    uint256 public ghost_attackerDeposited;
+    uint256 public ghost_attackerWithdrawn;
+    uint256 public ghost_attackerClaimed;
     uint256 public ghost_calls;
     uint256 public ghost_attackerInitialBalance;
     bool private _initialRecorded;
@@ -364,6 +380,11 @@ contract CenturionHandler is Test {{
         require(!_initialRecorded, "already recorded");
         _initialRecorded = true;
         ghost_attackerInitialBalance = attacker.balance;
+    }}
+
+    function _actor(address seed) internal pure returns (address) {{
+        uint256 bucket = uint256(uint160(seed)) % 3;
+        return bucket == 0 ? alice : bucket == 1 ? bob : attacker;
     }}
 
     function warpTime(uint256 seconds_) public {{
@@ -448,29 +469,67 @@ def build_invariant_plan(
     pragma = _target_pragma(root, target_file, "^0.8.20")
     handler_source = _render_handler(entries, pragma)
     test_dir = root / "test" / "centurion"
+    harness_source = ""
     if fixture is not None:
         shell = render_shell(fixture, test_dir, fallback_pragma=pragma)
-        if not fixture.fixture.set_up_virtual:
-            return {
-                "status": "skipped",
-                "reason": "fixture setUp is not virtual; cannot register handler",
-                "skipped_functions": skipped,
-            }
-        visibility = fixture.fixture.set_up_visibility
-        if visibility not in {"public", "internal"}:
-            visibility = "public"
-        setup = f"""    function setUp() {visibility} override {{
+        visibility = shell.set_up_visibility
+        if shell.set_up_virtual:
+            if visibility not in {"public", "internal"}:
+                visibility = "public"
+            setup = f"""    function setUp() {visibility} override {{
         super.setUp();
         handler = new CenturionHandler(address({shell.target_variable}));
         _initHandler();
     }}
 """
-        imports = [
-            f'import {{{shell.base_contract}}} from "{shell.import_path}";',
-            'import {CenturionHandler} from "./CenturionHandler.sol";',
-        ]
-        base = shell.base_contract
-        target_expr = f"address({shell.target_variable})"
+            imports = [
+                f'import {{{shell.base_contract}}} from "{shell.import_path}";',
+                'import {CenturionHandler} from "./CenturionHandler.sol";',
+            ]
+            base = shell.base_contract
+            target_expr = f"address({shell.target_variable})"
+        elif (
+            fixture.fixture.is_abstract
+            or visibility not in {"public", "internal"}
+        ):
+            return {
+                "status": "skipped",
+                "reason": (
+                    "fixture setUp is not virtual and cannot be wrapped "
+                    f"({visibility}{', abstract' if fixture.fixture.is_abstract else ''})"
+                ),
+                "skipped_functions": skipped,
+            }
+        else:
+            # A non-virtual setUp cannot be overridden. Compose it through a
+            # harness instead: deploy the audited fixture, call its inherited
+            # setUp() once, and expose the already-deployed target.
+            harness_source = f"""contract CenturionHarness is {shell.base_contract} {{
+    function centurionSetUp() public {{
+        setUp();
+    }}
+
+    function centurionTarget() public view returns (address) {{
+        return address({shell.target_variable});
+    }}
+}}
+
+"""
+            setup = """    CenturionHarness internal harness;
+
+    function setUp() public {
+        harness = new CenturionHarness();
+        harness.centurionSetUp();
+        handler = new CenturionHandler(harness.centurionTarget());
+        _initHandler();
+    }
+"""
+            imports = [
+                f'import {{{shell.base_contract}}} from "{shell.import_path}";',
+                'import {CenturionHandler} from "./CenturionHandler.sol";',
+            ]
+            base = "Test"
+            target_expr = "harness.centurionTarget()"
         pragma = shell.pragma
     else:
         constructor = _constructor_call(root, target)
@@ -536,7 +595,7 @@ pragma solidity {pragma};
 import {{Test}} from "forge-std/Test.sol";
 {chr(10).join(imports)}
 
-contract CenturionInvariant is {base} {{
+{harness_source}contract CenturionInvariant is {base} {{
     CenturionHandler internal handler;
 
 {setup}
@@ -570,7 +629,9 @@ contract CenturionInvariant is {base} {{
     function invariant_no_free_money() public view {{
         assertLe(
             handler.attacker().balance,
-            handler.ghost_attackerInitialBalance() + handler.ghost_rewardsClaimed(),
+            handler.ghost_attackerInitialBalance()
+                + handler.ghost_attackerClaimed()
+                + handler.ghost_attackerWithdrawn(),
             "stateful no-free-money: attacker balance increased beyond funded rewards"
         );
     }}
