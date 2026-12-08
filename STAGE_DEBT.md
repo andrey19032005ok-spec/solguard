@@ -13,3 +13,6 @@ silently ignored.
 - [Stage 17.3] [P2] `src/detectors/transient_branch.rs` — direct writes are modeled; writes in internal helpers remain covered only by SOL-131, and conditional-clear proof is a conservative heuristic rather than a full CFG.
 - [Stage 17.3] [P2] `src/upgrade.rs` — struct size, ERC-7201 namespaced layouts and diamond storage are not fully modeled; `__gap` arithmetic assumes ordinary slot layout.
 - [Stage 17.3] [P3] `src/detectors/upgradeable_utils.rs` — proxy/upgradeable evidence is name/base/source/AST-based; a minimal custom proxy without standard markers can be skipped.
+- [Stage 18.1] [P1] `vuln_forge/core/medusa_runner.py` — Medusa is absent on this machine, so the config schema and counterexample parser are validated against fixtures, not a live Medusa binary.
+- [Stage 18.1] [P2] `vuln_forge/core/medusa_runner.py` — replay export assumes the generated invariant contract exposes `handler` and inherits `CenturionInvariant`; custom harness names are not supported.
+- [Stage 18.1] [P3] `vuln_forge/core/orchestrator.py` — only core Medusa controls (`workers`, sequence length, limit, timeout, corpus, deployment order) are wired; advanced coverage/corpus options remain config-file only.

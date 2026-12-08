@@ -28,6 +28,11 @@ from vuln_forge.core.execution import (
 from vuln_forge.core.ai_filler import AIConfig, AIFiller
 from vuln_forge.core.hypothesis_engine import run_hypothesis_loop
 from vuln_forge.core.invariant_engine import run_stateful_invariants
+from vuln_forge.core.medusa_runner import (
+    MedusaConfig,
+    medusa_available,
+    run_medusa_fuzzing,
+)
 from vuln_forge.core.low_level_scanner import scan_low_level_traps
 from vuln_forge.core.math_props import extract_math_targets, symbolic_source
 from vuln_forge.core.solguard_bridge import inspect_function
@@ -651,6 +656,8 @@ def run_closed_loop_audit(
     ai_transport: Any | None = None,
     invariant_runs: int = 256,
     invariant_depth: int = 32,
+    fuzzer: str = "auto",
+    medusa_config: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     root = Path(project_root)
     if not root.exists():
@@ -819,21 +826,85 @@ def run_closed_loop_audit(
                 "targets": math_targets,
                 "reason": "neither halmos nor forge is available",
             }
-    invariant_result = {
+    fuzzer = (fuzzer or "auto").lower()
+    if fuzzer not in {"foundry", "medusa", "auto"}:
+        fuzzer = "auto"
+    invariant_result: dict[str, Any] = {
+        "status": "skipped",
+        "reason": "execution disabled",
+    }
+    medusa_result: dict[str, Any] = {
         "status": "skipped",
         "reason": "execution disabled",
     }
     if execute:
-        invariant_result = run_stateful_invariants(
-            root,
-            attack_surface,
-            classification,
-            fixtures=fixtures,
-            contract=contract,
-            runs=invariant_runs,
-            depth=invariant_depth,
-            out_dir=(Path(out_dir) / "invariants") if out_dir else None,
-        )
+        medusa_config_obj: MedusaConfig | None = None
+        if medusa_config:
+            try:
+                medusa_config_obj = MedusaConfig(**medusa_config)
+            except TypeError as error:
+                medusa_result = {
+                    "status": "skipped",
+                    "reason": f"invalid medusa_config: {error}",
+                }
+        if fuzzer in {"medusa", "auto"} and medusa_available():
+            medusa_result = run_medusa_fuzzing(
+                root,
+                attack_surface,
+                classification,
+                fixtures=fixtures,
+                contract=contract,
+                config=medusa_config_obj,
+                out_dir=(Path(out_dir) / "medusa") if out_dir else None,
+                forge_runner=forge,
+            )
+            if medusa_result.get("status") == "confirmed":
+                invariant_result = medusa_result
+                invariant_result["fuzzer"] = "medusa"
+            else:
+                invariant_result = run_stateful_invariants(
+                    root,
+                    attack_surface,
+                    classification,
+                    fixtures=fixtures,
+                    contract=contract,
+                    runs=invariant_runs,
+                    depth=invariant_depth,
+                    out_dir=(Path(out_dir) / "invariants") if out_dir else None,
+                )
+                invariant_result["medusa"] = medusa_result
+                invariant_result["fuzzer"] = "foundry-fallback"
+        elif fuzzer in {"medusa", "auto"}:
+            medusa_result = {
+                "status": "skipped",
+                "reason": "medusa not installed",
+            }
+            invariant_result = run_stateful_invariants(
+                root,
+                attack_surface,
+                classification,
+                fixtures=fixtures,
+                contract=contract,
+                runs=invariant_runs,
+                depth=invariant_depth,
+                out_dir=(Path(out_dir) / "invariants") if out_dir else None,
+            )
+            invariant_result["medusa"] = medusa_result
+            invariant_result["fuzzer"] = "foundry"
+        else:
+            invariant_result = run_stateful_invariants(
+                root,
+                attack_surface,
+                classification,
+                fixtures=fixtures,
+                contract=contract,
+                runs=invariant_runs,
+                depth=invariant_depth,
+                out_dir=(Path(out_dir) / "invariants") if out_dir else None,
+            )
+            medusa_result = {"status": "skipped", "reason": "fuzzer=foundry"}
+            invariant_result["medusa"] = medusa_result
+            invariant_result["fuzzer"] = "foundry"
     steps.append(
         {
             "step": 4,
@@ -842,6 +913,8 @@ def run_closed_loop_audit(
             "targets": math_targets,
             "result": symbolic,
             "invariant": invariant_result,
+            "medusa": medusa_result,
+            "fuzzer": fuzzer,
         }
     )
 
