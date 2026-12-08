@@ -127,6 +127,13 @@ fn find_violation(
         if !call.can_reenter_state() {
             continue;
         }
+        // Calls to a protocol-owned state contract that cannot be replaced by
+        // an unauthenticated caller are not attacker-controlled reentrancy
+        // surfaces. Parameters, caller-controlled targets and mutable state
+        // with an exposed unauth setter are still reported.
+        if target_is_trusted(context, function, call) {
+            continue;
+        }
         let call_start = start_of(call.loc)?;
 
         let direct_state = function.state_writes.iter().filter_map(|write| {
@@ -229,6 +236,53 @@ fn find_violation(
     }
 
     None
+}
+
+fn target_is_trusted(
+    context: &AnalysisContext,
+    function: &FunctionInfo,
+    call: &ExternalCallInfo,
+) -> bool {
+    if call.target_is_parameter || call.target_is_caller || call.yul {
+        return false;
+    }
+    let Some(target) = call.target.as_deref() else {
+        return false;
+    };
+    let Some(variable) = context.state_variables.iter().find(|variable| {
+        variable.name == target && Some(variable.contract_index) == function.contract_index
+    }) else {
+        return false;
+    };
+    if variable.is_constant || variable.is_immutable || !variable.is_mutable {
+        return true;
+    }
+
+    let mut exposed_writer = false;
+    for other in &context.functions {
+        if other.contract_index != function.contract_index {
+            continue;
+        }
+        if matches!(other.kind, FunctionTy::Constructor | FunctionTy::Modifier) {
+            continue;
+        }
+        if !other.transitive_writes.contains(target) {
+            continue;
+        }
+        if other.is_exposed() && !other.has_auth_check && !is_initializer(other) {
+            exposed_writer = true;
+            break;
+        }
+    }
+    !exposed_writer
+}
+
+fn is_initializer(function: &FunctionInfo) -> bool {
+    function.name.to_ascii_lowercase().starts_with("initialize")
+        || function.modifiers.iter().any(|modifier| {
+            let normalized = modifier.to_ascii_lowercase();
+            normalized.contains("initializ")
+        })
 }
 
 fn start_of(loc: Loc) -> Option<usize> {
@@ -473,6 +527,42 @@ mod tests {
 
         let context = context(source);
         assert!(ReentrancyDetector.check(&context).is_empty());
+    }
+
+    #[test]
+    fn ignores_trusted_state_contracts_but_flags_unauth_setters() {
+        let source = r#"
+            pragma solidity ^0.8.20;
+            interface IDebt {
+                function mint(address account, uint256 amount) external;
+            }
+            contract TrustedPool {
+                IDebt internal debt;
+                uint256 internal total;
+                function initialize(IDebt debt_) external {
+                    debt = debt_;
+                }
+                function borrow(uint256 amount) external {
+                    debt.mint(msg.sender, amount);
+                    total += amount;
+                }
+            }
+            contract UntrustedPool {
+                IDebt internal debt;
+                uint256 internal total;
+                function setDebt(IDebt debt_) external {
+                    debt = debt_;
+                }
+                function borrow(uint256 amount) external {
+                    debt.mint(msg.sender, amount);
+                    total += amount;
+                }
+            }
+        "#;
+
+        let findings = ReentrancyDetector.check(&context(source));
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(findings[0].description.contains("UntrustedPool.borrow"));
     }
 
     #[test]

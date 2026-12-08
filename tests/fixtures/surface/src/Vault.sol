@@ -12,9 +12,15 @@ contract Vault is Base {
     mapping(address => uint256) public balances;
     IToken public token;
     uint256 public total;
+    uint256 internal syncedFee;
+    uint256 internal guardedValue;
 
     modifier onlyOwner() {
         require(msg.sender == owner, "not owner");
+        _;
+    }
+
+    modifier initializer() {
         _;
     }
 
@@ -32,13 +38,27 @@ contract Vault is Base {
         _setOwner(next);
     }
 
+    function initializeGuarded() external initializer {
+        guardedValue = 1;
+    }
+
+    function setGuarded(uint256 next) external onlyOwner {
+        guardedValue = next;
+    }
+
+    function _syncFee() internal {
+        syncedFee = fee;
+    }
+
     function setFee(uint256 next) external onlyOwner {
         fee = next;
+        _syncFee();
     }
 
     function deposit(uint256 amount) external payable {
         balances[msg.sender] += amount;
         total += amount;
+        _syncFee();
         require(token.transfer(address(this), amount), "transfer failed");
     }
 

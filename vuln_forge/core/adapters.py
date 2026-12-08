@@ -14,6 +14,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from vuln_forge.core.test_harvester import FixtureMatch, fixture_token_variable, render_shell
+
 MARKER = "// __CENTURION_AI_TODO__"
 
 ADAPTER_RULES = {
@@ -119,6 +121,24 @@ def _solidity_string(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+def _bind_harvested(text: str, target: str, token: str | None) -> str:
+    """Rewrite standalone placeholders to fixture-provided identifiers."""
+    if not text:
+        return text
+    replacements = {
+        "target": target,
+        "ATTACKER": "CENTURION_ATTACKER",
+        "VICTIM": "CENTURION_VICTIM",
+        "profit": "centurionProfit",
+        "stolenShares": "centurionStolenShares",
+    }
+    if token:
+        replacements["token"] = token
+    for name, value in replacements.items():
+        text = re.sub(rf"\b{re.escape(name)}\b", value, text)
+    return text
+
+
 def _source_pragma(source: str) -> str:
     match = re.search(r"pragma\s+solidity\s+([^;]+);", source)
     return match.group(1).strip() if match else "^0.8.20"
@@ -166,6 +186,7 @@ def build_adapter(
     target: str = "",
     rpc_url: str = "",
     fork_block: int = 0,
+    fixture: FixtureMatch | None = None,
 ) -> dict[str, Any]:
     """Build one adapter template, or return ``supported=False`` with a reason."""
     root = Path(project_root).resolve()
@@ -195,33 +216,50 @@ def build_adapter(
     if not source_path.is_file():
         return {"supported": False, "reason": f"source file not found: {finding_file}"}
     source_text = source_path.read_text(encoding="utf-8", errors="replace")
-    constructor = _constructor_params(source_text)
-    if constructor is None:
-        return {"supported": False, "reason": "constructor has array/struct parameters"}
-
+    harvested = fixture is not None
     test_dir = root / "test" / "centurion"
-    import_path = _import_path(root, finding_file, test_dir)
-    if import_path is None:
-        return {"supported": False, "reason": "source file is outside the project root"}
+    shell = (
+        render_shell(fixture, test_dir, fallback_pragma=_source_pragma(source_text))
+        if harvested
+        else None
+    )
+    target_ref = fixture.variable.name if harvested else "target"
+    token_ref = fixture_token_variable(fixture) if harvested else None
+    constructor = _constructor_params(source_text)
+    if constructor is None and not harvested:
+        return {"supported": False, "reason": "constructor has array/struct parameters"}
     if not re.search(rf"\bcontract\s+{re.escape(contract)}\b", source_text):
         return {"supported": False, "reason": f"contract {contract} not found in source"}
 
     uses_token = rule in {"SOL-129", "SOL-132"}
-    constructor_args = _call_args(constructor, constructor=True, token=uses_token)
-    if constructor_args is None:
-        return {"supported": False, "reason": "constructor has unsupported parameter types"}
+    import_path = ""
+    constructor_args: list[str] = []
+    if not harvested:
+        import_path = _import_path(root, finding_file, test_dir) or ""
+        if not import_path:
+            return {"supported": False, "reason": "source file is outside the project root"}
+        constructor_args = _call_args(constructor or [], constructor=True, token=uses_token)
+        if constructor_args is None:
+            return {"supported": False, "reason": "constructor has unsupported parameter types"}
 
-    target_expr = f"{contract}({_target_literal(target)})" if target and rpc_url else f"new {contract}({', '.join(constructor_args)})"
-    target_setup = f"target = {target_expr};" if target_expr.startswith("new ") else f"target = {target_expr};"
+    target_expr = ""
+    target_setup = ""
     fork_setup = ""
-    if rpc_url and target:
-        fork_setup = (
-            "        if (FORK_BLOCK == 0) {\n"
-            "            vm.createSelectFork(RPC_URL);\n"
-            "        } else {\n"
-            "            vm.createSelectFork(RPC_URL, FORK_BLOCK);\n"
-            "        }\n"
+    if not harvested:
+        target_expr = (
+            f"{contract}({_target_literal(target)})"
+            if target and rpc_url
+            else f"new {contract}({', '.join(constructor_args)})"
         )
+        target_setup = f"target = {target_expr};"
+        if rpc_url and target:
+            fork_setup = (
+                "        if (FORK_BLOCK == 0) {\n"
+                "            vm.createSelectFork(RPC_URL);\n"
+                "        } else {\n"
+                "            vm.createSelectFork(RPC_URL, FORK_BLOCK);\n"
+                "        }\n"
+            )
 
     state_write = _state_write(inspection)
     default_body = ""
@@ -229,11 +267,12 @@ def build_adapter(
     target_funding = ""
     if rule == "SOL-133":
         target_funding = "        vm.deal(address(target), 10 ether);\n"
-    token_decl = "MockERC20 internal token;\n    " if uses_token else ""
+    token_decl = "MockERC20 internal token;\n    " if uses_token and not harvested else ""
     token_setup = ""
     token_after = ""
-    extra_source = ""
-    if uses_token:
+    mock_token_source = ""
+    probe_source = ""
+    if uses_token and not harvested:
         token_setup = (
             "        token = new MockERC20();\n"
             "        token.mint(ATTACKER, 10 ether);\n"
@@ -250,7 +289,7 @@ def build_adapter(
                 "        vm.prank(VICTIM);\n"
                 "        token.approve(address(target), 1 ether);\n"
             )
-        extra_source = """
+        mock_token_source = """
 contract MockERC20 {
     mapping(address => uint256) public balanceOf;
     mapping(address => mapping(address => uint256)) public allowance;
@@ -336,7 +375,7 @@ contract MockERC20 {
                 "stolenShares = 1;"
             )
             target_funding = "        vm.deal(address(target), 10 ether);\n"
-            extra_source += """
+            probe_source = """
 interface IReentrancyTarget {
     function deposit() external payable;
     function withdraw() external;
@@ -400,14 +439,21 @@ contract ReentrancyProbe {
         assertion = 'assertGt(profit, 0, "rounding produced no attacker profit");'
 
     marker_line = f"        {MARKER}"
-    adapter_pragma = _source_pragma(source_text)
-    template = f"""// SPDX-License-Identifier: MIT
+    adapter_pragma = shell.pragma if shell else _source_pragma(source_text)
+    standalone_extra = mock_token_source + probe_source
+    if harvested:
+        call = _bind_harvested(call, target_ref, token_ref)
+        default_body = _bind_harvested(default_body, target_ref, token_ref)
+        assertion = _bind_harvested(assertion, target_ref, token_ref)
+        target_funding = _bind_harvested(target_funding, target_ref, token_ref)
+        token_after = _bind_harvested(token_after, target_ref, token_ref)
+    standalone_template = f"""// SPDX-License-Identifier: MIT
 pragma solidity {adapter_pragma};
 
 import {{Test}} from "forge-std/Test.sol";
 import "{import_path}";
 
-{extra_source}
+{standalone_extra}
 
 /// @notice Centurion adapter for {rule}: {ADAPTER_RULES[rule]}.
 /// @dev Inspected function: {signature}
@@ -441,26 +487,95 @@ contract CenturionAttack is Test {{
     }}
 }}
 """
-    context = {
-        "rule": rule,
-        "protocol": contract,
-        "target_chain": "Local Foundry" if not rpc_url else "Fork",
-        "fixture_contract": contract,
-        "fixture_deploy_line": f"{contract} instance = new {contract}({', '.join(constructor_args)});",
-        "deployment_note": (
-            f"The adapter already deploys `target = {target_expr}` in setUp. "
-            f"Write the attack body for `{signature}` using `target`. "
-            "Do not redeploy the target and do not call TARGET.<member>."
-        ),
-        "function_signature": signature,
-        "function_source": inspection.get("source", ""),
-        "contract_source": source_text,
-        "inspection": inspection,
-        "adapter_rule": rule,
-        "fork": bool(target and rpc_url),
-    }
+    if harvested:
+        template = f"""// SPDX-License-Identifier: MIT
+pragma solidity {adapter_pragma};
+
+import {{{shell.base_contract}}} from "{shell.import_path}";
+
+{probe_source}
+
+/// @notice Centurion adapter for {rule}: {ADAPTER_RULES[rule]}.
+/// @dev Reuses the audited fixture {shell.base_contract}; target = {target_ref}.
+contract CenturionAttack is {shell.base_contract} {{
+    address internal constant CENTURION_ATTACKER = address(0xBEEF);
+    address internal constant CENTURION_VICTIM = address(0xCAFE);
+
+    uint256 internal centurionProfit;
+    uint256 internal centurionStolenShares;
+
+{shell.set_up_override}
+    function test_CenturionAttack() public {{
+        vm.deal(CENTURION_ATTACKER, 10 ether);
+        vm.deal(address({target_ref}), 10 ether);
+        uint256 balanceBefore = CENTURION_ATTACKER.balance;
+        vm.startPrank(CENTURION_ATTACKER);
+{marker_line}
+        vm.stopPrank();
+        centurionProfit = CENTURION_ATTACKER.balance - balanceBefore;
+        {assertion}
+        emit log_named_uint("profit (wei)", centurionProfit);
+    }}
+}}
+"""
+    else:
+        template = standalone_template
+    if harvested:
+        context = {
+            "rule": rule,
+            "protocol": contract,
+            "target_chain": "Foundry fixture",
+            "fixture_contract": "",
+            "fixture_deploy_line": "",
+            "deployment_note": (
+                f"The inherited fixture `{shell.base_contract}` already deployed "
+                f"`{target_ref}` in setUp(). Use `{target_ref}` directly. "
+                "Do not redeploy the target and do not call TARGET.<member>."
+            ),
+            "function_signature": signature,
+            "function_source": inspection.get("source", ""),
+            "contract_source": source_text,
+            "inspection": inspection,
+            "adapter_rule": rule,
+            "fork": False,
+            "mode": "harvested",
+            "fixture": shell.base_contract,
+            "target_variable": target_ref,
+            "attacker_variable": "CENTURION_ATTACKER",
+            "profit_variable": "centurionProfit",
+            "stolen_shares_var": "centurionStolenShares",
+            "token_variable": token_ref or "",
+        }
+    else:
+        context = {
+            "rule": rule,
+            "protocol": contract,
+            "target_chain": "Local Foundry" if not rpc_url else "Fork",
+            "fixture_contract": contract,
+            "fixture_deploy_line": f"{contract} instance = new {contract}({', '.join(constructor_args)});",
+            "deployment_note": (
+                f"The adapter already deploys `target = {target_expr}` in setUp. "
+                f"Write the attack body for `{signature}` using `target`. "
+                "Do not redeploy the target and do not call TARGET.<member>."
+            ),
+            "function_signature": signature,
+            "function_source": inspection.get("source", ""),
+            "contract_source": source_text,
+            "inspection": inspection,
+            "adapter_rule": rule,
+            "fork": bool(target and rpc_url),
+            "mode": "standalone",
+            "fixture": "",
+            "target_variable": "target",
+            "attacker_variable": "ATTACKER",
+            "profit_variable": "profit",
+            "stolen_shares_var": "stolenShares",
+            "token_variable": "token" if uses_token else "",
+        }
     return {
         "supported": True,
+        "mode": "harvested" if harvested else "standalone",
+        "fixture": shell.base_contract if harvested else "",
         "template": template,
         "body": default_body,
         "assertion": assertion,

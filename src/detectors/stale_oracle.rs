@@ -52,6 +52,12 @@ impl Detector for StaleOraclePriceDetector {
             if calls.is_empty() {
                 continue;
             }
+            // Adapters deliberately expose `updatedAt` so the consumer can
+            // enforce its own freshness policy. Do not flag the adapter when
+            // it returns the timestamp alongside the value.
+            if returns_updated_at(function) {
+                continue;
+            }
 
             let names = oracle_names(body);
             let checks = oracle_checks(context, index, &names);
@@ -182,6 +188,46 @@ fn collect_latest_calls(expression: &Expression, calls: &mut Vec<Loc>) {
         calls.push(expression.loc());
     }
     for_each_expr_child(expression, &mut |child| collect_latest_calls(child, calls));
+}
+
+fn returns_updated_at(function: &crate::sema::FunctionInfo) -> bool {
+    if function.definition.returns.iter().any(|(_, parameter)| {
+        parameter
+            .as_ref()
+            .and_then(|parameter| parameter.name.as_ref())
+            .is_some_and(|name| name.name == "updatedAt" || name.name == "updated_at")
+    }) {
+        return true;
+    }
+    let Some(body) = function.body() else {
+        return false;
+    };
+    let mut found = false;
+    for_each_statement(body, &mut |statement| {
+        if let Statement::Return(_, Some(expression)) = statement {
+            if mentions_identifier(expression, "updatedAt")
+                || mentions_identifier(expression, "updated_at")
+            {
+                found = true;
+            }
+        }
+    });
+    found
+}
+
+fn mentions_identifier(expression: &Expression, name: &str) -> bool {
+    if let Expression::Variable(identifier) = expression {
+        if identifier.name == name {
+            return true;
+        }
+    }
+    let mut found = false;
+    for_each_expr_child(expression, &mut |child| {
+        if mentions_identifier(child, name) {
+            found = true;
+        }
+    });
+    found
 }
 
 fn is_latest_round_data(expression: &Expression) -> bool {
@@ -536,6 +582,56 @@ mod tests {
             }
         "#;
         assert!(StaleOraclePriceDetector.check(&context(source)).is_empty());
+    }
+
+    #[test]
+    fn accepts_adapter_that_returns_updated_at() {
+        let source = r#"
+            pragma solidity ^0.8.20;
+            interface AggregatorV3Interface {
+                function latestRoundData() external view returns (
+                    uint80 roundId, int256 answer, uint256 startedAt,
+                    uint256 updatedAt, uint80 answeredInRound
+                );
+            }
+            contract FeedYieldAdapter {
+                AggregatorV3Interface public feed;
+                function apr() external view returns (int256, uint256) {
+                    return _apr();
+                }
+                function _apr() private view returns (int256 apr_, uint256 updatedAt) {
+                    int256 answer;
+                    (, answer, , updatedAt, ) = feed.latestRoundData();
+                    apr_ = answer;
+                }
+            }
+        "#;
+        assert!(StaleOraclePriceDetector.check(&context(source)).is_empty());
+    }
+
+    #[test]
+    fn flags_adapter_that_hides_freshness() {
+        let source = r#"
+            pragma solidity ^0.8.20;
+            interface AggregatorV3Interface {
+                function latestRoundData() external view returns (
+                    uint80 roundId, int256 answer, uint256 startedAt,
+                    uint256 updatedAt, uint80 answeredInRound
+                );
+            }
+            contract FeedYieldAdapter {
+                AggregatorV3Interface public feed;
+                function apr() external view returns (int256) {
+                    return _apr();
+                }
+                function _apr() private view returns (int256 apr_) {
+                    int256 answer;
+                    (, answer, , , ) = feed.latestRoundData();
+                    apr_ = answer;
+                }
+            }
+        "#;
+        assert_eq!(StaleOraclePriceDetector.check(&context(source)).len(), 1);
     }
 
     #[test]

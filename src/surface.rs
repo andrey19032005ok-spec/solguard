@@ -338,10 +338,16 @@ fn analyze_contract(
 
         let mut anomalies = Vec::new();
         let has_privileged_writer = writers.iter().any(|writer| writer.auth);
+        // Only direct exposed writes make a variable attacker-controlled.
+        // Transitive writes through a shared internal fee/accounting helper
+        // are not a missing access check on the variable itself.
         let unprotected = writers
             .iter()
             .filter(|writer| {
-                !writer.auth && matches!(writer.visibility.as_str(), "public" | "external")
+                !writer.auth
+                    && !has_initializer_guard(writer)
+                    && writer.direct
+                    && matches!(writer.visibility.as_str(), "public" | "external")
             })
             .map(|writer| writer.function.clone())
             .collect::<Vec<_>>();
@@ -502,6 +508,13 @@ fn analyze_contract(
         entry_points,
         access_control: access,
     }
+}
+
+fn has_initializer_guard(writer: &WriterRef) -> bool {
+    writer
+        .modifiers
+        .iter()
+        .any(|modifier| modifier.to_ascii_lowercase().contains("initializ"))
 }
 
 fn is_surface_function(function: &FunctionInfo) -> bool {
@@ -1104,6 +1117,26 @@ mod tests {
             .expect("setFee sanity check");
         assert!(set_fee.missing.contains(&"bounds_check".to_owned()));
         assert!(set_fee.heuristic);
+
+        let synced_fee = contract
+            .state_variables
+            .iter()
+            .find(|variable| variable.name == "syncedFee")
+            .expect("syncedFee variable");
+        assert!(
+            synced_fee.anomalies.is_empty(),
+            "transitive writes through _syncFee must not be an unprotected_writer"
+        );
+
+        let guarded = contract
+            .state_variables
+            .iter()
+            .find(|variable| variable.name == "guardedValue")
+            .expect("guardedValue variable");
+        assert!(
+            guarded.anomalies.is_empty(),
+            "an initializer-guarded writer must not be an unprotected_writer"
+        );
     }
 
     #[test]

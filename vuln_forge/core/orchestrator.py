@@ -29,6 +29,8 @@ from vuln_forge.core.ai_filler import AIConfig, AIFiller
 from vuln_forge.core.low_level_scanner import scan_low_level_traps
 from vuln_forge.core.math_props import extract_math_targets, symbolic_source
 from vuln_forge.core.solguard_bridge import inspect_function
+from vuln_forge.core.surface_bridge import collect_attack_surface
+from vuln_forge.core.test_harvester import discover_fixtures, match_fixture
 from vuln_forge.core.vertical_classifier import classify_vertical
 from vuln_forge.generators.defihacklabs_poc import AttackStep, DeFiHackLabsPoCBuilder
 
@@ -237,6 +239,7 @@ def _hypotheses(
     rpc_url: str = "",
     fork_block: int = 0,
     static_report: dict[str, Any] | None = None,
+    fixtures: list[Any] | None = None,
 ) -> list[Hypothesis]:
     hypotheses: list[Hypothesis] = []
     for pattern in STRESS_PATTERNS:
@@ -295,6 +298,7 @@ def _hypotheses(
             hypothesis.detail = f"solguard_inspect_function failed: {error}"
             hypotheses.append(hypothesis)
             continue
+        fixture_match = match_fixture(fixtures or [], contract, finding_file)
         built = build_adapter(
             project_root,
             finding,
@@ -302,6 +306,7 @@ def _hypotheses(
             target=target,
             rpc_url=rpc_url,
             fork_block=fork_block,
+            fixture=fixture_match,
         )
         if not built.get("supported"):
             hypothesis.runnable = False
@@ -636,8 +641,20 @@ def run_closed_loop_audit(
     halmos = halmos_runner or HalmosExecutor(root)
     steps: list[dict[str, Any]] = []
 
+    fixture_error = ""
+    try:
+        fixtures = discover_fixtures(root)
+    except Exception as error:  # noqa: BLE001 - fixture discovery is auxiliary
+        fixtures = []
+        fixture_error = str(error)
+
     low_report = scan_low_level_traps(root)
     static = tools.run(root) if execute else {"solguard": {"status": "skipped"}}
+    attack_surface = (
+        collect_attack_surface(root)
+        if execute
+        else {"status": "skipped", "reason": "execution disabled"}
+    )
     steps.append(
         {
             "step": 1,
@@ -651,6 +668,9 @@ def run_closed_loop_audit(
                 "returncode": static.get("solguard", {}).get("returncode"),
                 "findings": static.get("solguard", {}).get("findings", []),
             },
+            "attack_surface": attack_surface,
+            "test_fixtures": len(fixtures),
+            **({"fixture_error": fixture_error} if fixture_error else {}),
             "tools": {
                 name: result.get("status", "complete" if result.get("returncode") in (0, 1) else "failed")
                 for name, result in static.items()
@@ -682,6 +702,7 @@ def run_closed_loop_audit(
         rpc_url=rpc_url,
         fork_block=fork_block,
         static_report=static.get("solguard", {}),
+        fixtures=fixtures,
     )
     ai_config = (
         AIConfig.from_env(ai_provider, ai_model)

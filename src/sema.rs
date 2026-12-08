@@ -1885,6 +1885,22 @@ impl FunctionAnalyzer<'_> {
             return Some(is_effectful_library_method(method));
         }
 
+        // A bare upper-case receiver such as `ECDSA.recover` or `Math.min`
+        // is a library/type-level call. If the vendored library source was not
+        // parsed (missing remapping, generated dependency, ...), still do not
+        // report it as an external interaction. Known effectful helpers such
+        // as `SafeERC20.safeTransfer` remain external.
+        if root
+            .chars()
+            .next()
+            .is_some_and(|character| character.is_ascii_uppercase())
+            && !self.params.contains(&root)
+            && !self.locals.contains(&root)
+            && !self.states.contains_key(&root)
+        {
+            return Some(is_effectful_library_method(method));
+        }
+
         None
     }
 
@@ -2657,6 +2673,11 @@ fn is_known_read_only_method(name: &str) -> bool {
 
 fn is_effectful_library_method(name: &str) -> bool {
     let normalized = name.to_ascii_lowercase();
+    // Underscore-prefixed functions are internal helpers by convention, even
+    // when a base contract calls them as `Base._transfer(...)`.
+    if normalized.starts_with('_') {
+        return false;
+    }
     matches!(
         normalized.as_str(),
         "safetransfer"
@@ -2797,6 +2818,67 @@ mod tests {
     fn analyze(source: &str) -> AnalysisContext {
         let (unit, comments) = parse(source, 0).expect("source must parse");
         AnalysisContext::new(PathBuf::from("test.sol"), source.to_owned(), unit, comments)
+    }
+
+    #[test]
+    fn treats_bare_uppercase_member_calls_as_library_calls() {
+        let source = r#"
+            pragma solidity ^0.8.20;
+            library L {
+                function f(uint256 value) internal pure returns (uint256) {
+                    return value;
+                }
+            }
+            library SafeERC20 {
+                function safeTransfer(address token, address to, uint256 amount) internal {}
+            }
+            contract Base {
+                function _transfer(address from, address to, uint256 amount) internal {}
+            }
+            contract Consumer is Base {
+                uint256 public stored;
+                function useLibrary(uint256 value) external {
+                    stored = L.f(value);
+                }
+                function transferToken(address token, address to, uint256 amount) external {
+                    SafeERC20.safeTransfer(token, to, amount);
+                }
+                function move(address to, uint256 amount) external {
+                    Base._transfer(address(this), to, amount);
+                }
+            }
+        "#;
+
+        let context = analyze(source);
+        let library_call = context
+            .functions
+            .iter()
+            .find(|function| function.name == "useLibrary")
+            .expect("useLibrary exists");
+        assert!(
+            library_call.external_calls.is_empty(),
+            "pure library calls must not be external: {:?}",
+            library_call.external_calls
+        );
+
+        let transfer = context
+            .functions
+            .iter()
+            .find(|function| function.name == "transferToken")
+            .expect("transferToken exists");
+        assert_eq!(transfer.external_calls.len(), 1);
+        assert_eq!(transfer.external_calls[0].method, "safeTransfer");
+
+        let internal = context
+            .functions
+            .iter()
+            .find(|function| function.name == "move")
+            .expect("move exists");
+        assert!(
+            internal.external_calls.is_empty(),
+            "base-qualified internal calls must not be external: {:?}",
+            internal.external_calls
+        );
     }
 
     #[test]

@@ -286,6 +286,8 @@ fn find_project_root(input: &Path) -> PathBuf {
         input.parent().unwrap_or(input)
     };
 
+    // Prefer explicit project configuration. `src/lib` is a common source
+    // directory and must not be mistaken for a Foundry dependency root.
     for ancestor in start.ancestors() {
         if ancestor.parent().is_none() {
             break;
@@ -293,9 +295,18 @@ fn find_project_root(input: &Path) -> PathBuf {
         if ancestor.join("foundry.toml").is_file()
             || ancestor.join("remappings.txt").is_file()
             || ancestor.join("solguard.toml").is_file()
-            || ancestor.join("node_modules").is_dir()
-            || ancestor.join("lib").is_dir()
         {
+            return ancestor.to_path_buf();
+        }
+    }
+
+    // Fall back to dependency-directory markers only when no config file was
+    // found in any ancestor.
+    for ancestor in start.ancestors() {
+        if ancestor.parent().is_none() {
+            break;
+        }
+        if ancestor.join("node_modules").is_dir() || ancestor.join("lib").is_dir() {
             return ancestor.to_path_buf();
         }
     }
@@ -1487,6 +1498,72 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("temp dir");
         dir
+    }
+
+    #[test]
+    fn resolves_using_for_library_calls_as_internal() {
+        let root = temp_dir("using-library");
+        fs::create_dir_all(root.join("src")).expect("src dir");
+        fs::write(
+            root.join("foundry.toml"),
+            "[profile.default]\nsrc = \"src\"\nlibs = []\n",
+        )
+        .expect("foundry.toml");
+        fs::write(
+            root.join("src/Lib.sol"),
+            r#"
+                pragma solidity ^0.8.20;
+                library Lib {
+                    function last(uint256 value) internal pure returns (uint256) {
+                        return value;
+                    }
+                }
+            "#,
+        )
+        .expect("library");
+        fs::write(
+            root.join("src/Consumer.sol"),
+            r#"
+                pragma solidity ^0.8.20;
+                import {Lib} from "./Lib.sol";
+                contract Consumer {
+                    using Lib for uint256;
+                    uint256 public stored;
+                    function read(uint256 value) external {
+                        stored = value.last();
+                    }
+                }
+            "#,
+        )
+        .expect("consumer");
+
+        let workspace = Workspace::discover(&root, false, false).expect("workspace loads");
+        let context = workspace
+            .context_for(&root.join("src/Consumer.sol"))
+            .expect("context builds");
+        let read = context
+            .functions
+            .iter()
+            .find(|function| function.name == "read")
+            .expect("read exists");
+        assert!(
+            read.external_calls.is_empty(),
+            "using-for library call must be internal: {:?}",
+            read.external_calls
+        );
+    }
+
+    #[test]
+    fn project_root_prefers_foundry_toml_over_src_lib() {
+        let root = temp_dir("src-lib-root");
+        fs::create_dir_all(root.join("src/lib")).expect("src/lib");
+        fs::write(
+            root.join("foundry.toml"),
+            "[profile.default]\nsrc = \"src\"\n",
+        )
+        .expect("foundry.toml");
+        fs::write(root.join("src/lib/Helper.sol"), "pragma solidity ^0.8.20;").expect("helper");
+        assert_eq!(super::project_root(&root.join("src")), root);
     }
 
     #[test]

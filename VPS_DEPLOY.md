@@ -47,7 +47,7 @@ cd ~/workspace/solguard
 forge --version
 solguard --version
 python3 -m vuln_forge classify examples/demo_vulnerable.sol
-python3 -m unittest tests.test_vuln_forge -q
+python3 -m pytest -q
 solguard surface . --contract Vault --format markdown
 ```
 

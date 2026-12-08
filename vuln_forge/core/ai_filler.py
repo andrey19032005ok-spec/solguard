@@ -170,6 +170,21 @@ class AIFiller:
         function = context.get("function_source") or context.get("function") or context.get("source") or ""
         signature = context.get("function_signature") or context.get("signature") or ""
         tokens = context.get("token_addresses") or context.get("tokens") or []
+        target_var = context.get("target_variable", "target")
+        attacker_var = context.get("attacker_variable", "ATTACKER")
+        profit_var = context.get("profit_variable", "profit")
+        stolen_var = context.get("stolen_shares_var", "stolenShares")
+        harvested = context.get("mode") == "harvested"
+        target_state = (
+            f"The inherited fixture already deployed the target as `{target_var}`."
+            if harvested
+            else "TARGET is a placeholder address with no code."
+        )
+        first_line = (
+            ""
+            if harvested
+            else f"- First statement must be exactly: {context.get('fixture_deploy_line', '')}"
+        )
         if context.get("compact"):
             contract_source = context.get("contract_source") or function
             return f"""Fill exactly one Foundry test block for a local fixture.
@@ -185,23 +200,23 @@ FIXTURE SOURCE:
 ```
 
 TEST STATE:
-- ATTACKER is already pranked and has 1 ether.
-- TARGET is a placeholder address with no code.
-- `stolenShares` and `profit` are declared internal variables.
+- {attacker_var} is already pranked and has 1 ether.
+- {target_state}
+- `{stolen_var}` and `{profit_var}` are declared internal variables.
 - Allowed cheatcodes: vm.deal, vm.prank, vm.startPrank, vm.stopPrank.
 
 Return ONLY Solidity statements for:
 {MARKER}
 
 Rules:
-- First statement must be exactly: {context.get("fixture_deploy_line", "")}
+{first_line}
 - Never call `TARGET.<member>`.
-- Use the deployed local variable for every call.
-- Do NOT call vm.startPrank or vm.stopPrank; ATTACKER is already the active pranked caller.
-- `withdraw` returns no value: call `instance.withdraw(1 ether);` and then set `{context.get("stolen_shares_var", "stolenShares")} = 1;`.
-- Do not redeclare `{context.get("stolen_shares_var", "stolenShares")}` or `profit`.
-- Set `{context.get("stolen_shares_var", "stolenShares")}` to a non-zero value.
-- Do not set `profit`; the shell computes it automatically.
+- Use `{target_var}` for every target call.
+- Do NOT call vm.startPrank or vm.stopPrank; {attacker_var} is already the active pranked caller.
+- `withdraw` returns no value: call `instance.withdraw(1 ether);` and then set `{stolen_var} = 1;`.
+- Do not redeclare `{stolen_var}` or `{profit_var}`.
+- Set `{stolen_var}` to a non-zero value.
+- Do not set `{profit_var}`; the shell computes it automatically.
 - No imports, pragma, contract/function wrappers, markdown, comments or TODO.
 """
         return f"""Target: {context.get("protocol", "unknown protocol")} on {context.get("target_chain", "unknown chain")}
@@ -214,6 +229,9 @@ FIXTURE CONTRACT (empty for a live fork target):
 
 MANDATORY FIRST LINE FOR LOCAL FIXTURE:
 {context.get("fixture_deploy_line", "")}
+
+TARGET VARIABLE IN SCOPE: {target_var}
+ATTACKER VARIABLE IN SCOPE: {attacker_var}
 
 TARGET FUNCTION SIGNATURE:
 {signature}
@@ -241,8 +259,9 @@ Requirements:
 - Return Solidity statements only, no markdown fences, no imports, no contract/function wrapper.
 - If FIXTURE CONTRACT is non-empty, TARGET is a placeholder with no code: the first statement must be the MANDATORY FIRST LINE above and all calls must use that local variable. Never call `TARGET.<member>`.
 - If EXECUTION CONTEXT says TARGET is a placeholder, deploy the fixture with `new <Contract>()` and use that local variable; never call members on the placeholder address.
-- Use the existing `TARGET`, `ATTACKER`, `TOKEN`, `IERC20`, `BALANCER_VAULT`, `AAVE_V3_POOL` and flash-loan helpers.
-- The statements must set `profit` (ETH delta) and `{context.get("stolen_shares_var", "stolenShares")}` when applicable.
+- If EXECUTION CONTEXT says the fixture already deployed the target, use `{target_var}` directly and do not redeploy it.
+- Use `{target_var}` for the target, `{attacker_var}` for the attacker, and existing token/flash-loan helpers where present.
+- The statements must set `{profit_var}` (ETH delta) and `{stolen_var}` when applicable.
 - Do not add `TODO`, placeholders or explanatory prose.
 - Keep the final `assertGt` checks meaningful: exploit must produce measurable attacker profit or permanent revert.
 """

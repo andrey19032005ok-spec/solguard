@@ -64,6 +64,7 @@ impl Detector for ArbitraryFromErc20Detector {
             }
 
             let mut seen = HashSet::new();
+            let callback_receivers = flash_loan_receivers(body);
             let before = findings.len();
             for_each_statement(body, &mut |statement| {
                 for_each_statement_expression(statement, &mut |expression| {
@@ -72,18 +73,39 @@ impl Detector for ArbitraryFromErc20Detector {
                         function.display_name.as_str(),
                         expression,
                         &from_names,
+                        &callback_receivers,
                         &mut seen,
                         &mut findings,
                     );
                 });
             });
 
-            if findings.len() == before && !function.taint_summary.param_to_transfer_from.is_empty()
+            let callback_param_indices = function
+                .params
+                .iter()
+                .enumerate()
+                .filter_map(|(index, parameter)| {
+                    parameter
+                        .name
+                        .as_ref()
+                        .filter(|name| callback_receivers.contains(*name))
+                        .map(|_| index)
+                })
+                .collect::<HashSet<_>>();
+            let uncovered_from = function
+                .taint_summary
+                .param_to_transfer_from
+                .iter()
+                .any(|index| !callback_param_indices.contains(index));
+            if findings.len() == before
+                && uncovered_from
+                && !function.taint_summary.param_to_transfer_from.is_empty()
             {
                 let params = function
                     .taint_summary
                     .param_to_transfer_from
                     .iter()
+                    .filter(|index| !callback_param_indices.contains(index))
                     .filter_map(|index| function.params.get(*index))
                     .filter_map(|parameter| parameter.name.as_deref())
                     .collect::<Vec<_>>();
@@ -118,6 +140,7 @@ fn check_call(
     function: &str,
     expression: &Expression,
     from_names: &HashSet<String>,
+    callback_receivers: &HashSet<String>,
     seen: &mut HashSet<Loc>,
     findings: &mut Vec<Finding>,
 ) {
@@ -131,7 +154,16 @@ fn check_call(
                 let Some(argument) = args.get(index) else {
                     continue;
                 };
-                if is_msg_sender(argument) || !is_parameter(argument, from_names) {
+                if is_msg_sender(argument) {
+                    continue;
+                }
+                let Some(name) = parameter_name(argument, from_names) else {
+                    continue;
+                };
+                // ERC-3156 pulls repayment from the receiver that was just
+                // called back. That is consensual, not an arbitrary third
+                // party's allowance.
+                if callback_receivers.contains(name) {
                     continue;
                 }
                 if !seen.insert(*loc) {
@@ -155,7 +187,40 @@ fn check_call(
     }
 
     for_each_expr_child(expression, &mut |child| {
-        check_call(context, function, child, from_names, seen, findings)
+        check_call(
+            context,
+            function,
+            child,
+            from_names,
+            callback_receivers,
+            seen,
+            findings,
+        )
+    });
+}
+
+fn flash_loan_receivers(body: &Statement) -> HashSet<String> {
+    let mut receivers = HashSet::new();
+    for_each_statement(body, &mut |statement| {
+        for_each_statement_expression(statement, &mut |expression| {
+            collect_flash_loan_receivers(expression, &mut receivers);
+        });
+    });
+    receivers
+}
+
+fn collect_flash_loan_receivers(expression: &Expression, receivers: &mut HashSet<String>) {
+    if let Expression::FunctionCall(_, callee, _) = expression {
+        if let Some((method, base_name)) = called_member(callee) {
+            if method == "onFlashLoan" {
+                if let Some(name) = base_name {
+                    receivers.insert(name.to_owned());
+                }
+            }
+        }
+    }
+    for_each_expr_child(expression, &mut |child| {
+        collect_flash_loan_receivers(child, receivers);
     });
 }
 
@@ -196,9 +261,15 @@ fn from_argument_indices(method: &str, base_name: Option<&str>, args: &[Expressi
 }
 
 fn is_parameter(expression: &Expression, from_names: &HashSet<String>) -> bool {
+    parameter_name(expression, from_names).is_some()
+}
+
+fn parameter_name<'a>(expression: &'a Expression, from_names: &HashSet<String>) -> Option<&'a str> {
     match unwrap_cast(expression) {
-        Expression::Variable(identifier) => from_names.contains(&identifier.name),
-        _ => false,
+        Expression::Variable(identifier) if from_names.contains(&identifier.name) => {
+            Some(&identifier.name)
+        }
+        _ => None,
     }
 }
 
@@ -364,6 +435,42 @@ mod tests {
         let findings = ArbitraryFromErc20Detector.check(&context(source));
         assert_eq!(findings.len(), 3);
         assert!(findings.iter().all(|finding| finding.rule_id == "SOL-129"));
+    }
+
+    #[test]
+    fn accepts_erc3156_repayment_from_the_callback_receiver() {
+        let source = r#"
+            pragma solidity ^0.8.20;
+            interface IERC20 {
+                function transferFrom(address from, address to, uint256 amount) external returns (bool);
+            }
+            interface IERC3156FlashBorrower {
+                function onFlashLoan(
+                    address initiator, address token, uint256 amount, uint256 fee, bytes calldata data
+                ) external returns (bytes32);
+            }
+            library SafeERC20 {
+                function safeTransferFrom(IERC20 token, address from, address to, uint256 amount) internal {}
+            }
+            contract Lender {
+                function flashLoan(
+                    IERC3156FlashBorrower receiver, IERC20 token, uint256 amount, bytes calldata data
+                ) external {
+                    if (receiver.onFlashLoan(msg.sender, address(token), amount, 0, data) != keccak256("ERC3156FlashBorrower.onFlashLoan")) {
+                        revert();
+                    }
+                    SafeERC20.safeTransferFrom(token, address(receiver), address(this), amount);
+                }
+            }
+            contract BadLender {
+                function pull(IERC3156FlashBorrower receiver, IERC20 token, uint256 amount) external {
+                    SafeERC20.safeTransferFrom(token, address(receiver), address(this), amount);
+                }
+            }
+        "#;
+        let findings = ArbitraryFromErc20Detector.check(&context(source));
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(findings[0].description.contains("BadLender.pull"));
     }
 
     #[test]

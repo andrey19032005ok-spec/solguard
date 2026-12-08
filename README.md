@@ -41,7 +41,7 @@ fork run against the mainnet PoolManager finished `inconclusive` with **0
 confirmed** hypotheses instead of exporting a false PoC. Full write-up:
 [`FIELD_AUDIT_2026-12-03_UNISWAP_V4_CORE.md`](FIELD_AUDIT_2026-12-03_UNISWAP_V4_CORE.md).
 
-## Field results (v0.4.0 benchmark; v1.0.7 keeps the same 28 detectors)
+## Field results (v0.4.0 benchmark; v1.0.8 keeps the same 28 detectors)
 
 The 395-file benchmark below is the measured v0.4.0 baseline. The v1.0.x
 release keeps the same detector registry and adds the Centurion KB/classifier,
@@ -245,6 +245,22 @@ internal write chains), external/value-flow entry points, access-control roles
 and setters without visible sanity checks. This works even when all 28
 detectors return zero findings. The same JSON is available over MCP as
 `solguard_attack_surface`.
+
+## Foundry Test-Harvester
+
+When an audited repository already ships `test/**/*.t.sol` or
+`script/**/*.s.sol` fixtures, Centurion reuses them instead of guessing a
+constructor. It finds contracts with `setUp()`, extracts deployed state
+variables (`vault`, `pool`, `token`, actors), matches the finding contract to
+the variable, and generates a `CenturionAttack` that inherits the fixture and
+calls `super.setUp()` when the base is virtual. If no unambiguous fixture
+exists, the Stage 14.1 standalone adapter is used unchanged.
+
+```bash
+# The orchestrator runs this automatically; inspect the result in Step 1:
+python -m vuln_forge audit <project> --execute
+# step[0]["test_fixtures"], step[0]["attack_surface"]
+```
 
 ## SolGuard Studio
 
@@ -476,7 +492,7 @@ solguard mcp --root .
 
 The MCP server uses the standard stdio transport: newline-delimited JSON-RPC
 2.0 on stdin/stdout, with diagnostics on stderr. It reports protocol
-`2024-11-05` and `serverInfo: {"name": "solguard", "version": "1.0.7"}`.
+`2024-11-05` and `serverInfo: {"name": "solguard", "version": "1.0.8"}`.
 Lifecycle methods (`initialize`, `notifications/initialized`, `ping`,
 `tools/list`, `tools/call`) are implemented without extra dependencies.
 
@@ -567,7 +583,7 @@ server defaults to the client's working directory; add
 
 ## GitHub Action
 
-Live release: <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v1.0.7>.
+Live release: <https://github.com/andrey19032005ok-spec/solguard/releases/tag/v1.0.8>.
 The composite action in `action.yml` downloads the matching release archive
 (verifying `SHA256SUMS`), scans the target, uploads SARIF to GitHub Code
 Scanning, and only then fails the job when findings reach `fail_on`:
@@ -614,11 +630,11 @@ threshold check.
 - `aarch64-apple-darwin`.
 
 It publishes `SHA256SUMS` plus `solguard-<version>.vsix`. The release body comes
-from `RELEASE_NOTES_<tag>.md` (for example `RELEASE_NOTES_v1.0.7.md`). The VSIX is
+from `RELEASE_NOTES_<tag>.md` (for example `RELEASE_NOTES_v1.0.8.md`). The VSIX is
 assembled by the dependency-free `package-vsix` command:
 
 ```powershell
-cargo run --quiet -- package-vsix --source editors/vscode --output solguard-1.0.7.vsix
+cargo run --quiet -- package-vsix --source editors/vscode --output solguard-1.0.8.vsix
 ```
 
 The command writes a normal ZIP/VSIX with `[Content_Types].xml`,
@@ -626,13 +642,13 @@ The command writes a normal ZIP/VSIX with `[Content_Types].xml`,
 are not required. Install it with:
 
 ```powershell
-code --install-extension solguard-1.0.7.vsix
+code --install-extension solguard-1.0.8.vsix
 ```
 
 The extension passes every VS Code workspace folder to the multi-root LSP and
 supports diagnostics, related information, preferred autofixes and
 `solguard-disable-next-line` quick fixes. It maps any LSP `edit.changes[uri]`
-into a `vscode.WorkspaceEdit` and propagates `isPreferred`. VSIX 1.0.7 is
+into a `vscode.WorkspaceEdit` and propagates `isPreferred`. VSIX 1.0.8 is
 packaged from `editors/vscode`; the 1.0.0 build was previously validated in
 VS Code 1.148.0 on a reentrancy + `tx.origin` + unchecked-call fixture:
 preferred `msg.sender`/`require(...)` edits were offered with
