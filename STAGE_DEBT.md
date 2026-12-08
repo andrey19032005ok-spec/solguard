@@ -16,3 +16,7 @@ silently ignored.
 - [Stage 18.1] [P1] `vuln_forge/core/medusa_runner.py` — Medusa is absent on this machine, so the config schema and counterexample parser are validated against fixtures, not a live Medusa binary.
 - [Stage 18.1] [P2] `vuln_forge/core/medusa_runner.py` — replay export assumes the generated invariant contract exposes `handler` and inherits `CenturionInvariant`; custom harness names are not supported.
 - [Stage 18.1] [P3] `vuln_forge/core/orchestrator.py` — only core Medusa controls (`workers`, sequence length, limit, timeout, corpus, deployment order) are wired; advanced coverage/corpus options remain config-file only.
+- [Stage 18.2] [P1] `vuln_forge/core/defi_harnesses.py` — playbooks are selected by known signatures (`deposit`, `withdraw`, `transfer`, `price`); whole classes of custom structs/proxies and non-ETH flows remain skipped.
+- [Stage 18.2] [P2] `vuln_forge/core/defi_harnesses.py` — the flashloan profile uses local `vm.deal`, not a real Aave/Balancer fork loan; live-fork borrowing is future work.
+- [Stage 18.2] [P2] `vuln_forge/core/defi_harnesses.py` — read-only oracle harness assumes a no-arg `price`/`getPrice`/`convertToAssets` getter and native ETH transfers; ERC-20 token deal/approval is not generated.
+- [Stage 18.2] [P3] `vuln_forge/core/defi_harnesses.py` — cross-function harness asserts unbacked victim shares rather than a general attacker-profit/victim-loss oracle.

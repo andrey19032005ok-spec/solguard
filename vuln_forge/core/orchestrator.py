@@ -26,6 +26,7 @@ from vuln_forge.core.execution import (
     StaticToolsRunner,
 )
 from vuln_forge.core.ai_filler import AIConfig, AIFiller
+from vuln_forge.core.defi_harnesses import run_defi_harnesses
 from vuln_forge.core.hypothesis_engine import run_hypothesis_loop
 from vuln_forge.core.invariant_engine import run_stateful_invariants
 from vuln_forge.core.medusa_runner import (
@@ -739,6 +740,11 @@ def run_closed_loop_audit(
     adapter_hypotheses = [item for item in hypotheses if item.kind == "adapter"]
     other_hypotheses = [item for item in hypotheses if item.kind != "adapter"]
     confirmed: list[Hypothesis] = []
+    defi_result: dict[str, Any] = {
+        "status": "skipped",
+        "reason": "execution disabled",
+        "harnesses": [],
+    }
     if execute:
         confirmed.extend(
             _run_adapters(
@@ -749,6 +755,17 @@ def run_closed_loop_audit(
             )
         )
         confirmed.extend(_run_hypotheses(other_hypotheses, forge, iterations))
+        defi_result = run_defi_harnesses(
+            root,
+            attack_surface,
+            classification,
+            fixtures=fixtures,
+            contract=contract,
+            forge_runner=forge,
+            out_dir=(Path(out_dir) / "defi") if out_dir else None,
+            include_flashloan=True,
+            include_dust=False,
+        )
     else:
         for hypothesis in hypotheses:
             hypothesis.status = "skipped"
@@ -781,12 +798,19 @@ def run_closed_loop_audit(
             "name": "Iterative Refutation via Execution",
             "status": "complete" if execute else "skipped",
             "tested": len(hypotheses),
-            "confirmed": len(confirmed) + int(hypothesis_result.get("confirmed", 0)),
+            "confirmed": (
+                len(confirmed)
+                + int(hypothesis_result.get("confirmed", 0))
+                + int(defi_result.get("confirmed", 0))
+            ),
             "llm_confirmed": int(hypothesis_result.get("confirmed", 0)),
             "llm_refuted": int(hypothesis_result.get("refuted", 0)),
+            "defi_confirmed": int(defi_result.get("confirmed", 0)),
+            "defi_refuted": int(defi_result.get("refuted", 0)),
             "discarded": len(hypotheses) - len(confirmed),
             "hypotheses": [hypothesis.to_dict() for hypothesis in hypotheses],
             "hypothesis_engine": hypothesis_result,
+            "defi_harnesses": defi_result,
         }
     )
 
