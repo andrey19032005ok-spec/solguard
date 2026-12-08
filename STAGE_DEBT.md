@@ -20,3 +20,7 @@ silently ignored.
 - [Stage 18.2] [P2] `vuln_forge/core/defi_harnesses.py` — the flashloan profile uses local `vm.deal`, not a real Aave/Balancer fork loan; live-fork borrowing is future work.
 - [Stage 18.2] [P2] `vuln_forge/core/defi_harnesses.py` — read-only oracle harness assumes a no-arg `price`/`getPrice`/`convertToAssets` getter and native ETH transfers; ERC-20 token deal/approval is not generated.
 - [Stage 18.2] [P3] `vuln_forge/core/defi_harnesses.py` — cross-function harness asserts unbacked victim shares rather than a general attacker-profit/victim-loss oracle.
+- [Stage 18.3] [P1] `vuln_forge/core/math_props.py` — pair discovery supports payable `deposit()` + `withdraw(uint256)`; non-payable ERC-20 deposit/mint needs token `deal`/approval and is currently skipped.
+- [Stage 18.3] [P2] `vuln_forge/core/math_props.py` — `mint_redeem_no_arbitrage` is generated only for payable `mint`; the common ERC-4626 `mint(uint256)` path is not yet covered.
+- [Stage 18.3] [P2] `vuln_forge/core/math_props.py` — paired properties use `vm.deal` and native ETH; Halmos compatibility is not validated because the Halmos binary is absent.
+- [Stage 18.3] [P3] `vuln_forge/core/math_props.py` — pair detection is name-based and file-local; inherited/proxy pair functions are not resolved.

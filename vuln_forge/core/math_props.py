@@ -45,6 +45,7 @@ class MathTarget:
     source_text: str = ""
     deployable: bool = True
     properties: list[str] = field(default_factory=list)
+    pair: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -60,6 +61,7 @@ class MathTarget:
             "constructor_args": self.constructor_args,
             "deployable": self.deployable,
             "properties": self.properties,
+            "pair": self.pair,
         }
 
 
@@ -91,11 +93,15 @@ def _nearest_contract(text: str, position: int) -> tuple[str, str]:
 def extract_math_targets(project_root: str | Path) -> list[dict[str, Any]]:
     root = Path(project_root)
     targets: dict[tuple[str, str, int], MathTarget] = {}
+    pair_candidates: dict[tuple[str, str], str] = {}
     for path in sorted(root.rglob("*.sol")):
         if any(part in {".git", "lib", "node_modules", "target", "out", "cache"} for part in path.parts):
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
         relative = str(path.relative_to(root)).replace("\\", "/")
+        for contract_match in _CONTRACT.finditer(text):
+            if contract_match.group(1) == "contract":
+                pair_candidates[(contract_match.group(2), relative)] = text
         for match in _FUNCTION.finditer(text):
             name = match.group(1)
             if name not in MATH_NAMES:
@@ -143,7 +149,84 @@ def extract_math_targets(project_root: str | Path) -> list[dict[str, Any]]:
             [part for part in target.args.split(",") if part.strip()]
         ) == 3:
             target.properties.append("muldiv_no_leak")
+    for (contract, file), source_text in pair_candidates.items():
+        pair = _pair_target(contract, file, source_text)
+        if pair is not None:
+            result.append(pair)
     return [target.to_dict() for target in result if target.properties and target.deployable]
+
+
+def _pair_target(contract: str, file: str, text: str) -> MathTarget | None:
+    functions: dict[str, MathTarget] = {}
+    for match in _FUNCTION.finditer(text):
+        name = match.group(1)
+        if name not in {"deposit", "withdraw", "redeem", "mint"}:
+            continue
+        owner, kind = _nearest_contract(text, match.start())
+        if owner != contract or kind != "contract":
+            continue
+        signature_tail = match.group(3)
+        visibility_match = re.search(r"\b(external|public|internal|private)\b", signature_tail)
+        visibility = visibility_match.group(1) if visibility_match else "external"
+        mutability_match = re.search(r"\b(pure|view|payable)\b", signature_tail)
+        mutability = mutability_match.group(1) if mutability_match else "nonpayable"
+        returns_match = re.search(r"\breturns\s*\(([^)]*)\)", signature_tail)
+        functions[name] = MathTarget(
+            function=name,
+            args=match.group(2).strip(),
+            file=file,
+            line=text.count("\n", 0, match.start()) + 1,
+            contract=contract,
+            kind=kind,
+            visibility=visibility,
+            mutability=mutability,
+            returns=returns_match.group(1).strip() if returns_match else "",
+            constructor_args=_constructor_args(text),
+            source_text=text,
+        )
+    deposit = functions.get("deposit")
+    if deposit is None:
+        return None
+    if deposit.visibility not in {"external", "public"}:
+        return None
+    if deposit.args.strip() or deposit.mutability != "payable":
+        return None
+    if _constructor_args(text):
+        return None
+    shares_getter = ""
+    if re.search(r"\bpublic\s+shares\b", text):
+        shares_getter = "shares"
+    elif re.search(r"\bpublic\s+balanceOf\b", text):
+        shares_getter = "balanceOf"
+    pair: dict[str, Any] = {"shares_getter": shares_getter}
+    properties = ["deposit_nonzero_shares"]
+    if "withdraw" in functions:
+        pair["withdraw"] = functions["withdraw"].function
+        properties.extend(
+            ["deposit_withdraw_roundtrip", "dust_donation_no_share_leak"]
+        )
+    elif "redeem" in functions:
+        pair["redeem"] = functions["redeem"].function
+        properties.append("deposit_withdraw_roundtrip")
+    if (
+        "mint" in functions
+        and "redeem" in functions
+        and functions["mint"].mutability == "payable"
+    ):
+        pair["mint"] = functions["mint"].function
+        pair["mint_redeem"] = True
+        properties.append("mint_redeem_no_arbitrage")
+    if not shares_getter:
+        properties = [
+            name
+            for name in properties
+            if name not in {"deposit_nonzero_shares", "dust_donation_no_share_leak"}
+        ]
+    if not properties:
+        return None
+    deposit.properties = properties
+    deposit.pair = pair
+    return deposit
 
 
 def _constructor_args_supported(args: str) -> bool:
@@ -201,6 +284,49 @@ def _property_body(target: dict[str, Any], property_name: str) -> str:
         uint256 result = {_call(target, instance, ['a', 'b', 'c'])};
         assertGe(result, exact, "mulDiv rounded below floor");
         assertLe(result, exact + 1, "mulDiv leaked more than one wei");"""
+    pair = target.get("pair") or {}
+    if property_name == "deposit_withdraw_roundtrip":
+        withdraw = pair.get("withdraw")
+        if not withdraw:
+            return ""
+        return f"""        uint256 amount = 1 + (x % 1e24);
+        vm.deal(address(this), amount);
+        uint256 before = address(this).balance;
+        {instance}.deposit{{value: amount}}();
+        {instance}.{withdraw}(amount);
+        assertLe(address(this).balance, before, "withdraw returned more than deposited");"""
+    if property_name == "dust_donation_no_share_leak":
+        withdraw = pair.get("withdraw")
+        getter = pair.get("shares_getter")
+        if not withdraw or not getter:
+            return ""
+        return f"""        uint256 amount = 1 ether;
+        vm.deal(address(this), amount);
+        {instance}.deposit{{value: amount}}();
+        uint256 sharesBefore = {instance}.{getter}(address(this));
+        vm.deal(address({instance}), address({instance}).balance + 1);
+        {instance}.{withdraw}(1);
+        uint256 sharesAfter = {instance}.{getter}(address(this));
+        assertLt(sharesAfter, sharesBefore, "dust withdrawal must burn shares");"""
+    if property_name == "deposit_nonzero_shares":
+        getter = pair.get("shares_getter")
+        if not getter:
+            return ""
+        return f"""        uint256 amount = 1 + (x % 1e24);
+        vm.deal(address(this), amount);
+        {instance}.deposit{{value: amount}}();
+        assertGt({instance}.{getter}(address(this)), 0, "deposit minted zero shares");"""
+    if property_name == "mint_redeem_no_arbitrage":
+        mint = pair.get("mint")
+        redeem = pair.get("redeem")
+        if not mint or not redeem:
+            return ""
+        return f"""        uint256 shares = 1 + (x % 1e24);
+        uint256 before = address(this).balance;
+        vm.deal(address(this), shares);
+        {instance}.{mint}{{value: shares}}(shares);
+        {instance}.{redeem}(shares);
+        assertLe(address(this).balance, before, "mint/redeem roundtrip extracted value");"""
     return ""
 
 
@@ -220,7 +346,7 @@ def symbolic_source(targets: list[dict[str, Any]], harness: str = "CenturionSymb
     lines.extend(["", f"contract {harness} is Test {{"])
     for name in contracts:
         lines.append(f"    {name} internal target_{name};")
-    lines.extend(["", "    function setUp() public {"])
+    lines.extend(["", "    receive() external payable {}", "", "    function setUp() public {"])
     for name, target in contracts.items():
         if target.get("constructor_args"):
             lines.append(f"        // target_{name} requires constructor args; deploy externally")
