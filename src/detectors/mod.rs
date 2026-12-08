@@ -8,11 +8,15 @@ mod decimal_scaling;
 mod delegate_storage;
 mod divide_before_multiply;
 mod donation_attack;
+mod eip712_signature;
 mod eip7702;
 mod erc20_approve_deadline;
 mod erc4626_inflation;
 mod fee_on_transfer;
 mod fee_on_transfer_inbound;
+mod l2_sequencer_oracle;
+mod l2_timing;
+mod l2_utils;
 mod missing_slippage;
 mod msg_value_loop;
 mod permit_deadline;
@@ -43,11 +47,14 @@ pub use decimal_scaling::DecimalScalingDetector;
 pub use delegate_storage::DelegateStorageDetector;
 pub use divide_before_multiply::DivideBeforeMultiplyDetector;
 pub use donation_attack::DonationAttackDetector;
+pub use eip712_signature::Eip712SignatureDetector;
 pub use eip7702::Eip7702BrokenEoaAssumptionDetector;
 pub use erc20_approve_deadline::Erc20ApproveDeadlineDetector;
 pub use erc4626_inflation::Erc4626InflationDetector;
 pub use fee_on_transfer::FeeOnTransferDetector;
 pub use fee_on_transfer_inbound::FeeOnTransferInboundDetector;
+pub use l2_sequencer_oracle::L2SequencerOracleDetector;
+pub use l2_timing::L2TimingDetector;
 pub use missing_slippage::MissingSlippageDetector;
 pub use msg_value_loop::MsgValueInLoopDetector;
 pub use permit_deadline::UnsafePermitOrInfiniteDeadlineDetector;
@@ -104,5 +111,8 @@ pub fn default_detectors() -> Vec<Box<dyn Detector>> {
         Box::new(FeeOnTransferInboundDetector),
         Box::new(TokenDecimalsMismatchDetector),
         Box::new(Erc20ApproveDeadlineDetector),
+        Box::new(L2SequencerOracleDetector),
+        Box::new(Eip712SignatureDetector),
+        Box::new(L2TimingDetector),
     ]
 }
