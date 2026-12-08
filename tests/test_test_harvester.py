@@ -189,6 +189,94 @@ def test_standalone_adapter_still_works_without_fixture(tmp_path: Path) -> None:
     assert "target.initialize(address(ATTACKER));" in built["body"]
 
 
+def test_resolves_inherited_fixture_and_helper_deployment(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir(parents=True)
+    (tmp_path / "test").mkdir(parents=True)
+    (tmp_path / "foundry.toml").write_text(
+        '[profile.default]\nsrc = "src"\ntest = "test"\nlibs = []\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "src" / "Target.sol").write_text(
+        """
+        pragma solidity ^0.8.20;
+        contract Target {
+            uint256 public value;
+            function initialize(uint256 next) external {
+                value = next;
+            }
+        }
+        """,
+        encoding="utf-8",
+    )
+    (tmp_path / "test" / "BaseFixture.sol").write_text(
+        """
+        pragma solidity ^0.8.20;
+        import "forge-std/Test.sol";
+        import {Target} from "../src/Target.sol";
+
+        contract BaseFixture is Test {
+            Target internal target;
+            function _deploy() internal {
+                target = new Target();
+            }
+        }
+        """,
+        encoding="utf-8",
+    )
+    (tmp_path / "test" / "Child.t.sol").write_text(
+        """
+        pragma solidity ^0.8.20;
+        import {BaseFixture} from "./BaseFixture.sol";
+
+        contract ChildTest is BaseFixture {
+            function setUp() public {
+                _deploy();
+            }
+        }
+        """,
+        encoding="utf-8",
+    )
+
+    fixtures = discover_fixtures(tmp_path)
+    assert {fixture.contract for fixture in fixtures} == {"ChildTest"}
+    fixture = fixtures[0]
+    variables = {variable.name: variable for variable in fixture.variables}
+    assert variables["target"].type_name == "Target"
+    assert variables["target"].initializer_type == "Target"
+    assert variables["target"].initialized
+
+    match = match_fixture(fixtures, "Target", "src/Target.sol")
+    assert match is not None
+    assert match.fixture.contract == "ChildTest"
+    assert match.variable.name == "target"
+    shell = render_shell(match, tmp_path / "test" / "centurion")
+    assert shell.base_contract == "ChildTest"
+    assert shell.set_up_override == ""
+
+    target_finding = {
+        "rule_id": "SOL-126",
+        "severity": "high",
+        "contract": "Target",
+        "function": "initialize",
+        "file": "src/Target.sol",
+    }
+    target_inspection = {
+        "contract": "Target",
+        "function": "initialize",
+        "signature": "function initialize(uint256 next) external",
+        "file": "src/Target.sol",
+        "state_variables": {"writes": [{"name": "value", "type": "uint256"}]},
+        "calls": {"external": []},
+    }
+    built = build_adapter(
+        tmp_path, target_finding, target_inspection, fixture=match
+    )
+    assert built["supported"] is True
+    assert built["mode"] == "harvested"
+    assert "contract CenturionAttack is ChildTest" in built["template"]
+    assert "target.initialize(1);" in built["body"]
+
+
 def test_no_match_for_unrelated_contract(tmp_path: Path) -> None:
     write_project(tmp_path)
     fixtures = discover_fixtures(tmp_path)

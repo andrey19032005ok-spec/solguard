@@ -95,6 +95,31 @@ class Fixture:
 
 
 @dataclass(frozen=True)
+class FunctionSource:
+    name: str
+    params: tuple[str, ...]
+    body: str
+    line: int
+    virtual: bool
+    visibility: str
+
+
+@dataclass(frozen=True)
+class ContractSource:
+    path: Path
+    relative_path: str
+    pragma: str
+    name: str
+    bases: tuple[str, ...]
+    imports: dict[str, str]
+    variables: tuple[FixtureVariable, ...]
+    functions: dict[tuple[str, int], FunctionSource]
+    setup: FunctionSource | None
+    is_abstract: bool
+    source: str
+
+
+@dataclass(frozen=True)
 class FixtureMatch:
     fixture: Fixture
     variable: FixtureVariable
@@ -307,6 +332,176 @@ def _apply_setup(
     return tuple(result)
 
 
+_FUNCTION_START_RE = re.compile(
+    r"\bfunction\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*([^{;]*)\{", re.DOTALL
+)
+_ASSIGN_NEW_RE = re.compile(
+    r"\b([A-Za-z_]\w*)\s*=\s*new\s+([A-Za-z_]\w*)\s*\("
+)
+_CALL_RE = re.compile(r"\b([A-Za-z_]\w*)\s*\(")
+_CALL_KEYWORDS = {
+    "if",
+    "for",
+    "while",
+    "return",
+    "require",
+    "assert",
+    "revert",
+    "emit",
+    "new",
+    "function",
+    "keccak256",
+    "abi",
+    "type",
+    "super",
+    "this",
+}
+
+
+@dataclass
+class MergedContract:
+    variables: dict[str, FixtureVariable]
+    functions: dict[tuple[str, int], FunctionSource]
+    setup: FunctionSource | None
+
+
+def _function_params(raw: str) -> tuple[str, ...]:
+    names: list[str] = []
+    for index, part in enumerate(raw.split(",")):
+        part = part.strip()
+        if not part:
+            continue
+        match = re.search(r"([A-Za-z_]\w*)\s*$", part)
+        names.append(match.group(1) if match else f"arg{index}")
+    return tuple(names)
+
+
+def _parse_functions(
+    body: str, masked_body: str, text: str, body_offset: int
+) -> dict[tuple[str, int], FunctionSource]:
+    functions: dict[tuple[str, int], FunctionSource] = {}
+    for match in _FUNCTION_START_RE.finditer(masked_body):
+        open_relative = match.end() - 1
+        close_relative = _find_matching_brace(masked_body, open_relative)
+        if close_relative == -1:
+            continue
+        name = match.group(1)
+        params = _function_params(match.group(2))
+        header = match.group(3)
+        visibility_match = re.search(r"\b(public|internal|external|private)\b", header)
+        visibility = visibility_match.group(1) if visibility_match else "public"
+        open_absolute = body_offset + open_relative
+        close_absolute = body_offset + close_relative
+        functions[(name, len(params))] = FunctionSource(
+            name=name,
+            params=params,
+            body=text[open_absolute + 1 : close_absolute],
+            line=text.count("\n", 0, open_absolute) + 1,
+            virtual=bool(re.search(r"\bvirtual\b", header)),
+            visibility=visibility,
+        )
+    return functions
+
+
+def _parse_contracts(path: Path, root: Path, text: str) -> list[ContractSource]:
+    masked = _mask_non_code(text)
+    pragma_match = _PRAGMA_RE.search(masked)
+    pragma = pragma_match.group(1).strip() if pragma_match else ""
+    imports = _parse_imports(text)
+    contracts: list[ContractSource] = []
+    for match in _CONTRACT_RE.finditer(masked):
+        name = match.group(1)
+        open_brace = match.end() - 1
+        close_brace = _find_matching_brace(masked, open_brace)
+        if close_brace == -1:
+            continue
+        body = text[open_brace + 1 : close_brace]
+        body_masked = masked[open_brace + 1 : close_brace]
+        functions = _parse_functions(body, body_masked, text, open_brace + 1)
+        contracts.append(
+            ContractSource(
+                path=path,
+                relative_path=path.relative_to(root).as_posix(),
+                pragma=pragma,
+                name=name,
+                bases=_split_bases(match.group(2) or ""),
+                imports=imports,
+                variables=_parse_variables(body, body_masked, open_brace + 1, text),
+                functions=functions,
+                setup=functions.get(("setUp", 0)),
+                is_abstract=match.group(0).lstrip().startswith("abstract"),
+                source=text,
+            )
+        )
+    return contracts
+
+
+def _merge_contract(
+    contract: ContractSource,
+    by_name: dict[str, ContractSource],
+    visiting: set[str] | None = None,
+) -> MergedContract:
+    visiting = visiting or set()
+    if contract.name in visiting:
+        return MergedContract({}, {}, contract.setup)
+    visiting.add(contract.name)
+    variables: dict[str, FixtureVariable] = {}
+    functions: dict[tuple[str, int], FunctionSource] = {}
+    setup = contract.setup
+    for base_name in contract.bases:
+        base = by_name.get(base_name)
+        if base is None:
+            continue
+        merged = _merge_contract(base, by_name, visiting)
+        variables.update(merged.variables)
+        functions.update(merged.functions)
+        if setup is None and merged.setup is not None:
+            setup = merged.setup
+    variables.update({variable.name: variable for variable in contract.variables})
+    functions.update(contract.functions)
+    if contract.setup is not None:
+        setup = contract.setup
+    visiting.remove(contract.name)
+    return MergedContract(variables, functions, setup)
+
+
+def _deployment_variables(
+    merged: MergedContract, setup: FunctionSource | None
+) -> dict[str, FixtureVariable]:
+    if setup is None:
+        return merged.variables
+    deployments: dict[str, str] = {}
+
+    def trace(function: FunctionSource, visited: set[tuple[str, int]]) -> None:
+        key = (function.name, len(function.params))
+        if key in visited:
+            return
+        visited.add(key)
+        for match in _ASSIGN_NEW_RE.finditer(function.body):
+            deployments[match.group(1)] = match.group(2)
+        for match in _CALL_RE.finditer(function.body):
+            name = match.group(1)
+            if name in _CALL_KEYWORDS:
+                continue
+            candidates = [
+                candidate
+                for (candidate_name, _), candidate in merged.functions.items()
+                if candidate_name == name
+            ]
+            for candidate in candidates:
+                trace(candidate, visited)
+
+    trace(setup, set())
+    variables = _apply_setup(tuple(merged.variables.values()), setup.body)
+    by_name = {variable.name: variable for variable in variables}
+    for name, type_name in deployments.items():
+        if name in by_name:
+            by_name[name] = replace(
+                by_name[name], initialized=True, initializer_type=type_name
+            )
+    return by_name
+
+
 def _looks_like_test(name: str, bases: tuple[str, ...], imports: dict[str, str]) -> bool:
     if not bases:
         return name.lower().endswith("test")
@@ -379,17 +574,48 @@ def discover_fixtures(project_root: str | Path) -> list[Fixture]:
     root = Path(project_root).resolve()
     paths = sorted(
         {
-            *root.glob("test/**/*.t.sol"),
+            *root.glob("test/**/*.sol"),
             *root.glob("script/**/*.s.sol"),
         }
     )
-    fixtures: list[Fixture] = []
+    contracts: list[ContractSource] = []
     for path in paths:
         try:
             text = path.read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        fixtures.extend(_parse_file(path, root, text))
+        contracts.extend(_parse_contracts(path, root, text))
+
+    by_name: dict[str, ContractSource] = {}
+    for contract in contracts:
+        existing = by_name.get(contract.name)
+        if existing is None or len(contract.functions) > len(existing.functions):
+            by_name[contract.name] = contract
+
+    fixtures: list[Fixture] = []
+    for contract in contracts:
+        merged = _merge_contract(contract, by_name)
+        if merged.setup is None:
+            continue
+        if not _looks_like_test(contract.name, contract.bases, contract.imports):
+            continue
+        variables = _deployment_variables(merged, merged.setup)
+        fixtures.append(
+            Fixture(
+                path=contract.path,
+                relative_path=contract.relative_path,
+                pragma=contract.pragma,
+                contract=contract.name,
+                bases=contract.bases,
+                imports=contract.imports,
+                variables=tuple(variables.values()),
+                set_up_virtual=merged.setup.virtual,
+                set_up_visibility=merged.setup.visibility,
+                set_up_line=merged.setup.line,
+                source=contract.source,
+                is_abstract=contract.is_abstract,
+            )
+        )
     return fixtures
 
 
