@@ -1,0 +1,226 @@
+"""Stage 16.1: deterministic stateful invariant engine tests."""
+
+from __future__ import annotations
+
+import shutil
+from pathlib import Path
+
+import pytest
+
+from vuln_forge.core.invariant_engine import (
+    build_invariant_plan,
+    run_stateful_invariants,
+)
+from vuln_forge.core.test_harvester import discover_fixtures, match_fixture
+
+ROOT = Path(__file__).resolve().parents[1]
+SHIM = ROOT / "tests" / "fixtures" / "centurion" / "lib" / "forge-std" / "src" / "Test.sol"
+
+
+def _surface(entries: list[tuple[str, str, bool]], *, privileged: bool = False) -> dict:
+    entry_points = []
+    for name, signature, payable in entries:
+        entry_points.append(
+            {
+                "function": name,
+                "signature": signature,
+                "reasons": ["state_writer", "payable"] if payable else ["state_writer"],
+                "payable": payable,
+                "modifiers": ["onlyOwner"] if privileged and name == "setFee" else [],
+                "writes": ["value"],
+            }
+        )
+    return {
+        "contracts": [
+            {
+                "name": "RewardVault",
+                "file": "src/RewardVault.sol",
+                "state_variables": [],
+                "entry_points": entry_points,
+                "access_control": {
+                    "privileged": (
+                        [{"role": "onlyOwner", "functions": [{"function": "setFee"}]}]
+                        if privileged
+                        else []
+                    ),
+                    "inline_auth": [],
+                    "guards": [],
+                },
+            }
+        ]
+    }
+
+
+def _write_project(tmp_path: Path, source_name: str) -> Path:
+    (tmp_path / "src").mkdir(parents=True)
+    (tmp_path / "test").mkdir()
+    shutil.copyfile(
+        ROOT / "benchmarks" / "invariants" / source_name,
+        tmp_path / "src" / "RewardVault.sol",
+    )
+    (tmp_path / "lib" / "forge-std" / "src").mkdir(parents=True)
+    shutil.copyfile(SHIM, tmp_path / "lib" / "forge-std" / "src" / "Test.sol")
+    (tmp_path / "foundry.toml").write_text(
+        '[profile.default]\nsrc = "src"\ntest = "test"\nlibs = ["lib"]\nsolc_version = "0.8.20"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "remappings.txt").write_text(
+        "forge-std/=lib/forge-std/src/\n", encoding="utf-8"
+    )
+    return tmp_path
+
+
+def test_handler_has_actors_bounds_ghosts_and_payable_value(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "RewardVault.sol").write_text(
+        "pragma solidity ^0.8.20; contract RewardVault { function deposit() external payable {} }",
+        encoding="utf-8",
+    )
+    surface = _surface(
+        [
+            ("deposit", "deposit()", True),
+            ("withdraw", "withdraw(uint256)", False),
+            ("claim", "claim()", False),
+        ]
+    )
+    plan = build_invariant_plan(tmp_path, surface)
+    assert not isinstance(plan, dict)
+    handler = plan.handler_source
+    for expected in (
+        "alice",
+        "bob",
+        "attacker",
+        "ghost_totalDeposited",
+        "ghost_totalWithdrawn",
+        "ghost_rewardsClaimed",
+        "ghost_calls",
+        "warpTime",
+        "bound(valueSeed, 0, 10 ether)",
+        'target.call{value: value}(abi.encodeWithSignature("deposit()"))',
+    ):
+        assert expected in handler, expected
+    invariant = plan.invariant_source
+    assert "invariant_solvency" in invariant
+    assert "invariant_no_free_money" in invariant
+    assert "CenturionHandler.call_0_deposit.selector" in invariant
+
+
+def test_privileged_and_guarded_entries_are_skipped(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "RewardVault.sol").write_text(
+        "pragma solidity ^0.8.20; contract RewardVault { function deposit() external payable {} }",
+        encoding="utf-8",
+    )
+    surface = _surface(
+        [
+            ("setFee", "setFee(uint256)", False),
+            ("swap", "swap(uint256)", False),
+            ("deposit", "deposit()", True),
+        ],
+        privileged=True,
+    )
+    surface["contracts"][0]["entry_points"][1]["modifiers"] = ["onlyWhenUnlocked"]
+    plan = build_invariant_plan(tmp_path, surface)
+    assert not isinstance(plan, dict)
+    signatures = [entry.signature for entry in plan.entries]
+    assert signatures == ["deposit()"]
+    assert any("privileged" in reason for reason in plan.skipped)
+    assert any("guard" in reason for reason in plan.skipped)
+
+
+def test_virtual_fixture_uses_super_setup_in_invariant(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "test").mkdir()
+    (tmp_path / "src" / "Vault.sol").write_text(
+        """
+        pragma solidity ^0.8.20;
+        contract Vault {
+            address public owner;
+            constructor() {}
+            function initialize(address next) external {
+                owner = next;
+            }
+        }
+        """,
+        encoding="utf-8",
+    )
+    (tmp_path / "test" / "Vault.t.sol").write_text(
+        """
+        pragma solidity ^0.8.20;
+        import "forge-std/Test.sol";
+        import {Vault} from "../src/Vault.sol";
+        contract VaultTest is Test {
+            Vault internal vault;
+            function setUp() public virtual {
+                vault = new Vault();
+            }
+        }
+        """,
+        encoding="utf-8",
+    )
+    (tmp_path / "foundry.toml").write_text(
+        '[profile.default]\nsrc = "src"\ntest = "test"\nlibs = []\n',
+        encoding="utf-8",
+    )
+    fixtures = discover_fixtures(tmp_path)
+    match = match_fixture(fixtures, "Vault", "src/Vault.sol", purpose="invariant")
+    assert match is not None
+    surface = _surface([("initialize", "initialize(address)", False)])
+    surface["contracts"][0]["name"] = "Vault"
+    surface["contracts"][0]["file"] = "src/Vault.sol"
+    plan = build_invariant_plan(tmp_path, surface, fixture=match)
+    assert not isinstance(plan, dict)
+    assert "contract CenturionInvariant is VaultTest" in plan.invariant_source
+    assert "super.setUp();" in plan.invariant_source
+    assert "address(vault)" in plan.invariant_source
+
+
+def test_missing_surface_is_skipped() -> None:
+    result = run_stateful_invariants("/tmp/project", {"contracts": []})
+    assert result["status"] == "skipped"
+
+
+@pytest.mark.skipif(shutil.which("forge") is None, reason="forge not installed")
+def test_vuln_confirms_with_sequence_and_safe_passes(tmp_path: Path) -> None:
+    vuln = _write_project(tmp_path / "vuln", "vuln.sol")
+    safe = _write_project(tmp_path / "safe", "safe.sol")
+    surface = _surface(
+        [
+            ("claim", "claim()", False),
+            ("deposit", "deposit()", True),
+            ("fundRewards", "fundRewards()", True),
+            ("withdraw", "withdraw(uint256)", False),
+        ]
+    )
+    safe_surface = {
+        **surface,
+        "contracts": [
+            {
+                **surface["contracts"][0],
+                "entry_points": surface["contracts"][0]["entry_points"],
+            }
+        ],
+    }
+    # vuln has no fundRewards; keeping it in the selector matrix is harmless
+    # because the low-level call returns false when the function is absent.
+    vuln_result = run_stateful_invariants(
+        vuln,
+        surface,
+        runs=8,
+        depth=4,
+        out_dir=tmp_path / "out-vuln",
+    )
+    safe_result = run_stateful_invariants(
+        safe,
+        safe_surface,
+        runs=8,
+        depth=4,
+        out_dir=tmp_path / "out-safe",
+    )
+    assert vuln_result["status"] == "confirmed", vuln_result
+    assert vuln_result["sequence"], vuln_result
+    assert "solvency" in vuln_result["broken_invariant"]
+    assert safe_result["status"] == "passed", safe_result
+    assert safe_result["broken_invariant"] == ""
+    assert (tmp_path / "out-vuln" / "invariant_result.json").is_file()
+    assert (tmp_path / "out-safe" / "invariant_result.json").is_file()

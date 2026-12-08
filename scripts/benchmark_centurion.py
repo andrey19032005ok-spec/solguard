@@ -49,6 +49,8 @@ def _audit(project: Path, ai_provider: str, iterations: int) -> dict[str, Any]:
         iterations=iterations,
         ai_provider=ai_provider,
         out_dir=project / "centurion_output",
+        invariant_runs=8,
+        invariant_depth=4,
     )
 
 

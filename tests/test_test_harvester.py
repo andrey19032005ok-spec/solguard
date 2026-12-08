@@ -131,6 +131,50 @@ def test_prefers_poc_fixture_and_penalizes_impl_handles(tmp_path: Path) -> None:
     assert match.variable.name == "vault"
 
 
+def test_invariant_purpose_prefers_minimal_base_fixture(tmp_path: Path) -> None:
+    write_project(tmp_path)
+    (tmp_path / "test" / "Vault.t.sol").unlink()
+    (tmp_path / "test" / "BaseFixture.sol").write_text(
+        """
+        pragma solidity ^0.8.20;
+        import "forge-std/Test.sol";
+        import {Vault} from "../src/Vault.sol";
+
+        contract BaseFixture is Test {
+            Vault internal vault;
+            function setUp() public virtual {
+                vault = new Vault();
+            }
+        }
+        """,
+        encoding="utf-8",
+    )
+    leaf_tests = "\n".join(
+        f"    function test_leaf_{index}() public {{}}" for index in range(20)
+    )
+    (tmp_path / "test" / "Leaf.t.sol").write_text(
+        f"""
+        pragma solidity ^0.8.20;
+        import {{BaseFixture}} from "./BaseFixture.sol";
+
+        contract LeafTest is BaseFixture {{
+{leaf_tests}
+        }}
+        """,
+        encoding="utf-8",
+    )
+    fixtures = discover_fixtures(tmp_path)
+    match = match_fixture(
+        fixtures,
+        "Vault",
+        "src/Vault.sol",
+        purpose="invariant",
+    )
+    assert match is not None
+    assert match.fixture.contract == "BaseFixture"
+    assert match.fixture.test_function_count == 0
+
+
 def test_non_virtual_setup_does_not_generate_override(tmp_path: Path) -> None:
     write_project(tmp_path, setup="public")
     fixtures = discover_fixtures(tmp_path)

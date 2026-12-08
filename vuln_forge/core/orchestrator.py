@@ -26,6 +26,7 @@ from vuln_forge.core.execution import (
     StaticToolsRunner,
 )
 from vuln_forge.core.ai_filler import AIConfig, AIFiller
+from vuln_forge.core.invariant_engine import run_stateful_invariants
 from vuln_forge.core.low_level_scanner import scan_low_level_traps
 from vuln_forge.core.math_props import extract_math_targets, symbolic_source
 from vuln_forge.core.solguard_bridge import inspect_function
@@ -404,6 +405,18 @@ def _fill_marker(template: str, body: str) -> str:
     return template.replace(MARKER, indented)
 
 
+def _run_adapter_test(forge_runner: Any, source: str, name: str) -> dict[str, Any]:
+    filtered = getattr(forge_runner, "run_test_filtered", None)
+    if filtered is not None:
+        return filtered(
+            source,
+            name,
+            match_contract="CenturionAttack",
+            match_test="^test_CenturionAttack",
+        )
+    return forge_runner.run_test(source, name)
+
+
 def _run_adapters(
     hypotheses: list[Hypothesis],
     forge_runner: Any,
@@ -427,7 +440,9 @@ def _run_adapters(
         if default_body:
             hypothesis.attempts += 1
             hypothesis.source = _fill_marker(template, default_body)
-            result = forge_runner.run_test(hypothesis.source, hypothesis.id)
+            result = _run_adapter_test(
+                forge_runner, hypothesis.source, hypothesis.id
+            )
             status = result.get("status", "skipped")
             hypothesis.trace = result.get("trace", "")
             if status == "passed":
@@ -464,7 +479,9 @@ def _run_adapters(
         hypothesis.ai_filled = True
         for attempt in range(max(1, attempts)):
             hypothesis.attempts += 1
-            result = forge_runner.run_test(hypothesis.source, hypothesis.id)
+            result = _run_adapter_test(
+                forge_runner, hypothesis.source, hypothesis.id
+            )
             status = result.get("status", "skipped")
             hypothesis.trace = result.get("trace", "")
             if status == "passed":
@@ -631,6 +648,8 @@ def run_closed_loop_audit(
     ai_model: str = "",
     ai_context: dict[str, Any] | None = None,
     ai_transport: Any | None = None,
+    invariant_runs: int = 256,
+    invariant_depth: int = 32,
 ) -> dict[str, Any]:
     root = Path(project_root)
     if not root.exists():
@@ -774,6 +793,21 @@ def run_closed_loop_audit(
                 "targets": math_targets,
                 "reason": "neither halmos nor forge is available",
             }
+    invariant_result = {
+        "status": "skipped",
+        "reason": "execution disabled",
+    }
+    if execute:
+        invariant_result = run_stateful_invariants(
+            root,
+            attack_surface,
+            classification,
+            fixtures=fixtures,
+            contract=contract,
+            runs=invariant_runs,
+            depth=invariant_depth,
+            out_dir=(Path(out_dir) / "invariants") if out_dir else None,
+        )
     steps.append(
         {
             "step": 4,
@@ -781,6 +815,7 @@ def run_closed_loop_audit(
             "status": symbolic.get("status", "skipped"),
             "targets": math_targets,
             "result": symbolic,
+            "invariant": invariant_result,
         }
     )
 

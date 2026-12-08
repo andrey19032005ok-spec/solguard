@@ -92,6 +92,7 @@ class Fixture:
     set_up_line: int
     source: str
     is_abstract: bool
+    test_function_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -614,6 +615,9 @@ def discover_fixtures(project_root: str | Path) -> list[Fixture]:
                 set_up_line=merged.setup.line,
                 source=contract.source,
                 is_abstract=contract.is_abstract,
+                test_function_count=sum(
+                    1 for name, _ in merged.functions if name.startswith("test")
+                ),
             )
         )
     return fixtures
@@ -645,7 +649,10 @@ def _import_matches(import_path: str, fixture_relative: str, finding_relative: s
 
 
 def match_fixture(
-    fixtures: Iterable[Fixture], contract: str, finding_file: str = ""
+    fixtures: Iterable[Fixture],
+    contract: str,
+    finding_file: str = "",
+    purpose: str = "adapter",
 ) -> FixtureMatch | None:
     """Find an unambiguous fixture variable that already holds ``contract``."""
     candidates: list[FixtureMatch] = []
@@ -704,6 +711,28 @@ def match_fixture(
             if fixture.set_up_virtual:
                 score += 5
                 evidence.append("virtual setUp")
+            if purpose == "invariant":
+                count = fixture.test_function_count
+                if count <= 3:
+                    score += 20
+                    evidence.append(f"minimal fixture ({count} tests)")
+                elif count <= 10:
+                    score += 10
+                    evidence.append(f"light fixture ({count} tests)")
+                elif count > 20:
+                    score -= 25
+                    evidence.append(f"heavy leaf fixture ({count} tests)")
+                elif count > 10:
+                    score -= 10
+                    evidence.append(f"large fixture ({count} tests)")
+                lowered_contract = fixture.contract.lower()
+                if (
+                    "basetest" in lowered_contract
+                    or "deployer" in lowered_contract
+                    or lowered_contract.endswith(("base", "fixture"))
+                ):
+                    score += 15
+                    evidence.append("base/setup fixture")
             if variable.initialized:
                 score += 5
                 evidence.append("variable is initialized in setUp")

@@ -20,9 +20,20 @@ def run_command(
     cwd: str | Path | None = None,
     timeout: int = 180,
     max_chars: int = 12000,
+    env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
+    process_env = None
+    if env:
+        process_env = {**os.environ, **env}
     try:
-        completed = subprocess.run(command, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+        completed = subprocess.run(
+            command,
+            cwd=cwd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            env=process_env,
+        )
         return {
             "command": command,
             "returncode": completed.returncode,
@@ -103,7 +114,66 @@ class ForgeExecutor:
     def available(self) -> bool:
         return tool_available(self.binary)
 
-    def run_test(self, source: str, name: str = "CenturionStress") -> dict[str, Any]:
+    def run_test(
+        self,
+        source: str,
+        name: str = "CenturionStress",
+        *,
+        match_contract: str | None = None,
+        match_test: str | None = None,
+    ) -> dict[str, Any]:
+        return self._run(
+            source,
+            name,
+            match_contract=match_contract,
+            match_test=match_test,
+        )
+
+    def run_test_filtered(
+        self,
+        source: str,
+        name: str = "CenturionStress",
+        *,
+        match_contract: str | None = None,
+        match_test: str | None = None,
+    ) -> dict[str, Any]:
+        return self.run_test(
+            source,
+            name,
+            match_contract=match_contract,
+            match_test=match_test,
+        )
+
+    def run_invariant(
+        self,
+        source: str,
+        name: str = "CenturionInvariant",
+        *,
+        runs: int = 256,
+        depth: int = 32,
+    ) -> dict[str, Any]:
+        return self._run(
+            source,
+            name,
+            match_contract="CenturionInvariant",
+            match_test="^invariant_",
+            env={
+                "FOUNDRY_INVARIANT_RUNS": str(runs),
+                "FOUNDRY_INVARIANT_DEPTH": str(depth),
+            },
+            timeout=max(self.timeout, 300),
+        )
+
+    def _run(
+        self,
+        source: str,
+        name: str = "CenturionStress",
+        *,
+        match_contract: str | None = None,
+        match_test: str | None = None,
+        env: dict[str, str] | None = None,
+        timeout: int | None = None,
+    ) -> dict[str, Any]:
         if not self.available:
             return {"status": "skipped", "reason": f"{self.binary} not installed", "passed": False}
         safe = re.sub(r"[^A-Za-z0-9_]", "_", name)
@@ -111,11 +181,18 @@ class ForgeExecutor:
         test_dir.mkdir(parents=True, exist_ok=True)
         test_path = test_dir / f"{safe}.t.sol"
         test_path.write_text(source, encoding="utf-8")
+        command = [self.binary, "test", "--match-path", str(test_path), "-vvvv"]
+        if match_contract:
+            command.extend(["--match-contract", match_contract])
+        if match_test:
+            command.extend(["--match-test", match_test])
         try:
             result = run_command(
-                [self.binary, "test", "--match-path", str(test_path), "-vvvv"],
+                command,
                 self.project_root,
-                self.timeout,
+                timeout or self.timeout,
+                max_chars=200_000,
+                env=env,
             )
         finally:
             try:
@@ -129,7 +206,11 @@ class ForgeExecutor:
             status = "compiler_error"
         elif "[SKIP]" in stdout and "[FAIL]" not in stdout:
             status = "skipped"
-        elif result.get("returncode") == 0 and "[PASS]" in stdout:
+        elif result.get("returncode") == 0 and (
+            "[PASS]" in stdout
+            or "Suite result: ok" in stdout
+            or "tests passed" in stdout
+        ):
             status = "passed"
         elif result.get("returncode") != 0 or "[FAIL]" in stdout:
             status = "failed"
