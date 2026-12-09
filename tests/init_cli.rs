@@ -60,7 +60,36 @@ fn init_opencode_merges_existing_config() {
     assert_eq!(config["mcp"]["solguard"]["env"]["KEEP"], "yes");
 
     let agents = fs::read_to_string(project.join("AGENTS.md")).expect("AGENTS.md");
-    assert!(agents.contains("solguard_scan"));
+    for expected in [
+        "README.md",
+        "protocol specification",
+        "rounding direction",
+        "1-2 target contracts",
+        "solguard_attack_surface",
+        "solguard_inspect_function",
+        "verify-poc . --poc <path>",
+        "-vvvv",
+        "unverified_lead",
+        "Sherlock/C4",
+        "State / IRM",
+        "_seizeCollateral",
+        "Multi-Position Liquidation Health Deterioration",
+        "Oracle Circuit-Breaker Eager Evaluation",
+        "Oracle Zero-Price Path",
+        "--ai-provider agent",
+        "Ollama",
+        "-j 4",
+    ] {
+        assert!(agents.contains(expected), "AGENTS.md missing `{expected}`");
+    }
+    let audit =
+        fs::read_to_string(project.join(".opencode/commands/audit.md")).expect("audit command");
+    assert!(audit.contains("CenturionHypothesis_template.t.sol"));
+    assert!(audit.contains("second adversarial Sherlock/C4"));
+    assert!(audit.contains("unverified_lead"));
+    let poc = fs::read_to_string(project.join(".opencode/commands/poc.md")).expect("poc command");
+    assert!(poc.contains("verify-poc"));
+    assert!(poc.contains("unverified_lead"));
     assert!(project.join(".opencode/commands/audit.md").is_file());
     assert!(project.join(".opencode/commands/poc.md").is_file());
     let _ = fs::remove_dir_all(project);
@@ -118,18 +147,59 @@ fn init_antigravity_writes_mcp_rules_and_workflow() {
     }
     let rules = fs::read_to_string(project.join(".agent/rules/solguard-security.md"))
         .expect("security rules");
-    assert!(rules.contains("solguard_scan"));
-    assert!(rules.contains("solguard_attack_surface"));
-    assert!(rules.contains("agent_handoff"));
-    assert!(rules.contains("verify-poc"));
-    assert!(rules.contains("solguard_verify_poc"));
+    for expected in [
+        "README.md",
+        "rounding rules",
+        "1-2 target contracts",
+        "CONFIRMED_POCS",
+        "unverified_lead",
+        "Sherlock/C4",
+        "fixed timestamp",
+        "totalDebt",
+        "idleLiquidity",
+        "_seizeCollateral",
+        "maxBonus",
+        "writeOffDebt",
+        "eager parent/fallback",
+        "zero-price",
+        "verify-poc . --poc",
+        "-vvvv",
+        "-j 4",
+        "solguard_scan",
+        "solguard_attack_surface",
+        "agent_handoff",
+        "solguard_verify_poc",
+        "vm.prank(owner)",
+        "Ollama",
+    ] {
+        assert!(
+            rules.contains(expected),
+            "security rules missing `{expected}`"
+        );
+    }
     let workflow = fs::read_to_string(project.join(".agent/workflows/solidity-audit.md"))
         .expect("audit workflow");
-    assert!(workflow.contains("solguard_call_graph"));
-    assert!(workflow.contains("solguard_attack_surface"));
-    assert!(workflow.contains("agent_handoff"));
-    assert!(workflow.contains("verify-poc"));
-    assert!(workflow.contains("solguard_verify_poc"));
+    for expected in [
+        "README.md",
+        "rounding rules",
+        "agent_handoff/SLICES.md",
+        "1-2 contracts",
+        "fixed-time IRM/sync",
+        "_seizeCollateral",
+        "partial liquidation portfolio health",
+        "eager oracle parent/fallback evaluation",
+        "realistic on-chain zero-price paths",
+        "verify-poc . --poc",
+        "unverified_lead",
+        "Sherlock/C4",
+        "-j 4",
+        "solguard_call_graph",
+        "solguard_attack_surface",
+        "solguard_verify_poc",
+        "CenturionHypothesis_template.t.sol",
+    ] {
+        assert!(workflow.contains(expected), "workflow missing `{expected}`");
+    }
     let _ = fs::remove_dir_all(project);
     let _ = fs::remove_dir_all(home);
 }

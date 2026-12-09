@@ -518,16 +518,16 @@ fn antigravity_vsix_hint(root: &Path) -> Result<()> {
 
 const OPENCODE_AGENTS: &str = r#"## SolGuard security workflow
 
-- Use `solguard_scan` before reading Solidity files; do not dump `lib/`, `node_modules/` or whole workspaces into context.
-- For every High/Critical finding call `solguard_inspect_function` to get the exact function, inherited modifiers, state reads/writes and taint summary.
-- Use `solguard_call_graph` for Router/Vault/Hook attack chains and `solguard_storage_layout` for upgrade/storage assumptions.
-- Use `solguard_attack_surface` for business-logic protocols or when `solguard_scan` returns zero findings; it maps state readers/writers, value-flow entry points and access-control roles without detector output.
-- Generate a Foundry PoC for each suspected High/Critical and verify it with `solguard_verify_poc` before reporting it.
-- For stateful contracts, call `solguard_generate_fuzz_harness` and add 2-3 protocol-specific invariant formulas.
-- For hooks, perps, intents, lending or RWA, call `solguard_query_kb` with the vertical and economic triage payload before reporting.
-- For upgrade or proxy changes, call `solguard_diff_upgrade` and block on STORAGE_COLLISION, GAP_MISMATCH or AUTH_REMOVED.
-- Report only findings confirmed by code or a verified PoC; include rule id, `file:line`, and the PoC result.
-- Use code with caution: findings and PoCs are hypotheses, not a substitute for a manual audit."#;
+- Before forming hypotheses, read the project `README.md` and protocol specification; record the stated invariants, including rounding direction.
+- Keep context small: inspect 1-2 target contracts at a time using `SLICES.md`, `HOT_LEADS.md`, `solguard_attack_surface` and `solguard_inspect_function`. Never load all of `lib/`, `node_modules` or test trees.
+- Use `solguard_scan` for static triage. For business-logic protocols or zero static findings, use `solguard_attack_surface` to map readers, writers, value-flow entry points and roles.
+- For each candidate call `solguard_inspect_function` for the exact body, inherited modifiers, state reads/writes and taint; use `solguard_call_graph` and `solguard_storage_layout` only for relevant paths/assumptions.
+- Code reading or mathematical reasoning alone never confirms a finding. Every High/Medium candidate must pass `python -m vuln_forge verify-poc . --poc <path>` with a real Foundry run and concrete impact figures in the `-vvvv` trace.
+- Without a green `verify-poc` or replay test, label the item strictly `unverified_lead`; never add it to `CONFIRMED_POCS/`.
+- Before the final report, perform a second adversarial Sherlock/C4 self-calibration pass. Move weak, documented, privileged-role-only or non-scalable dust cases to Low/QA and record why.
+- Defensive DeFi checks: **State / IRM Ping-Pong Loops** ? fixed-timestamp transitions preserve `totalDebt` and other LPs' `idleLiquidity`; **Liquidation / Seize Rounding Direction & Spec Compliance** ? compare `_seizeCollateral` rounding to the written specification; **Multi-Position Liquidation Health Deterioration** ? compare health before/after partial liquidation across differing `cf`/`bf` and reconcile `maxBonus`/`writeOffDebt`; **Oracle Circuit-Breaker Eager Evaluation** ? inspect parent/fallback order and revert containment; **Oracle Zero-Price Path** ? verify realistic on-chain zero paths cannot erase debt or bypass collateral.
+- For stateful contracts, call `solguard_generate_fuzz_harness` and add 2-3 protocol-specific invariant formulas. For hooks, perps, intents, lending or RWA, consult `solguard_query_kb`.
+- Keep execution Zero-API: use `--ai-provider agent`; do not use HTTP API keys or Ollama. Run Forge with `-j 4` only."#;
 
 const OPENCODE_AUDIT: &str = r#"---
 description: Run the Zero-API SolGuard audit pipeline
@@ -535,29 +535,30 @@ description: Run the Zero-API SolGuard audit pipeline
 
 Run the SolGuard security pipeline for this project without any HTTP API key:
 
-1. Run `python -m vuln_forge audit . --ai-provider agent --json`.
-2. Read `centurion_output/agent_handoff/SLICES.md` and `slices.json`. Do not dump entire files, `lib/` or `node_modules/` into context.
-3. For every priority function in a slice call MCP `solguard_inspect_function` to get the exact body, modifiers, state reads/writes and taint summary.
-4. Use `solguard_call_graph` for Router -> Vault -> Hook paths and `solguard_storage_layout` for proxy/storage assumptions.
-5. Copy `CenturionHypothesis_template.t.sol` and replace only `// __CENTURION_AI_TODO__` with a concrete exploit body and a real `assertGt`/`assertLt` oracle.
-6. Verify with `python -m vuln_forge verify-poc . --poc centurion_output/agent_handoff/CenturionHypothesis_template.t.sol`. On a compiler/test failure, repair from the `-vvvv` trace for up to 3 attempts.
-7. Report only findings whose `verify-poc` status is `confirmed`; include the rule id, `file:line`, PoC path and calibrated severity. Use code with caution.
-"#;
+1. Read `README.md` and protocol specs first. Write down their accounting and rounding invariants before generating hypotheses.
+2. Run `python -m vuln_forge audit . --ai-provider agent --json`.
+3. Read `centurion_output/agent_handoff/SLICES.md`, `slices.json`, and `HOT_LEADS.md`; inspect at most 1-2 target contracts per context batch. Never pull all of `lib/` or tests.
+4. For a candidate, call MCP `solguard_attack_surface` and `solguard_inspect_function`; use `solguard_call_graph`/`solguard_storage_layout` only for the relevant path.
+5. Apply the five defensive DeFi checks: same-time IRM/sync debt and LP liquidity stability; `_seizeCollateral` rounding vs spec; multi-position health after partial liquidation and `cf`/`bf`/`maxBonus`/`writeOffDebt`; lazy/revert-safe oracle fallback evaluation; realistic on-chain zero-price debt/collateral handling.
+6. Copy `CenturionHypothesis_template.t.sol` and replace only `// __CENTURION_AI_TODO__` with a concrete test and a real state/economic assertion.
+7. Code reading or math alone is never confirmation. Run `python -m vuln_forge verify-poc . --poc <path>` for every High/Medium candidate. Require a green result and concrete impact numbers in the `-vvvv` trace; otherwise label it `unverified_lead` and exclude it from `CONFIRMED_POCS/`.
+8. Perform a second adversarial Sherlock/C4 calibration pass before reporting. Move weak, documented, privileged-role-only and non-scalable dust candidates to Low/QA with the reason.
+9. Keep Zero-API (`--ai-provider agent`), do not use API keys or Ollama, and run every Forge command with `-j 4`."#;
 
 const OPENCODE_POC: &str = r#"---
 description: Generate and verify a Zero-API Foundry PoC with SolGuard
 ---
 
-For the selected High/Critical finding:
+For a selected High/Medium/Critical candidate:
 
-1. Read the relevant slice in `centurion_output/agent_handoff/SLICES.md` and `slices.json`.
-2. Call `solguard_inspect_function` for the exact function, modifiers, state accesses and taint summary; use `solguard_call_graph` for the cross-contract path.
-3. Copy `CenturionHypothesis_template.t.sol` and fill only the `// __CENTURION_AI_TODO__` marker. Keep `super.setUp()` and the immutable shell unchanged.
-4. Use a real economic/accounting oracle (`assertGt`, `assertLt` or `assertEq`) referencing target balance/state; never `assertTrue(true)`, `vm.store`, `vm.mockCall` or `vm.skip`.
-5. Run `python -m vuln_forge verify-poc . --poc <your-poc>.t.sol`. The verifier runs the anti-fake filter, `forge test -j 4 -vvvv` and judge calibration.
-6. If compilation or the test fails, repair from the trace and retry for up to 3 attempts. If it still fails, report the trace as `refuted` instead of claiming success.
-7. For a legitimate owner/admin escalation, pass `--attack-class access_escalation`; otherwise privileged `vm.prank(owner)` is rejected.
-"#;
+1. Read the protocol README/spec and state its relevant invariants, including rounding, before proposing a hypothesis.
+2. Read the matching `SLICES.md`/`HOT_LEADS.md` entries and inspect only 1-2 contracts at once. Call `solguard_attack_surface` and `solguard_inspect_function` for the candidate.
+3. Copy `CenturionHypothesis_template.t.sol` and fill only `// __CENTURION_AI_TODO__`; keep `super.setUp()` and the immutable shell unchanged.
+4. Use a real economic/accounting assertion against target state. Never use `assertTrue(true)`, `vm.store`, `vm.mockCall` or `vm.skip`.
+5. Run `python -m vuln_forge verify-poc . --poc <your-poc>.t.sol`. Require a green status and real impact numbers in the `-vvvv` trace; the verifier uses `forge test -j 4`.
+6. If verification is not green, classify the candidate as `unverified_lead`; do not export it to `CONFIRMED_POCS/`.
+7. Run the adversarial Sherlock/C4 calibration pass; move weak/documented/privileged-only/non-scalable-dust items to Low/QA with reasons.
+8. Keep execution Zero-API (`--ai-provider agent`), use no API keys/Ollama, and run Forge only with `-j 4`."#;
 
 const GEMINI_MEMORY: &str = r#"## SolGuard security rules
 
@@ -570,72 +571,48 @@ const GEMINI_MEMORY: &str = r#"## SolGuard security rules
 - For proxy/upgrade diffs, call `solguard_diff_upgrade` and block on storage, gap or auth regressions.
 - Report only code-confirmed or PoC-verified findings. Use code with caution."#;
 
-const ANTIGRAVITY_RULES: &str = r#"# SolGuard security rules (Stage 21 Zero-API)
+const ANTIGRAVITY_RULES: &str = r#"# SolGuard security rules (Stage 21.5 Production Freeze)
 
-## Zero-API execution & 16 GB RAM limits (Windows + Antigravity IDE)
+## Zero-API execution & 16 GB RAM limits
 - Operate strictly in Zero-API mode (`--ai-provider agent`): never call local Ollama and never require external LLM API keys.
-- Respect 16 GB RAM limits while Antigravity IDE is open: run `forge test` with `-j 3` or `-j 4` only, and never run Medusa, Halmos, and Forge in parallel (run heavy tools strictly serially).
-- Do not dump entire Solidity workspaces, `lib/`, or `node_modules/` into context; start from Centurion triage outputs and SolGuard MCP tools.
+- Run all Forge tests with `-j 4` only; never run Medusa, Halmos and Forge in parallel (run heavy tools serially).
+- Do not dump whole workspaces, `lib/`, `node_modules/` or test trees into context.
 
-## Stage 21 pipeline & MCP tooling
-- Start audits with `python -m vuln_forge audit . --ai-provider agent --fuzzer auto --runs 64 --depth 16 --out centurion_output` (add `--scope-file scope.txt` when scope is defined).
-- Read `centurion_output/CONFIRMED_POCS/`, `centurion_output/HOT_LEADS.md`, `centurion_output/ACCESS_MATRIX.md`, `centurion_output/agent_handoff/SLICES.md`, and `centurion_output/agent_handoff/CenturionHypothesis_template.t.sol` before exploring raw files.
-- Use SolGuard MCP tools for targeted Critical/High/Medium business-logic analysis:
-  - `solguard_attack_surface` to map state readers/writers, value-flow entry points, and access-control roles (especially on business-logic or zero-finding repos).
-  - `solguard_scan` for fast static/git-diff triage.
-  - `solguard_inspect_function` for exact function source, inherited modifiers, state reads/writes, calls, and taint summary.
-  - `solguard_call_graph` for Router/Vault/Hook cross-contract chains and `solguard_storage_layout` for proxy/storage layout checks.
-  - `solguard_diff_upgrade` for upgrade/proxy diffs (treat `STORAGE_COLLISION`, `GAP_MISMATCH`, and `AUTH_REMOVED` as blocking).
-  - `solguard_query_kb` for hooks, perps, intents, lending, RWA, or weird ERC-20 patterns and economic triage calibration.
-  - `solguard_generate_fuzz_harness` for stateful invariant suites (add 2-3 protocol-specific solvency invariants).
+## Specification-first, bounded context
+- Before forming hypotheses, read the project `README.md` and protocol specifications; record stated accounting invariants and rounding rules.
+- Read `centurion_output/agent_handoff/SLICES.md`, `HOT_LEADS.md`, `ACCESS_MATRIX.md` and `CONFIRMED_POCS/` first. Batch at most 1-2 target contracts using slices/MCP; do not dump `lib/` or whole tests.
+- Use `solguard_attack_surface` and `solguard_inspect_function` to review candidates; consult `solguard_scan`, `solguard_call_graph`, `solguard_storage_layout`, `solguard_diff_upgrade`, `solguard_query_kb`, `solguard_generate_fuzz_harness` and optional sandboxed `solguard_verify_poc` only for the relevant candidate/path. The CLI `verify-poc` gate remains mandatory.
 
-## PoC verification & anti-fake discipline
-- Build Foundry PoCs on top of `CenturionHypothesis_template.t.sol` (replacing only `// __CENTURION_AI_TODO__` while keeping `super.setUp()` intact) or an existing project fixture.
-- Verify every suspected Critical/High/Medium PoC via `python -m vuln_forge verify-poc . --poc <path.t.sol>` (and optionally `solguard_verify_poc` during sandboxed iteration), repairing from the `-vvvv` trace for up to 3 iterations.
-- Use a real economic/accounting oracle (`assertGt`, `assertLt`, or `assertEq`) against target balances/state.
-- Strictly forbidden: `assertTrue(true)`, cheating `vm.store`, `vm.mockCall`, `vm.skip`, and privileged `vm.prank(owner)` / `vm.startPrank(admin)` without proving privilege escalation (pass `--attack-class access_escalation` only for genuine access-control escalation).
-- Discard admin-only/trusted-role issues and non-scalable dust (unprofitable rounding dust).
-- Report only findings with `verify-poc` status `confirmed` (or verified upgrade regressions) with rule id, `file:line`, PoC path, and calibrated severity. Use code with caution.
-"#;
+## Defensive DeFi invariant checklist
+- State / IRM ping-pong: at fixed timestamp, repeated sync/rate-mode transitions preserve `totalDebt` and other LPs' `idleLiquidity`.
+- Liquidation / seize rounding: compare `_seizeCollateral` rounding direction with the written protocol specification.
+- Multi-position liquidation: compare health before/after partial liquidation across differing `cf`/`bf`; reconcile `maxBonus` and `writeOffDebt` with the specification.
+- Oracle circuit-breaker eager evaluation: inspect eager parent/fallback evaluation order and revert containment.
+- Oracle zero-price paths: check realistic on-chain vault/share-price and non-positive answer paths; ensure zero cannot silently erase debt.
 
-const ANTIGRAVITY_WORKFLOW: &str = r#"# Solidity security audit workflow (Stage 21 Zero-API)
+## Hard verification and adversarial calibration gate
+- Code reading or mathematics alone never confirms a finding. Every High/Medium candidate must pass `python -m vuln_forge verify-poc . --poc <path.t.sol>` with real impact figures in the `-vvvv` trace.
+- Without a green `verify-poc` or replay test, mark strictly `unverified_lead`; never export to `CONFIRMED_POCS/`.
+- Before final output, run a second adversarial Sherlock/C4 self-calibration pass and downgrade weak, NatSpec-documented, privileged-role-only or non-scalable dust cases to Low/QA with reasons.
+- Keep PoCs on `CenturionHypothesis_template.t.sol` or a project fixture; never use `assertTrue(true)`, `vm.store`, `vm.mockCall`, `vm.skip`, or privileged `vm.prank(owner)` without proven access escalation."#;
 
-Follow this Zero-API pipeline without calling local Ollama or requiring external LLM API keys. On 16 GB RAM Windows hosts running Antigravity IDE, cap `forge test` to `-j 3` or `-j 4` and never run Medusa, Halmos, and Forge in parallel.
+const ANTIGRAVITY_WORKFLOW: &str = r#"# Solidity security audit workflow (Stage 21.5 Production Freeze)
 
-1. **Run the deterministic Centurion audit pack:**
+Follow this Zero-API pipeline. Do not call local Ollama or require external LLM API keys. Run Forge only with `-j 4`; run Medusa, Halmos and Forge serially.
+
+1. **Read the protocol specification first:** read `README.md` and relevant spec documents; write down declared accounting invariants, including rounding rules, before hypotheses.
+2. **Run Centurion in agent mode:**
    ```powershell
    python -m vuln_forge audit . --ai-provider agent --fuzzer auto --runs 64 --depth 16 --out centurion_output
    ```
-   Add `--scope-file scope.txt` if the audit has an explicit in-scope file list.
-
-2. **Read triage and handoff artifacts first:**
-   - Check `centurion_output/CONFIRMED_POCS/` for already-proven exploits and replays.
-   - Read `centurion_output/HOT_LEADS.md` and `centurion_output/ACCESS_MATRIX.md`.
-   - Read `centurion_output/agent_handoff/SLICES.md` (and `slices.json`) and inspect `centurion_output/agent_handoff/CenturionHypothesis_template.t.sol`.
-   - Do not dump whole files, `lib/`, or `node_modules/` into context.
-
-3. **Investigate Critical/High/Medium logic leads via SolGuard MCP:**
-   - Call `solguard_attack_surface` to map state mutations, value-flow entry points, and access-control roles (even when `solguard_scan` reports zero static findings).
-   - Call `solguard_inspect_function` for each candidate function to inspect exact source, inherited modifiers, state reads/writes, and taint.
-   - Call `solguard_call_graph` for multi-contract Router/Vault/Hook chains and `solguard_storage_layout` for storage/proxy assumptions.
-   - Call `solguard_diff_upgrade` on upgrade/proxy diffs (`STORAGE_COLLISION`, `GAP_MISMATCH`, `AUTH_REMOVED`).
-   - Call `solguard_query_kb` with the protocol vertical and economic triage payload to validate severity and known exploit classes.
-   - Discard admin-only centralization findings and non-scalable rounding dust before writing PoCs.
-
-4. **Write a concrete Foundry PoC on top of the template or project fixture:**
-   - Copy `centurion_output/agent_handoff/CenturionHypothesis_template.t.sol` (or extend the repo's existing test fixture) and replace only `// __CENTURION_AI_TODO__`, keeping `super.setUp()` intact.
-   - Assert a real economic or accounting impact (`assertGt`, `assertLt`, or `assertEq` on target balances/state).
-   - Never use `assertTrue(true)`, `vm.store`, `vm.mockCall`, `vm.skip`, or privileged `vm.prank(owner)` without a genuine escalation path (pass `--attack-class access_escalation` only when proving privilege escalation).
-
-5. **Verify the PoC and iterate up to 3 times:**
-   ```powershell
-   python -m vuln_forge verify-poc . --poc <path.t.sol>
-   ```
-   - `verify-poc` enforces the anti-fake filter, runs `forge test -j 4 -vvvv` (never run concurrently with Medusa/Halmos), and applies judge calibration. You may also use MCP `solguard_verify_poc` for quick sandboxed checks.
-   - On compilation or test failure, repair from the `-vvvv` trace for up to 3 attempts. If it still fails, classify the hypothesis as `refuted`.
-
-6. **Report only confirmed findings:**
-   - Include only findings with `verify-poc` status `confirmed` (plus blocking `solguard_diff_upgrade` regressions), citing rule id, `file:line`, attack path, PoC path, and calibrated severity.
+   Add `--scope-file scope.txt` when the audit has an explicit in-scope list.
+3. **Use bounded context:** read `CONFIRMED_POCS/`, `HOT_LEADS.md`, `ACCESS_MATRIX.md` and `agent_handoff/SLICES.md`; review at most 1-2 contracts per batch. Do not load all of `lib/` or tests.
+4. **Inspect candidates through MCP:** use `solguard_attack_surface` and `solguard_inspect_function`; consult `solguard_call_graph`, `solguard_storage_layout`, `solguard_diff_upgrade`, `solguard_query_kb` and harness tools only for the relevant path. Optional sandboxed `solguard_verify_poc` never replaces the mandatory CLI gate.
+5. **Apply the defensive DeFi checklist:** State / IRM ping-pong: fixed-time IRM/sync invariants for `totalDebt` and other LP `idleLiquidity`; `_seizeCollateral` rounding vs spec; partial liquidation portfolio health with differing `cf`/`bf` and `maxBonus`/`writeOffDebt`; eager oracle parent/fallback evaluation; realistic on-chain zero-price paths.
+6. **Test, do not infer:** copy `CenturionHypothesis_template.t.sol` or a project fixture and use a real target-state/economic assertion. Code reading/math alone is not confirmation.
+7. **Hard verification gate:** run `python -m vuln_forge verify-poc . --poc <path.t.sol>` for every High/Medium candidate. Require green status and real damage figures in the `-vvvv` trace. Anything without a green verify/replay is `unverified_lead` and must not enter `CONFIRMED_POCS/`.
+8. **Adversarial second pass:** run the Sherlock/C4 judge filter before the final report; move weak, documented, privileged-role-only and non-scalable dust candidates to Low/QA and state the reason.
+9. Report only green-verified, calibrated findings with rule id, `file:line`, PoC path, actual impact and severity. Keep all Forge invocations at `-j 4`.
 "#;
 
 const PRE_COMMIT_BLOCK: &str = r#"# >>> solguard pre-commit >>>
@@ -707,6 +684,16 @@ mod tests {
             .expect("security rules");
         for expected in [
             "agent_handoff",
+            "README.md",
+            "rounding rules",
+            "1-2 target contracts",
+            "unverified_lead",
+            "Sherlock/C4",
+            "State / IRM ping-pong",
+            "_seizeCollateral",
+            "Multi-position liquidation",
+            "Oracle circuit-breaker eager evaluation",
+            "Oracle zero-price paths",
             "verify-poc",
             "solguard_attack_surface",
             "solguard_inspect_function",
@@ -721,7 +708,6 @@ mod tests {
             "vm.mockCall",
             "vm.prank(owner)",
             "16 GB RAM",
-            "-j 3",
             "-j 4",
             "Ollama",
         ] {
@@ -733,7 +719,18 @@ mod tests {
         for expected in [
             "python -m vuln_forge audit . --ai-provider agent --fuzzer auto --runs 64 --depth 16 --out centurion_output",
             "--scope-file scope.txt",
+            "README.md",
+            "rounding rules",
             "agent_handoff/SLICES.md",
+            "1-2 contracts",
+            "unverified_lead",
+            "Sherlock/C4",
+            "State / IRM",
+            "_seizeCollateral",
+            "partial liquidation portfolio health",
+            "eager oracle parent/fallback evaluation",
+            "realistic on-chain zero-price paths",
+            "-j 4",
             "verify-poc",
             "solguard_attack_surface",
             "solguard_inspect_function",
