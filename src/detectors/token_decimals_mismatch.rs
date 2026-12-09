@@ -4,11 +4,9 @@ use solang_parser::pt::{Expression, Loc, Statement};
 
 use crate::ast::{for_each_expr_child, for_each_statement, for_each_statement_expression};
 use crate::detector::{Confidence, Detector, Finding, Severity};
-use crate::sema::{render_type, AnalysisContext};
+use crate::sema::{render_type, AnalysisContext, FunctionInfo};
 
-use super::token_utils::{
-    function_text, is_application_contract, is_token_type, root_name, token_names,
-};
+use super::token_utils::{is_application_contract, is_token_type, root_name, token_names};
 
 const RULE_ID: &str = "SOL-145";
 const RULE_NAME: &str = "token-decimals-mismatch";
@@ -35,9 +33,6 @@ impl Detector for TokenDecimalsMismatchDetector {
 
     fn check(&self, context: &AnalysisContext) -> Vec<Finding> {
         let mut findings = Vec::new();
-        if context.source.to_ascii_lowercase().contains("decimals(") {
-            return findings;
-        }
         for function in &context.functions {
             if function.inherited
                 || !is_application_contract(context, function)
@@ -53,18 +48,21 @@ impl Detector for TokenDecimalsMismatchDetector {
             if tokens.is_empty() {
                 continue;
             }
-            let text = function_text(context, function).to_ascii_lowercase();
-            if text.contains("decimals") || text.contains("10 **") || text.contains("10**") {
-                continue;
-            }
+            // Suppression is function-local: a correctly normalized helper in
+            // one function (or a helper it calls) must not hide a hard-coded
+            // 1e18 in another function.
+            let normalizes = function_normalizes_decimals(context, function, 0);
 
-            let mut candidates = Vec::<(Loc, String)>::new();
+            let mut candidates = Vec::<(Loc, CandidateKind, String)>::new();
             for_each_statement(body, &mut |statement| {
                 for_each_statement_expression(statement, &mut |expression| {
                     inspect_expression(expression, &tokens, &mut candidates);
                 });
             });
-            let Some((loc, reason)) = candidates.first() else {
+            let Some((loc, _, reason)) = candidates
+                .into_iter()
+                .find(|(_, kind, _)| !normalizes || *kind != CandidateKind::HardcodedE18)
+            else {
                 continue;
             };
             findings.push(
@@ -80,7 +78,7 @@ impl Detector for TokenDecimalsMismatchDetector {
                             function.display_name
                         ),
                         RECOMMENDATION,
-                        *loc,
+                        loc,
                     )
                     .with_confidence(Confidence::Medium),
             );
@@ -106,10 +104,16 @@ fn collect_local_tokens(body: &Statement, tokens: &mut Vec<String>) {
     });
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CandidateKind {
+    HardcodedE18,
+    MixedTokens,
+}
+
 fn inspect_expression(
     expression: &Expression,
     tokens: &[String],
-    candidates: &mut Vec<(Loc, String)>,
+    candidates: &mut Vec<(Loc, CandidateKind, String)>,
 ) {
     match expression {
         Expression::Multiply(loc, left, right)
@@ -121,6 +125,7 @@ fn inspect_expression(
             {
                 candidates.push((
                     *loc,
+                    CandidateKind::HardcodedE18,
                     "hard-codes 1e18 while scaling a token amount".to_owned(),
                 ));
             }
@@ -134,6 +139,7 @@ fn inspect_expression(
                 {
                     candidates.push((
                         *loc,
+                        CandidateKind::MixedTokens,
                         format!(
                             "combines `{left_token}` and `{right_token}` without normalizing their decimals"
                         ),
@@ -146,6 +152,91 @@ fn inspect_expression(
     for_each_expr_child(expression, &mut |child| {
         inspect_expression(child, tokens, candidates)
     });
+}
+
+/// A function is considered decimal-normalizing when its own body scales by
+/// `10 ** <...>decimals` or when it calls a local helper that does. The check is
+/// intentionally per function: an unrelated `decimals()` call in a sibling
+/// function must not suppress this rule.
+fn function_normalizes_decimals(
+    context: &AnalysisContext,
+    function: &FunctionInfo,
+    depth: usize,
+) -> bool {
+    if depth > 2 {
+        return false;
+    }
+    let Some(body) = function.body() else {
+        return false;
+    };
+    if body_has_decimals_scale(body) {
+        return true;
+    }
+    function.internal_calls.iter().any(|call| {
+        call.target.is_some_and(|target| {
+            context
+                .functions
+                .get(target)
+                .is_some_and(|callee| function_normalizes_decimals(context, callee, depth + 1))
+        })
+    })
+}
+
+fn body_has_decimals_scale(body: &Statement) -> bool {
+    let mut found = false;
+    for_each_statement(body, &mut |statement| {
+        for_each_statement_expression(statement, &mut |expression| {
+            if expression_has_decimals_scale(expression) {
+                found = true;
+            }
+        });
+    });
+    found
+}
+
+fn expression_has_decimals_scale(expression: &Expression) -> bool {
+    if is_decimals_scale(expression) {
+        return true;
+    }
+    let mut found = false;
+    for_each_expr_child(expression, &mut |child| {
+        if expression_has_decimals_scale(child) {
+            found = true;
+        }
+    });
+    found
+}
+
+fn is_decimals_scale(expression: &Expression) -> bool {
+    match expression {
+        Expression::Power(_, base, exponent) if is_literal(base, "10") => {
+            is_decimals_exponent(exponent)
+        }
+        Expression::Parenthesis(_, inner) | Expression::UnaryPlus(_, inner) => {
+            is_decimals_scale(inner)
+        }
+        _ => false,
+    }
+}
+
+fn is_decimals_exponent(expression: &Expression) -> bool {
+    match expression {
+        Expression::FunctionCall(_, callee, _) => is_decimals_callee(callee),
+        Expression::Variable(identifier) => {
+            identifier.name.to_ascii_lowercase().contains("decimals")
+        }
+        Expression::Parenthesis(_, inner) => is_decimals_exponent(inner),
+        _ => false,
+    }
+}
+
+fn is_decimals_callee(expression: &Expression) -> bool {
+    match expression {
+        Expression::MemberAccess(_, _, member) => member.name.eq_ignore_ascii_case("decimals"),
+        Expression::Variable(identifier) => identifier.name.eq_ignore_ascii_case("decimals"),
+        Expression::Parenthesis(_, inner) => is_decimals_callee(inner),
+        _ => false,
+    }
 }
 
 fn is_e18(expression: &Expression) -> bool {
@@ -243,6 +334,50 @@ mod tests {
             TokenDecimalsMismatchDetector.check(&context(source)).len(),
             1
         );
+    }
+
+    #[test]
+    fn flags_buggy_function_even_when_sibling_normalizes() {
+        let source = r#"
+            pragma solidity ^0.8.20;
+            interface IERC20Metadata {
+                function decimals() external view returns (uint8);
+            }
+            contract Price {
+                IERC20Metadata public token;
+                function quote(uint256 amount) external view returns (uint256) {
+                    return amount * (10 ** token.decimals()) / 1e6;
+                }
+                function broken(uint256 amount) external view returns (uint256) {
+                    return amount * 1e18 / 1e6;
+                }
+            }
+        "#;
+        let findings = TokenDecimalsMismatchDetector.check(&context(source));
+        assert_eq!(findings.len(), 1, "{findings:?}");
+        assert!(findings[0].description.contains("broken"), "{findings:?}");
+    }
+
+    #[test]
+    fn accepts_normalization_via_local_helper() {
+        let source = r#"
+            pragma solidity ^0.8.20;
+            interface IERC20Metadata {
+                function decimals() external view returns (uint8);
+            }
+            contract Price {
+                IERC20Metadata public token;
+                function _scale() internal view returns (uint256) {
+                    return 10 ** token.decimals();
+                }
+                function quote(uint256 amount) external view returns (uint256) {
+                    return amount * 1e18 / _scale();
+                }
+            }
+        "#;
+        assert!(TokenDecimalsMismatchDetector
+            .check(&context(source))
+            .is_empty());
     }
 
     #[test]
