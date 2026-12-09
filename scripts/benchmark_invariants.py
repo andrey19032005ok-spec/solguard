@@ -77,7 +77,8 @@ def main() -> int:
                 print(
                     f"{case}/{variant}: status={result.get('status')} "
                     f"broken={result.get('broken_invariant') or '-'} "
-                    f"sequence={len(result.get('sequence', []))}"
+                    f"sequence={len(result.get('sequence', []))} "
+                    f"replay={(result.get('replay') or {}).get('status', '-')}"
                 )
                 for line in result.get("sequence", []):
                     print(f"  {line}")

@@ -2,18 +2,18 @@
 
 - AI provider: `disabled`
 - Cases: **20**
-- Overall recall: **81.2%**
+- Overall recall: **87.5%**
 - Static recall: **100.0%**
-- PoC confirmation rate: **85.7%**
-- Safe FPR: **10.0%**
-- Noise budget: **23.78** false findings / 10k safe LOC
+- PoC confirmation rate: **87.5%**
+- Safe FPR: **0.0%**
+- Noise budget: **0.00** false findings / 10k safe LOC
 
 ## Recall by severity
 
 | Severity | Recall |
 |---|---|
 | critical | 100.0% |
-| high | 75.0% |
+| high | 100.0% |
 | low | 50.0% |
 | medium | 85.7% |
 
@@ -22,10 +22,10 @@
 | Case | Severity | Static | Execution | Detected | Safe FP | LOC |
 |---|---|---|---|---|---|---|
 | ch_accounting_desync | high | - | HIT | YES | ok | 88 |
-| ch_cross_function_reentrancy | high | - | HIT | YES | FP | 65 |
+| ch_cross_function_reentrancy | high | - | HIT | YES | ok | 65 |
 | ch_flashloan_share_inflation | critical | HIT | HIT | YES | ok | 86 |
 | ch_hook_callback_auth | critical | HIT | HIT | YES | ok | 36 |
-| ch_liquidation_debt | high | - | - | NO | FP | 42 |
+| ch_liquidation_debt | high | - | HIT | YES | ok | 42 |
 | ch_read_only_reentrancy | high | - | HIT | YES | ok | 65 |
 | ch_upgrade_storage_collision | critical | HIT | MISS | YES | ok | 26 |
 | clean_erc4626 | clean | - | - | - | ok | 36 |
@@ -44,7 +44,6 @@
 
 ## Misses
 
-- **ch_liquidation_debt** (high): expected `none`; static=None, execution=None.
 - **low_admin_sanity** (low): expected `none`; static=None, execution=None.
 - **med_withdraw_queue_dos** (medium): expected `none`; static=None, execution=None.
 
@@ -53,6 +52,6 @@
 {
   "adapter": 3,
   "defi_harness": 2,
-  "stateful_invariant": 3
+  "stateful_invariant": 2
 }
 

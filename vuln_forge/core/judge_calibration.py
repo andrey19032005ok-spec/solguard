@@ -219,6 +219,96 @@ def calibrate_submission(
     }
 
 
+def calibrate_invariant(
+    invariant: dict[str, Any],
+    finding: dict[str, Any] | None = None,
+    *,
+    platform: str = "sherlock",
+) -> dict[str, Any]:
+    """Calibrate an invariant-only confirmation using its verified replay."""
+    replay = invariant.get("replay") or {}
+    source = ""
+    source_path = replay.get("source")
+    if source_path:
+        try:
+            from pathlib import Path
+
+            path = Path(str(source_path))
+            if path.is_file():
+                source = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            source = ""
+    poc = {
+        "source": source,
+        "trace": str(invariant.get("trace") or ""),
+        "impact_verified": replay.get("status") == "passed",
+        "severity": "high",
+        "attack_class": "invariant_violation",
+    }
+    description = str(
+        invariant.get("broken_invariant")
+        or invariant.get("reason")
+        or "stateful invariant violation"
+    )
+    return calibrate_submission(
+        poc,
+        finding or {"severity": "high", "description": description},
+        platform=platform,
+    )
+
+
+def render_invariant_report(
+    invariant: dict[str, Any],
+    judge: dict[str, Any],
+    *,
+    target: str = "",
+    command: str = "forge test --match-test test_replay_invariant_breach -vvvv",
+) -> str:
+    """Render a submission-ready report for an invariant-only finding."""
+    replay = invariant.get("replay") or {}
+    source = ""
+    source_path = replay.get("source")
+    if source_path:
+        try:
+            from pathlib import Path
+
+            path = Path(str(source_path))
+            if path.is_file():
+                source = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            source = ""
+    sequence = [str(item) for item in invariant.get("sequence") or []]
+    title = (
+        f"Stateful invariant breach"
+        + (f" in {target}" if target else "")
+    )
+    summary = str(
+        invariant.get("broken_invariant")
+        or invariant.get("reason")
+        or "The shrunk stateful sequence breaks a protocol invariant."
+    )
+    return render_submission_report(
+        title=title,
+        severity=str(judge.get("calibrated_severity") or "high"),
+        summary=summary,
+        root_cause=(
+            f"- **Invariant:** `{invariant.get('broken_invariant', '')}`\n"
+            f"- **Runner:** `{invariant.get('runner', 'forge-invariant')}`\n"
+            f"- **Replay:** `{replay.get('status', 'skipped')}`"
+        ),
+        attack_path=sequence or ["see replay source"],
+        impact={},
+        poc_source=source,
+        command=command,
+        mitigation=(
+            "Enforce the violated accounting invariant in the state transition, "
+            "update all dependent state before external calls, and add a regression "
+            "invariant test."
+        ),
+        judge=judge,
+    )
+
+
 def render_submission_report(
     *,
     title: str,

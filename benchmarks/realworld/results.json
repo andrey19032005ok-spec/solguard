@@ -2,26 +2,26 @@
   "ai_provider": "disabled",
   "metrics": {
     "cases": 20,
-    "recall": 0.8125,
+    "recall": 0.875,
     "recall_by_severity": {
       "critical": 1.0,
-      "high": 0.75,
+      "high": 1.0,
       "low": 0.5,
       "medium": 0.8571428571428571
     },
     "static_recall": 1.0,
-    "poc_confirmation_rate": 0.8571428571428571,
+    "poc_confirmation_rate": 0.875,
     "poc_by_source": {
       "adapter": 3,
       "defi_harness": 2,
-      "stateful_invariant": 3
+      "stateful_invariant": 2
     },
     "safe_cases": 20,
-    "safe_false_positive_rate": 0.1,
-    "safe_noise_findings": 2,
+    "safe_false_positive_rate": 0.0,
+    "safe_noise_findings": 0,
     "safe_loc": 841,
-    "noise_budget_per_10k_loc": 23.781212841854934,
-    "execution_recall": 0.8571428571428571
+    "noise_budget_per_10k_loc": 0.0,
+    "execution_recall": 0.875
   },
   "cases": [
     {
@@ -35,7 +35,7 @@
       "vuln_rules": [
         "CALL_GAS_UNBOUNDED"
       ],
-      "vuln_status": "needs_calibration",
+      "vuln_status": "confirmed",
       "static_hit": null,
       "execution_hit": true,
       "detected": true,
@@ -74,20 +74,20 @@
       "detected": true,
       "execution_sources": {
         "adapter": false,
-        "stateful_invariant": true,
+        "stateful_invariant": false,
         "defi_harness": true,
         "ai_hypothesis": false
       },
       "safe_rules": [],
-      "safe_status": "needs_calibration",
+      "safe_status": "inconclusive",
       "safe_execution": {
         "adapter": false,
-        "stateful_invariant": true,
+        "stateful_invariant": false,
         "defi_harness": false,
         "ai_hypothesis": false
       },
-      "safe_false_positive": true,
-      "noise_findings": 1
+      "safe_false_positive": false,
+      "noise_findings": 0
     },
     {
       "id": "ch_flashloan_share_inflation",
@@ -163,14 +163,14 @@
       "severity": "high",
       "attack_class": "liquidation_bypass",
       "expected_rules": [],
-      "expected_confirmed_by": "none",
+      "expected_confirmed_by": "stateful_invariant",
       "source_note": "Liquidation/debt accounting class",
       "loc": 42,
       "vuln_rules": [],
-      "vuln_status": "needs_calibration",
+      "vuln_status": "confirmed",
       "static_hit": null,
-      "execution_hit": null,
-      "detected": false,
+      "execution_hit": true,
+      "detected": true,
       "execution_sources": {
         "adapter": false,
         "stateful_invariant": true,
@@ -178,15 +178,15 @@
         "ai_hypothesis": false
       },
       "safe_rules": [],
-      "safe_status": "needs_calibration",
+      "safe_status": "inconclusive",
       "safe_execution": {
         "adapter": false,
-        "stateful_invariant": true,
+        "stateful_invariant": false,
         "defi_harness": false,
         "ai_hypothesis": false
       },
-      "safe_false_positive": true,
-      "noise_findings": 1
+      "safe_false_positive": false,
+      "noise_findings": 0
     },
     {
       "id": "ch_read_only_reentrancy",

@@ -1065,6 +1065,43 @@ def run_closed_loop_audit(
         (target_out / "CenturionAttack.t.sol").write_text(
             str(poc["source"]), encoding="utf-8"
         )
+    elif (
+        invariant_result.get("status") == "confirmed"
+        and (invariant_result.get("replay") or {}).get("status") == "passed"
+    ):
+        replay = invariant_result.get("replay") or {}
+        replay_source = str(replay.get("source") or "")
+        source = ""
+        if replay_source and Path(replay_source).is_file():
+            source = Path(replay_source).read_text(encoding="utf-8", errors="replace")
+        poc = {
+            "source": source,
+            "trace": str(invariant_result.get("trace") or ""),
+            "checks": {
+                "target_resolved": True,
+                "harness_compiled": True,
+                "impact_assertion": True,
+                "trace_command": True,
+                "replay_passed": True,
+            },
+            "impact_verified": True,
+            "exploit_name": f"Invariant breach: {invariant_result.get('broken_invariant', '')}",
+            "adapter": {
+                "kind": "stateful_invariant",
+                "contract": invariant_result.get("contract", ""),
+                "function": invariant_result.get("broken_invariant", ""),
+            },
+            "ai": ai_meta,
+        }
+        judge_finding = {
+            "severity": "high",
+            "description": str(invariant_result.get("broken_invariant") or "stateful invariant violation"),
+            "attack_class": "invariant_violation",
+        }
+        if source:
+            (target_out / "CenturionAttack.t.sol").write_text(
+                source, encoding="utf-8"
+            )
     elif confirmed:
         chosen = confirmed[0]
         builder = DeFiHackLabsPoCBuilder(

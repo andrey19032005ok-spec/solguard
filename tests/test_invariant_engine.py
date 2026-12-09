@@ -105,6 +105,105 @@ def test_handler_has_actors_bounds_ghosts_and_payable_value(tmp_path: Path) -> N
     assert "CenturionHandler.call_0_deposit.selector" in invariant
 
 
+def test_lending_plan_uses_protocol_aware_invariants(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "Lending.sol").write_text(
+        """
+        pragma solidity ^0.8.20;
+        contract Lending {
+            mapping(address => uint256) public collateral;
+            mapping(address => uint256) public debt;
+            function deposit() external payable { collateral[msg.sender] += msg.value; }
+            function borrow(uint256 amount) external { debt[msg.sender] += amount; }
+            function liquidate(address user) external payable { debt[user] = 0; }
+        }
+        """,
+        encoding="utf-8",
+    )
+    surface = _surface(
+        [
+            ("deposit", "deposit()", True),
+            ("borrow", "borrow(uint256)", False),
+            ("liquidate", "liquidate(address)", True),
+        ]
+    )
+    surface["contracts"][0]["name"] = "Lending"
+    surface["contracts"][0]["file"] = "src/Lending.sol"
+    surface["contracts"][0]["state_variables"] = [
+        {
+            "name": "collateral",
+            "type": "mapping(address => uint256)",
+            "visibility": "public",
+            "readers": [],
+            "writers": [],
+            "anomalies": [],
+        },
+        {
+            "name": "debt",
+            "type": "mapping(address => uint256)",
+            "visibility": "public",
+            "readers": [],
+            "writers": [],
+            "anomalies": [],
+        },
+    ]
+    plan = build_invariant_plan(tmp_path, surface)
+    assert not isinstance(plan, dict)
+    source = plan.invariant_source
+    for expected in (
+        "invariant_lending_solvency",
+        "invariant_liquidation_backed",
+        "invariant_borrow_collateralized",
+        "invariant_debt_ghost_matches",
+        "invariant_lending_no_free_profit",
+    ):
+        assert expected in source, expected
+    assert "function invariant_solvency" not in source
+    assert "ghost_totalBorrowed" in plan.handler_source
+    assert "ghost_liquidationPaid" in plan.handler_source
+    assert "liquidatedUser" in plan.handler_source
+
+
+def test_struct_and_unlock_wrappers_are_generated(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "Pool.sol").write_text(
+        """
+        pragma solidity ^0.8.20;
+        struct PoolKey { address currency0; address currency1; uint24 fee; int24 tickSpacing; address hooks; }
+        struct SwapParams { bool zeroForOne; int256 amountSpecified; uint160 sqrtPriceLimitX96; }
+        contract Pool {
+            function unlock(bytes calldata data) external returns (bytes memory) { return data; }
+            function swap(PoolKey memory key, SwapParams memory params, bytes calldata data)
+                external
+                onlyWhenUnlocked
+            {}
+            modifier onlyWhenUnlocked() { _; }
+        }
+        """,
+        encoding="utf-8",
+    )
+    surface = _surface([("swap", "swap(PoolKey,SwapParams,bytes)", False)])
+    surface["contracts"][0]["name"] = "Pool"
+    surface["contracts"][0]["file"] = "src/Pool.sol"
+    surface["contracts"][0]["entry_points"][0]["modifiers"] = ["onlyWhenUnlocked"]
+    surface["contracts"][0]["entry_points"].append(
+        {
+            "function": "unlock",
+            "signature": "unlock(bytes)",
+            "reasons": ["state_writer"],
+            "payable": False,
+            "modifiers": [],
+            "writes": [],
+        }
+    )
+    plan = build_invariant_plan(tmp_path, surface)
+    assert not isinstance(plan, dict)
+    assert "Centurion_PoolKey" in plan.handler_source
+    assert "Centurion_SwapParams" in plan.handler_source
+    assert "function unlockCallback" in plan.handler_source
+    assert any(entry.call_kind == "unlock" for entry in plan.entries)
+
+
 def test_privileged_and_guarded_entries_are_skipped(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "RewardVault.sol").write_text(
@@ -239,6 +338,33 @@ def test_non_virtual_fixture_is_wrapped_in_harness(tmp_path: Path) -> None:
 def test_missing_surface_is_skipped() -> None:
     result = run_stateful_invariants("/tmp/project", {"contracts": []})
     assert result["status"] == "skipped"
+
+
+@pytest.mark.skipif(shutil.which("forge") is None, reason="forge not installed")
+def test_confirmed_invariant_exports_standalone_replay(tmp_path: Path) -> None:
+    project = _write_project(tmp_path / "vuln", "vuln.sol")
+    surface = _surface(
+        [
+            ("claim", "claim()", False),
+            ("deposit", "deposit()", True),
+            ("withdraw", "withdraw(uint256)", False),
+        ]
+    )
+    result = run_stateful_invariants(
+        project,
+        surface,
+        runs=8,
+        depth=4,
+        out_dir=tmp_path / "out-replay",
+    )
+    assert result["status"] == "confirmed", result
+    replay = result["replay"]
+    assert replay["status"] == "passed", replay
+    attack = Path(str(replay["source"]))
+    assert attack.is_file()
+    assert attack.name.startswith("CenturionAttack_")
+    assert "test_replay_invariant_breach" in attack.read_text(encoding="utf-8")
+    assert all(Path(item).is_file() for item in replay["files"])
 
 
 @pytest.mark.skipif(shutil.which("forge") is None, reason="forge not installed")

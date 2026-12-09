@@ -21,6 +21,7 @@ from vuln_forge.core.execution import (
 )
 from vuln_forge.core.invariant_engine import (
     build_invariant_plan,
+    export_replay,
     match_fixture,
     _normalize_surface,
     _select_contract,
@@ -373,31 +374,24 @@ def run_medusa_fuzzing(
             else:
                 payload["reason"] = stderr[-1000:] or "Medusa failed without a counterexample"
             return payload
-        try:
-            replay_source = build_replay_source(
-                plan, str(parsed["invariant"]), list(parsed["sequence"])
+        replay = export_replay(
+            root,
+            plan,
+            str(parsed["invariant"]),
+            list(parsed["sequence"]),
+            output.parent / "CONFIRMED_POCS",
+            forge_runner=forge_runner,
+        )
+        payload["replay"] = replay
+        replay_source = replay.get("source")
+        if replay_source and Path(str(replay_source)).is_file():
+            (output / "CenturionAttack.t.sol").write_text(
+                Path(str(replay_source)).read_text(
+                    encoding="utf-8", errors="replace"
+                ),
+                encoding="utf-8",
             )
-        except ValueError as error:
-            payload.update(status="unverified", reason=str(error))
-            return payload
-        (output / "CenturionAttack.t.sol").write_text(
-            replay_source, encoding="utf-8"
-        )
-        forge = forge_runner or ForgeExecutor(root)
-        replay = forge.run_test_filtered(
-            replay_source,
-            "CenturionAttack",
-            match_contract="CenturionAttack",
-            match_test="test_CenturionAttack",
-        )
-        replay_status = str(replay.get("status") or "unknown")
-        payload["replay"] = {
-            "status": replay_status,
-            "returncode": replay.get("returncode"),
-            "trace": str(replay.get("trace") or "")[-8000:],
-            "source": str(output / "CenturionAttack.t.sol"),
-        }
-        if replay_status == "passed":
+        if replay.get("status") == "passed":
             payload.update(
                 status="confirmed",
                 reason="Medusa counterexample reproduced by Foundry replay",
@@ -407,7 +401,10 @@ def run_medusa_fuzzing(
         else:
             payload.update(
                 status="unverified",
-                reason=f"Medusa counterexample replay {replay_status}",
+                reason=(
+                    "Medusa counterexample replay "
+                    f"{replay.get('forge_status') or replay.get('status')}"
+                ),
             )
         return payload
     finally:

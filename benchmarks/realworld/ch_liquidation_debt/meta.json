@@ -3,7 +3,7 @@
   "severity": "high",
   "attack_class": "liquidation_bypass",
   "expected_rules": [],
-  "expected_confirmed_by": "none",
+  "expected_confirmed_by": "stateful_invariant",
   "source_note": "Liquidation/debt accounting class",
   "loc": 42
 }

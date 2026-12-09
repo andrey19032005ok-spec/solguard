@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from vuln_forge.core.judge_calibration import (
+    calibrate_invariant,
     calibrate_submission,
     parse_impact,
+    render_invariant_report,
     render_submission_report,
 )
 
@@ -88,6 +90,35 @@ def test_valid_high_and_medium_pass():
     medium = calibrate_submission(_poc(), {"severity": "medium"})
     assert medium["valid"] is True
     assert medium["calibrated_severity"] == "medium"
+
+
+def test_invariant_replay_is_calibrated_and_reported(tmp_path) -> None:
+    attack = tmp_path / "CenturionAttack_Vault.t.sol"
+    attack.write_text(
+        "contract CenturionAttack_Vault { function test_replay_invariant_breach() public {} }",
+        encoding="utf-8",
+    )
+    invariant = {
+        "broken_invariant": "lending: debt exceeds collateral",
+        "runner": "forge-invariant",
+        "sequence": ["call_0_deposit(uint256(1))", "call_1_borrow(uint256(2))"],
+        "trace": "Suite result: FAILED",
+        "replay": {"status": "passed", "source": str(attack)},
+    }
+    judge = calibrate_invariant(invariant, {"severity": "high"})
+    assert judge["valid"] is True
+    assert judge["calibrated_severity"] == "high"
+    report = render_invariant_report(invariant, judge, target="Vault")
+    for heading in (
+        "Calibrated Severity",
+        "Summary",
+        "Root Cause",
+        "Attack Path",
+        "Proof of Concept",
+        "Mitigation",
+    ):
+        assert f"## {heading}" in report
+    assert "test_replay_invariant_breach" in report
 
 
 def test_submission_report_has_all_sections():

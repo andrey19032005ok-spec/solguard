@@ -13,9 +13,12 @@ from vuln_forge.core.defi_harnesses import (
     build_read_only_harness,
     run_defi_harnesses,
 )
+from vuln_forge.core.test_harvester import discover_fixtures
 
 ROOT = Path(__file__).resolve().parents[1]
 SHIM = ROOT / "tests" / "fixtures" / "centurion" / "lib" / "forge-std" / "src" / "Test.sol"
+ERC20_MATH = ROOT / "benchmarks" / "defi" / "erc20_math"
+ERC20_READ_ONLY = ROOT / "benchmarks" / "defi" / "erc20_read_only"
 
 
 def _prepare(tmp_path: Path, source: Path, contract: str) -> Path:
@@ -129,6 +132,79 @@ def test_read_only_harness_confirms_vuln_and_refutes_safe(tmp_path: Path) -> Non
         statuses = [item["status"] for item in result["harnesses"]]
         assert expected in statuses, (variant, result)
         assert len(result["harnesses"]) == 2
+
+
+@pytest.mark.skipif(shutil.which("forge") is None, reason="forge not installed")
+def test_erc20_dust_harness_confirms_rounding_bug_and_refutes_safe(
+    tmp_path: Path,
+) -> None:
+    for variant, expected in (("vuln", "confirmed"), ("safe", "refuted")):
+        project = _prepare(
+            tmp_path / f"erc20-{variant}",
+            ERC20_MATH / f"{variant}.sol",
+            "Erc20RoundingVault",
+        )
+        shutil.copyfile(
+            ERC20_MATH / "test" / "Erc20Dust.t.sol",
+            project / "test" / "Erc20Dust.t.sol",
+        )
+        surface = _surface(
+            "Erc20RoundingVault",
+            [
+                _entry("deposit", "deposit(uint256)", False),
+                _entry("withdraw", "withdraw(uint256)", False),
+                _entry("price", "price()", False),
+            ],
+            ["balanceOf", "totalSupply"],
+        )
+        result = run_defi_harnesses(
+            project,
+            surface,
+            fixtures=discover_fixtures(project),
+            contract="Erc20RoundingVault",
+            out_dir=tmp_path / f"out-erc20-{variant}",
+            include_flashloan=False,
+            include_dust=True,
+        )
+        dust = next(
+            item for item in result["harnesses"] if item["kind"] == "dust_donation"
+        )
+        assert dust["status"] == expected, (variant, dust["trace"][-2500:])
+
+
+@pytest.mark.skipif(shutil.which("forge") is None, reason="forge not installed")
+def test_erc20_read_only_harness_confirms_hook_vuln_and_refutes_safe(
+    tmp_path: Path,
+) -> None:
+    for variant, expected in (("vuln", "confirmed"), ("safe", "refuted")):
+        project = _prepare(
+            tmp_path / f"erc20-ro-{variant}",
+            ERC20_READ_ONLY / f"{variant}.sol",
+            "Erc20HookVault",
+        )
+        surface = _surface(
+            "Erc20HookVault",
+            [
+                _entry("deposit", "deposit(uint256)", False),
+                _entry("withdraw", "withdraw(uint256)", False),
+                _entry("price", "price()", False),
+                _entry("asset", "asset()", False),
+            ],
+            ["shares", "totalSupply"],
+        )
+        result = run_defi_harnesses(
+            project,
+            surface,
+            contract="Erc20HookVault",
+            out_dir=tmp_path / f"out-erc20-ro-{variant}",
+            include_flashloan=False,
+        )
+        harness = next(
+            item
+            for item in result["harnesses"]
+            if item["kind"] == "read_only_reentrancy"
+        )
+        assert harness["status"] == expected, (variant, harness["trace"][-2500:])
 
 
 @pytest.mark.skipif(shutil.which("forge") is None, reason="forge not installed")

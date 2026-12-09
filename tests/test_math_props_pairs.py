@@ -13,6 +13,7 @@ from vuln_forge.core.math_props import extract_math_targets, symbolic_source
 ROOT = Path(__file__).resolve().parents[1]
 SHIM = ROOT / "tests" / "fixtures" / "centurion" / "lib" / "forge-std" / "src" / "Test.sol"
 ROUNDING = ROOT / "benchmarks" / "exploits" / "cases" / "05_rounding"
+ERC20_PAIR = ROOT / "benchmarks" / "defi" / "erc20_math"
 
 
 def _project(tmp_path: Path, source_name: str) -> Path:
@@ -77,6 +78,62 @@ def test_halmos_live_rounding_vuln_and_safe(tmp_path: Path) -> None:
         targets = extract_math_targets(project)
         source = symbolic_source(targets)
         result = HalmosExecutor(project).run_symbolic(source, "CenturionSymbolic")
+        assert result["status"] == expected, (variant, result.get("trace", "")[-3000:])
+
+
+def _erc20_project(tmp_path: Path, source_name: str) -> Path:
+    (tmp_path / "src").mkdir(parents=True)
+    (tmp_path / "test").mkdir()
+    shutil.copyfile(ERC20_PAIR / source_name, tmp_path / "src" / "Target.sol")
+    (tmp_path / "lib" / "forge-std" / "src").mkdir(parents=True)
+    shutil.copyfile(SHIM, tmp_path / "lib" / "forge-std" / "src" / "Test.sol")
+    (tmp_path / "foundry.toml").write_text(
+        '[profile.default]\nsrc = "src"\ntest = "test"\nlibs = ["lib"]\nsolc_version = "0.8.20"\n',
+        encoding="utf-8",
+    )
+    (tmp_path / "remappings.txt").write_text(
+        "forge-std/=lib/forge-std/src/\n", encoding="utf-8"
+    )
+    return tmp_path
+
+
+def test_erc20_pair_generates_mint_and_forge_deal_fallback() -> None:
+    targets = extract_math_targets(ERC20_PAIR)
+    pair = next(
+        (target for target in targets if (target.get("pair") or {}).get("mode") == "erc20"),
+        None,
+    )
+    assert pair is not None, targets
+    assert pair["pair"]["constructor_token"] is True
+    assert pair["pair"]["symbolic_token"] is True
+    source = symbolic_source([pair])
+    assert "CenturionErc20" in source
+    assert "function check_" in source
+    assert "CenturionVmStore" in source
+    assert "_centurionDeal" in source
+    assert "token_" in source
+
+
+@pytest.mark.skipif(shutil.which("forge") is None, reason="forge not installed")
+def test_erc20_pair_forge_vuln_fails_and_safe_passes(tmp_path: Path) -> None:
+    for variant, expected in (("vuln.sol", "failed"), ("safe.sol", "passed")):
+        project = _erc20_project(tmp_path / variant.replace(".sol", ""), variant)
+        source = symbolic_source(extract_math_targets(project))
+        assert "function testFuzz_" in source
+        result = ForgeExecutor(project).run_test(source, "CenturionSymbolic")
+        assert result["status"] == expected, (variant, result.get("trace", "")[-2500:])
+
+
+@pytest.mark.skipif(shutil.which("halmos") is None, reason="halmos not installed")
+def test_erc20_pair_halmos_vuln_fails_and_safe_passes(tmp_path: Path) -> None:
+    for variant, expected in (("vuln.sol", "failed"), ("safe.sol", "passed")):
+        project = _erc20_project(
+            tmp_path / f"halmos-{variant.replace('.sol', '')}", variant
+        )
+        source = symbolic_source(extract_math_targets(project))
+        result = HalmosExecutor(project, timeout=120).run_symbolic(
+            source, "CenturionSymbolic"
+        )
         assert result["status"] == expected, (variant, result.get("trace", "")[-3000:])
 
 

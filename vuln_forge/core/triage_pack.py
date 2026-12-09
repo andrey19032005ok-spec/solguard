@@ -4,10 +4,15 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 from pathlib import Path
 from typing import Any, Iterable
 
-from vuln_forge.core.judge_calibration import calibrate_submission
+from vuln_forge.core.judge_calibration import (
+    calibrate_invariant,
+    calibrate_submission,
+    render_invariant_report,
+)
 
 SEVERITY_WEIGHT = {"critical": 4, "high": 3, "medium": 2, "low": 1, "clean": 0}
 
@@ -89,18 +94,44 @@ def _write_confirmed(
     step4 = (result.get("steps") or [{}, {}, {}, {}])[3]
     invariant = step4.get("invariant") or {}
     if invariant.get("status") == "confirmed":
+        replay = invariant.get("replay") or {}
+        target = str(invariant.get("contract") or "invariant")
         name = _slug(f"invariant-{invariant.get('broken_invariant') or 'confirmed'}")
-        source_path = invariant.get("invariant")
-        if source_path and Path(source_path).is_file():
-            (folder / f"{name}.t.sol").write_text(
-                Path(source_path).read_text(encoding="utf-8"), encoding="utf-8"
+        replay_files = [Path(str(item)) for item in replay.get("files") or []]
+        for source_file in replay_files:
+            if not source_file.is_file():
+                continue
+            destination = folder / source_file.name
+            if source_file.resolve() != destination.resolve():
+                shutil.copy2(source_file, destination)
+        replay_source = replay.get("source")
+        judge = calibrate_invariant(
+            invariant,
+            {
+                "severity": "high",
+                "description": str(
+                    invariant.get("broken_invariant")
+                    or "stateful invariant violation"
+                ),
+            },
+        )
+        if replay.get("status") == "passed" and judge.get("valid"):
+            report = render_invariant_report(
+                invariant,
+                judge,
+                target=target,
+                command=(
+                    f"forge test --match-contract CenturionAttack_{_slug(target)} "
+                    "--match-test test_replay_invariant_breach -vvvv"
+                ),
             )
-        (folder / f"{name}.md").write_text(
-            "\n".join(
+        else:
+            report = "\n".join(
                 [
                     f"# Stateful invariant: {invariant.get('broken_invariant') or name}",
                     "",
                     f"**Runner:** `{invariant.get('runner', 'forge-invariant')}`",
+                    f"**Replay:** `{replay.get('status', 'skipped')}`",
                     "",
                     "## Sequence",
                     "",
@@ -113,10 +144,11 @@ def _write_confirmed(
                     "```",
                     "",
                 ]
-            ),
-            encoding="utf-8",
-        )
+            )
+        (folder / f"{name}.md").write_text(report, encoding="utf-8")
         written.append(name)
+        if replay.get("status") == "passed" and replay_source:
+            written.append(Path(str(replay_source)).stem)
     return sorted(set(written))
 
 

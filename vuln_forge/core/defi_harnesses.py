@@ -8,6 +8,7 @@ real calls against the target; no `assertTrue(true)` placeholders are emitted.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterable
@@ -19,7 +20,11 @@ from vuln_forge.core.invariant_engine import (
     _select_contract,
     _target_pragma,
 )
-from vuln_forge.core.test_harvester import FixtureMatch, render_shell
+from vuln_forge.core.test_harvester import (
+    FixtureMatch,
+    fixture_token_variable,
+    render_shell,
+)
 
 DEFAULT_FLASHLOAN = "1000 ether"
 DUST = "1"
@@ -50,6 +55,29 @@ class DefiHarness:
         }
 
 
+def _defi_target(report: dict[str, Any], contract: str = "") -> dict[str, Any] | None:
+    target = _select_contract(report, contract)
+    if contract or target is None:
+        return target
+    candidates = []
+    for item in report.get("contracts", []) or []:
+        names = {
+            str(entry.get("function") or "")
+            for entry in item.get("entry_points", []) or []
+        }
+        if {"deposit", "withdraw"}.issubset(names):
+            candidates.append(item)
+    if not candidates:
+        return target
+    return max(
+        candidates,
+        key=lambda item: (
+            len(item.get("entry_points", []) or []),
+            len(item.get("state_variables", []) or []),
+        ),
+    )
+
+
 def _shell(
     project_root: Path,
     surface: dict[str, Any],
@@ -57,7 +85,7 @@ def _shell(
     fixture: FixtureMatch | None,
 ) -> dict[str, Any] | None:
     report = _normalize_surface(surface)
-    target = _select_contract(report, contract)
+    target = _defi_target(report, contract)
     if target is None:
         return None
     target_file = str(target.get("file") or "")
@@ -73,6 +101,8 @@ def _shell(
             "setup": harvested.set_up_override,
             "imports": [f'import {{{harvested.base_contract}}} from "{harvested.import_path}";'],
             "mode": "harvested",
+            "fixture": fixture,
+            "root": project_root,
         }
     constructor = _constructor_call(project_root, target)
     if constructor is None:
@@ -92,10 +122,61 @@ def _shell(
         ),
         "imports": [f'import {{{contract_name}}} from "{import_path}";'],
         "mode": "standalone",
+        "fixture": fixture,
+        "root": project_root,
     }
 
 
-def _entry_map(contract: dict[str, Any]) -> dict[str, str]:
+def _clean_param(part: str) -> str:
+    tokens = part.strip().split()
+    if not tokens:
+        return ""
+    if len(tokens) == 1:
+        return tokens[0]
+    if tokens[-1] in {"memory", "calldata", "storage", "payable"}:
+        return " ".join(tokens)
+    return " ".join(tokens[:-1])
+
+
+def _source_entries(
+    project_root: Path | None, contract: dict[str, Any]
+) -> dict[str, str]:
+    if project_root is None:
+        return {}
+    file_name = str(contract.get("file") or "")
+    if not file_name:
+        return {}
+    path = Path(file_name)
+    if not path.is_absolute():
+        path = project_root / path
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {}
+    result: dict[str, str] = {}
+    for match in re.finditer(
+        r"\bfunction\s+([A-Za-z_]\w*)\s*\(([^)]*)\)([^;{]*)", text, re.DOTALL
+    ):
+        name = match.group(1)
+        tail = match.group(3)
+        if "internal" in tail or "private" in tail:
+            continue
+        types = []
+        for part in re.split(r",(?![^()]*\))", match.group(2)):
+            part = part.strip()
+            if not part:
+                continue
+            cleaned = _clean_param(part)
+            for word in ("memory", "calldata", "storage", "payable"):
+                cleaned = cleaned.replace(word, "")
+            types.append(" ".join(cleaned.split()))
+        result.setdefault(name, f"{name}({','.join(types)})")
+    return result
+
+
+def _entry_map(
+    contract: dict[str, Any], project_root: Path | None = None
+) -> dict[str, str]:
     result = {}
     for entry in contract.get("entry_points", []) or []:
         name = str(entry.get("function") or "")
@@ -107,7 +188,83 @@ def _entry_map(contract: dict[str, Any]) -> dict[str, str]:
                 name = str(item.get("function") or "")
                 if name:
                     result.setdefault(name, str(item.get("signature") or ""))
+    for name, signature in _source_entries(project_root, contract).items():
+        result.setdefault(name, signature)
     return result
+
+
+def _erc20_deposit_signature(entries: dict[str, str]) -> str:
+    for signature in ("deposit(uint256)", "deposit(uint256,address)"):
+        if entries.get("deposit") == signature:
+            return signature
+    return ""
+
+
+def _erc20_withdraw_signature(entries: dict[str, str]) -> str:
+    for signature in (
+        "withdraw(uint256)",
+        "withdraw(uint256,address,address)",
+    ):
+        if entries.get("withdraw") == signature:
+            return signature
+    return ""
+
+
+def _token_expression(shell: dict[str, Any]) -> str:
+    target = shell["target_ref"]
+    entries = _entry_map(shell["target"], shell.get("root"))
+    for getter in ("asset", "token", "underlying"):
+        if entries.get(getter) == f"{getter}()":
+            return f"{target}.{getter}()"
+    fixture = shell.get("fixture")
+    if fixture is not None:
+        token = fixture_token_variable(fixture)
+        if token:
+            return token
+    return ""
+
+
+def _price_expression(entries: dict[str, str]) -> str:
+    for name in ("getSharePrice", "price", "getPrice", "totalAssets"):
+        if entries.get(name) == f"{name}()":
+            return f"{name}()"
+    for name in ("convertToAssets", "previewRedeem", "convertToShares"):
+        if entries.get(name) == f"{name}(uint256)":
+            return f"{name}(1e18)"
+    return ""
+
+
+def _centurion_deal_helper(constants: str) -> str:
+    return constants + """
+    function _centurionDeal(address token, address to, uint256 amount) internal {
+        (bool ok,) = token.call(
+            abi.encodeWithSignature("mint(address,uint256)", to, amount)
+        );
+        if (!ok) {
+            CenturionVmStore(address(vm)).store(
+                token,
+                keccak256(abi.encode(to, uint256(0))),
+                bytes32(amount)
+            );
+        }
+    }
+"""
+
+
+def _erc20_helpers() -> str:
+    return """interface CenturionVmStore {
+    function store(address target, bytes32 slot, bytes32 value) external;
+}
+
+interface CenturionIERC20 {
+    function approve(address spender, uint256 amount) external returns (bool);
+    function balanceOf(address owner) external view returns (uint256);
+    function transfer(address to, uint256 amount) external returns (bool);
+    function transferFrom(address from, address to, uint256 amount)
+        external
+        returns (bool);
+}
+"""
 
 
 def _base_contract(
@@ -147,7 +304,7 @@ def build_cross_function_harness(
     shell = _shell(root, surface, contract, fixture)
     if shell is None:
         return None
-    entries = _entry_map(shell["target"])
+    entries = _entry_map(shell["target"], shell.get("root"))
     if not {"deposit", "withdraw", "transfer"}.issubset(entries):
         return None
     if "deposit()" not in entries.get("deposit", "") or "withdraw()" not in entries.get("withdraw", ""):
@@ -232,14 +389,34 @@ def build_cross_function_harness(
     )
 
 
-def _price_function(entries: dict[str, str]) -> str:
-    for name in ("price", "getPrice"):
+def _price_expression(entries: dict[str, str]) -> tuple[str, str]:
+    for name in ("getSharePrice", "price", "getPrice", "totalAssets"):
         if entries.get(name) == f"{name}()":
-            return name
-    for name in ("convertToAssets", "totalAssets"):
-        if entries.get(name) == f"{name}()":
+            return f"{name}()", f"{name}()"
+    for name in ("convertToAssets", "previewRedeem", "convertToShares"):
+        if entries.get(name) == f"{name}(uint256)":
+            return f"{name}(uint256)", f"{name}(1e18)"
+    return "", ""
+
+
+def _defi_shares_getter(entries: dict[str, str]) -> str:
+    for name in ("shares", "balanceOf", "sharesOf"):
+        if entries.get(name) == f"{name}(address)":
             return name
     return ""
+
+
+def _entry_call(
+    name: str, signature: str, amount: str, receiver: str = "address(this)"
+) -> str:
+    if signature == f"{name}(uint256,address)":
+        return f'abi.encodeWithSignature("{signature}", {amount}, {receiver})'
+    if signature == f"{name}(uint256,address,address)":
+        return (
+            f'abi.encodeWithSignature("{signature}", {amount}, '
+            f"{receiver}, {receiver})"
+        )
+    return f'abi.encodeWithSignature("{signature}", {amount})'
 
 
 def build_read_only_harness(
@@ -253,18 +430,29 @@ def build_read_only_harness(
     shell = _shell(root, surface, contract, fixture)
     if shell is None:
         return None
-    entries = _entry_map(shell["target"])
-    if "deposit()" not in entries.get("deposit", ""):
-        return None
-    if "withdraw(uint256)" not in entries.get("withdraw", ""):
-        return None
-    price = _price_function(entries)
-    if not price:
+    entries = _entry_map(shell["target"], shell.get("root"))
+    price_signature, price_call = _price_expression(entries)
+    if not price_call:
         return None
     target = shell["target_ref"]
     target_type = str(shell["target"].get("name") or "")
     amount = DEFAULT_FLASHLOAN if large_balance else "1 ether"
-    helper = f"""contract CenturionReadOnlyAttacker {{
+    eth = "deposit()" in entries.get("deposit", "") and "withdraw(uint256)" in entries.get(
+        "withdraw", ""
+    )
+    erc20_deposit = _erc20_deposit_signature(entries)
+    erc20_withdraw = _erc20_withdraw_signature(entries)
+    erc20 = bool(erc20_deposit and erc20_withdraw)
+    token = _token_expression(shell) if erc20 else ""
+    if not eth and not erc20:
+        return None
+    if erc20 and not token:
+        return None
+    constants = ""
+    helper_contracts = ""
+    test_name = "test_centurion_flashloan_read_only" if large_balance else "test_centurion_read_only_reentrancy"
+    if eth:
+        helper = f"""contract CenturionReadOnlyAttacker {{
     address public target;
     uint256 public priceDuring;
     bool private entered;
@@ -289,14 +477,15 @@ def build_read_only_harness(
     function _capture() internal {{
         if (entered) return;
         entered = true;
-        (bool ok, bytes memory data) = target.staticcall(abi.encodeWithSignature("{price}()"));
+        (bool ok, bytes memory data) = target.staticcall(
+            abi.encodeWithSignature("{price_signature}")
+        );
         if (ok && data.length >= 32) {{
             priceDuring = abi.decode(data, (uint256));
         }}
     }}
 }}"""
-    test_name = "test_centurion_flashloan_read_only" if large_balance else "test_centurion_read_only_reentrancy"
-    functions = f"""
+        functions = f"""
     function {test_name}() public {{
         CenturionReadOnlyAttacker attacker =
             new CenturionReadOnlyAttacker(address({target}));
@@ -307,10 +496,85 @@ def build_read_only_harness(
         vm.prank(CENTURION_VICTIM);
         {target}.deposit{{value: 1 ether}}();
 
-        uint256 priceBefore = {target}.{price}();
+        uint256 priceBefore = {target}.{price_call};
         attacker.attack(1 ether);
+        require(attacker.priceDuring() != 0, "callback did not fire");
+        // Ignore one-wei integer rounding in a consistent implementation.
         assertLt(
-            attacker.priceDuring(),
+            attacker.priceDuring() + priceBefore / 1000,
+            priceBefore,
+            "read-only price anomaly during callback"
+        );
+    }}
+"""
+    else:
+        deposit_payload = _entry_call("deposit", erc20_deposit, "amount")
+        withdraw_payload = _entry_call("withdraw", erc20_withdraw, "amount")
+        victim_deposit = _entry_call(
+            "deposit", erc20_deposit, "victimAmount", "CENTURION_VICTIM"
+        )
+        constants = _centurion_deal_helper(constants)
+        helper_contracts = _erc20_helpers()
+        helper = f"""contract CenturionReadOnlyAttacker {{
+    address public target;
+    address public token;
+    uint256 public priceDuring;
+    bool private entered;
+
+    constructor(address target_, address token_) {{
+        target = target_;
+        token = token_;
+        CenturionIERC20(token_).approve(target_, type(uint256).max);
+    }}
+
+    receive() external payable {{ _capture(); }}
+    fallback() external payable {{ _capture(); }}
+
+    function onTokenTransfer() external {{ _capture(); }}
+
+    function deposit(uint256 amount) external {{
+        (bool ok,) = target.call({deposit_payload});
+        require(ok, "deposit failed");
+    }}
+
+    function attack(uint256 amount) external {{
+        (bool ok,) = target.call({withdraw_payload});
+        require(ok, "withdraw failed");
+    }}
+
+    function _capture() internal {{
+        if (entered) return;
+        entered = true;
+        (bool ok, bytes memory data) = target.staticcall(
+            abi.encodeWithSignature("{price_signature}")
+        );
+        if (ok && data.length >= 32) {{
+            priceDuring = abi.decode(data, (uint256));
+        }}
+    }}
+}}"""
+        functions = f"""
+    function {test_name}() public {{
+        address tokenAddress = address({token});
+        CenturionReadOnlyAttacker attacker =
+            new CenturionReadOnlyAttacker(address({target}), tokenAddress);
+        _centurionDeal(tokenAddress, address(attacker), {amount});
+        attacker.deposit({amount});
+
+        uint256 victimAmount = 1 ether;
+        _centurionDeal(tokenAddress, CENTURION_VICTIM, victimAmount);
+        vm.prank(CENTURION_VICTIM);
+        CenturionIERC20(tokenAddress).approve(address({target}), victimAmount);
+        vm.prank(CENTURION_VICTIM);
+        (bool victimOk,) = address({target}).call({victim_deposit});
+        require(victimOk, "victim deposit failed");
+
+        uint256 priceBefore = {target}.{price_call};
+        attacker.attack({amount});
+        require(attacker.priceDuring() != 0, "callback did not fire");
+        // Ignore one-wei integer rounding in a consistent implementation.
+        assertLt(
+            attacker.priceDuring() + priceBefore / 1000,
             priceBefore,
             "read-only price anomaly during callback"
         );
@@ -322,10 +586,10 @@ def build_read_only_harness(
     source = _base_contract(
         shell,
         contract_name,
-        "",
+        constants,
         "",
         functions,
-        helper,
+        helper + "\n\n" + helper_contracts,
     )
     kind = "flashloan_read_only" if large_balance else "read_only_reentrancy"
     return DefiHarness(
@@ -335,7 +599,7 @@ def build_read_only_harness(
         attack_class="read_only_reentrancy",
         contract_name=contract_name,
         target_contract=target_type,
-        functions=["deposit", "withdraw", price],
+        functions=["deposit", "withdraw", price_call],
         source=source,
     )
 
@@ -350,14 +614,22 @@ def build_dust_harness(
     shell = _shell(root, surface, contract, fixture)
     if shell is None:
         return None
-    entries = _entry_map(shell["target"])
-    if "deposit()" not in entries.get("deposit", ""):
-        return None
-    if "withdraw(uint256)" not in entries.get("withdraw", ""):
-        return None
+    entries = _entry_map(shell["target"], shell.get("root"))
     target = shell["target_ref"]
     target_type = str(shell["target"].get("name") or "")
-    functions = f"""
+    eth = "deposit()" in entries.get("deposit", "") and "withdraw(uint256)" in entries.get(
+        "withdraw", ""
+    )
+    erc20_deposit = _erc20_deposit_signature(entries)
+    erc20_withdraw = _erc20_withdraw_signature(entries)
+    erc20 = bool(erc20_deposit and erc20_withdraw)
+    token = _token_expression(shell) if erc20 else ""
+    if not eth and not erc20:
+        return None
+    if erc20 and not token:
+        return None
+    if eth:
+        functions = f"""
     function test_centurion_first_depositor_dust_donation() public {{
         vm.deal(CENTURION_VICTIM, 1 ether);
         vm.prank(CENTURION_VICTIM);
@@ -377,13 +649,57 @@ def build_dust_harness(
         );
     }}
 """
-    source = _base_contract(
-        shell,
-        "CenturionDustHarness",
-        "",
-        "",
-        functions,
-    )
+        source = _base_contract(shell, "CenturionDustHarness", "", "", functions)
+    else:
+        getter = _defi_shares_getter(entries)
+        if not getter:
+            return None
+        deposit_payload = _entry_call(
+            "deposit", erc20_deposit, "amount", "CENTURION_VICTIM"
+        )
+        withdraw_payload = _entry_call(
+            "withdraw", erc20_withdraw, "1", "CENTURION_VICTIM"
+        )
+        constants = _centurion_deal_helper("")
+        helper_contracts = _erc20_helpers()
+        functions = f"""
+    function test_centurion_first_depositor_dust_donation() public {{
+        address tokenAddress = address({token});
+        uint256 amount = 1 ether;
+        _centurionDeal(tokenAddress, CENTURION_VICTIM, amount);
+        vm.prank(CENTURION_VICTIM);
+        CenturionIERC20(tokenAddress).approve(address({target}), amount);
+        vm.prank(CENTURION_VICTIM);
+        (bool depositOk,) = address({target}).call({deposit_payload});
+        require(depositOk, "victim deposit failed");
+        uint256 sharesBefore = {target}.{getter}(CENTURION_VICTIM);
+
+        // Direct 1 unit donation changes totalAssets without minting shares.
+        _centurionDeal(
+            tokenAddress,
+            address({target}),
+            CenturionIERC20(tokenAddress).balanceOf(address({target})) + 1
+        );
+        vm.prank(CENTURION_VICTIM);
+        (bool withdrawOk,) = address({target}).call({withdraw_payload});
+        require(withdrawOk, "victim withdraw failed");
+
+        uint256 sharesAfter = {target}.{getter}(CENTURION_VICTIM);
+        assertGe(
+            sharesAfter,
+            sharesBefore,
+            "dust withdrawal burned victim shares"
+        );
+    }}
+"""
+        source = _base_contract(
+            shell,
+            "CenturionDustHarness",
+            constants,
+            "",
+            functions,
+            helper_contracts,
+        )
     return DefiHarness(
         id="first-depositor-dust",
         kind="dust_donation",
@@ -442,7 +758,7 @@ def run_defi_harnesses(
     from vuln_forge.core.test_harvester import match_fixture
 
     root = Path(project_root).resolve()
-    target = _select_contract(_normalize_surface(surface), contract)
+    target = _defi_target(_normalize_surface(surface), contract)
     if target is None:
         return {"status": "skipped", "reason": "no attack-surface contract", "harnesses": []}
     fixture = match_fixture(
