@@ -106,16 +106,29 @@ fn init_antigravity_writes_mcp_rules_and_workflow() {
         project.join(".agents/mcp_config.json"),
     ] {
         let config = read_json(&path);
-        assert_eq!(config["mcpServers"]["solguard"]["command"], "solguard");
+        let command = config["mcpServers"]["solguard"]["command"]
+            .as_str()
+            .expect("mcp command");
+        assert!(
+            command == "solguard" || Path::new(command).is_file(),
+            "unexpected mcp command: {command}"
+        );
+        assert!(!command.starts_with(r"\\?\"));
         assert_eq!(config["mcpServers"]["solguard"]["args"][0], "mcp");
     }
     let rules = fs::read_to_string(project.join(".agent/rules/solguard-security.md"))
         .expect("security rules");
     assert!(rules.contains("solguard_scan"));
+    assert!(rules.contains("solguard_attack_surface"));
+    assert!(rules.contains("agent_handoff"));
+    assert!(rules.contains("verify-poc"));
     assert!(rules.contains("solguard_verify_poc"));
     let workflow = fs::read_to_string(project.join(".agent/workflows/solidity-audit.md"))
         .expect("audit workflow");
     assert!(workflow.contains("solguard_call_graph"));
+    assert!(workflow.contains("solguard_attack_surface"));
+    assert!(workflow.contains("agent_handoff"));
+    assert!(workflow.contains("verify-poc"));
     assert!(workflow.contains("solguard_verify_poc"));
     let _ = fs::remove_dir_all(project);
     let _ = fs::remove_dir_all(home);

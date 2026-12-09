@@ -71,6 +71,18 @@ def main(argv: list[str] | None = None) -> int:
         help="stateful fuzzer: auto prefers Medusa, falls back to Foundry",
     )
     audit.add_argument(
+        "--runs",
+        type=int,
+        default=256,
+        help="stateful invariant fuzz runs (default: 256)",
+    )
+    audit.add_argument(
+        "--depth",
+        type=int,
+        default=32,
+        help="stateful invariant call depth (default: 32)",
+    )
+    audit.add_argument(
         "--judge-platform",
         choices=["sherlock", "c4", "cantina"],
         default="sherlock",
@@ -191,6 +203,8 @@ def main(argv: list[str] | None = None) -> int:
                 ai_provider=args.ai_provider,
                 ai_model=args.ai_model,
                 out_dir=args.out,
+                invariant_runs=args.runs,
+                invariant_depth=args.depth,
                 fuzzer=args.fuzzer,
                 judge_platform=args.judge_platform,
             )
@@ -207,6 +221,8 @@ def main(argv: list[str] | None = None) -> int:
                 ai_model=args.ai_model,
                 contract=args.contract,
                 function=args.function,
+                invariant_runs=args.runs,
+                invariant_depth=args.depth,
                 fuzzer=args.fuzzer,
                 judge_platform=args.judge_platform,
                 scope_file=args.scope_file,

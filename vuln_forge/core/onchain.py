@@ -166,6 +166,8 @@ def run_onchain_audit(
     ai_model: str = "",
     out_dir: str | Path | None = None,
     binary: str | Path | None = None,
+    invariant_runs: int = 256,
+    invariant_depth: int = 32,
     fuzzer: str = "auto",
     judge_platform: str = "sherlock",
 ) -> dict[str, Any]:
@@ -181,6 +183,8 @@ def run_onchain_audit(
         execute=execute,
         ai_provider=ai_provider,
         ai_model=ai_model,
+        invariant_runs=invariant_runs,
+        invariant_depth=invariant_depth,
         fuzzer=fuzzer,
         judge_platform=judge_platform,
     )

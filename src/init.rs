@@ -137,7 +137,14 @@ fn init_antigravity(global: bool) -> Result<()> {
             root.join(".agents/mcp_config.json"),
         ]
     };
-    for config in &configs {
+    let command = resolve_mcp_command();
+    init_antigravity_in(&root, &configs, &command)?;
+    antigravity_vsix_hint(&root)?;
+    Ok(())
+}
+
+fn init_antigravity_in(root: &Path, configs: &[PathBuf], mcp_command: &str) -> Result<()> {
+    for config in configs {
         let mut value = load_json(config)?;
         {
             let object = root_object(&mut value, config)?;
@@ -145,7 +152,7 @@ fn init_antigravity(global: bool) -> Result<()> {
             merge_entry(
                 servers,
                 "solguard",
-                json!({ "command": "solguard", "args": ["mcp"] }),
+                json!({ "command": mcp_command, "args": ["mcp"] }),
                 config,
             )?;
         }
@@ -160,8 +167,24 @@ fn init_antigravity(global: bool) -> Result<()> {
         &root.join(".agent/workflows/solidity-audit.md"),
         ANTIGRAVITY_WORKFLOW,
     )?;
-    antigravity_vsix_hint(&root)?;
     Ok(())
+}
+
+fn resolve_mcp_command() -> String {
+    if find_in_path(&["solguard"]).is_some() {
+        return "solguard".to_owned();
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let is_solguard = exe
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .is_some_and(|stem| stem.eq_ignore_ascii_case("solguard"));
+        if is_solguard && exe.is_file() {
+            let display = exe.to_string_lossy();
+            return display.strip_prefix(r"\\?\").unwrap_or(&display).to_owned();
+        }
+    }
+    "solguard".to_owned()
 }
 
 fn init_pre_commit() -> Result<()> {
@@ -547,26 +570,72 @@ const GEMINI_MEMORY: &str = r#"## SolGuard security rules
 - For proxy/upgrade diffs, call `solguard_diff_upgrade` and block on storage, gap or auth regressions.
 - Report only code-confirmed or PoC-verified findings. Use code with caution."#;
 
-const ANTIGRAVITY_RULES: &str = r#"# SolGuard security rules
+const ANTIGRAVITY_RULES: &str = r#"# SolGuard security rules (Stage 21 Zero-API)
 
-- Prefer SolGuard MCP tools over reading whole Solidity files or `lib/` dependencies.
-- `solguard_scan` first, then `solguard_inspect_function` for each High/Critical finding.
-- Use `solguard_call_graph` for Router/Vault/Hook chains and `solguard_storage_layout` for proxy/storage assumptions.
-- Generate a Foundry PoC for every suspected High/Critical and verify it with `solguard_verify_poc`.
-- For stateful contracts, call `solguard_generate_fuzz_harness` before concluding and add 2-3 solvency invariants.
-- For hooks, perps, intents, RWA or weird tokens, call `solguard_query_kb` and use the returned verdict.
-- For upgrade diffs, call `solguard_diff_upgrade` and treat storage collisions, gap mismatches and lost auth as blocking.
-- Never claim a vulnerability without a code path or a verified PoC. Use code with caution.
+## Zero-API execution & 16 GB RAM limits (Windows + Antigravity IDE)
+- Operate strictly in Zero-API mode (`--ai-provider agent`): never call local Ollama and never require external LLM API keys.
+- Respect 16 GB RAM limits while Antigravity IDE is open: run `forge test` with `-j 3` or `-j 4` only, and never run Medusa, Halmos, and Forge in parallel (run heavy tools strictly serially).
+- Do not dump entire Solidity workspaces, `lib/`, or `node_modules/` into context; start from Centurion triage outputs and SolGuard MCP tools.
+
+## Stage 21 pipeline & MCP tooling
+- Start audits with `python -m vuln_forge audit . --ai-provider agent --fuzzer auto --runs 64 --depth 16 --out centurion_output` (add `--scope-file scope.txt` when scope is defined).
+- Read `centurion_output/CONFIRMED_POCS/`, `centurion_output/HOT_LEADS.md`, `centurion_output/ACCESS_MATRIX.md`, `centurion_output/agent_handoff/SLICES.md`, and `centurion_output/agent_handoff/CenturionHypothesis_template.t.sol` before exploring raw files.
+- Use SolGuard MCP tools for targeted Critical/High/Medium business-logic analysis:
+  - `solguard_attack_surface` to map state readers/writers, value-flow entry points, and access-control roles (especially on business-logic or zero-finding repos).
+  - `solguard_scan` for fast static/git-diff triage.
+  - `solguard_inspect_function` for exact function source, inherited modifiers, state reads/writes, calls, and taint summary.
+  - `solguard_call_graph` for Router/Vault/Hook cross-contract chains and `solguard_storage_layout` for proxy/storage layout checks.
+  - `solguard_diff_upgrade` for upgrade/proxy diffs (treat `STORAGE_COLLISION`, `GAP_MISMATCH`, and `AUTH_REMOVED` as blocking).
+  - `solguard_query_kb` for hooks, perps, intents, lending, RWA, or weird ERC-20 patterns and economic triage calibration.
+  - `solguard_generate_fuzz_harness` for stateful invariant suites (add 2-3 protocol-specific solvency invariants).
+
+## PoC verification & anti-fake discipline
+- Build Foundry PoCs on top of `CenturionHypothesis_template.t.sol` (replacing only `// __CENTURION_AI_TODO__` while keeping `super.setUp()` intact) or an existing project fixture.
+- Verify every suspected Critical/High/Medium PoC via `python -m vuln_forge verify-poc . --poc <path.t.sol>` (and optionally `solguard_verify_poc` during sandboxed iteration), repairing from the `-vvvv` trace for up to 3 iterations.
+- Use a real economic/accounting oracle (`assertGt`, `assertLt`, or `assertEq`) against target balances/state.
+- Strictly forbidden: `assertTrue(true)`, cheating `vm.store`, `vm.mockCall`, `vm.skip`, and privileged `vm.prank(owner)` / `vm.startPrank(admin)` without proving privilege escalation (pass `--attack-class access_escalation` only for genuine access-control escalation).
+- Discard admin-only/trusted-role issues and non-scalable dust (unprofitable rounding dust).
+- Report only findings with `verify-poc` status `confirmed` (or verified upgrade regressions) with rule id, `file:line`, PoC path, and calibrated severity. Use code with caution.
 "#;
 
-const ANTIGRAVITY_WORKFLOW: &str = r#"# Solidity security audit workflow
+const ANTIGRAVITY_WORKFLOW: &str = r#"# Solidity security audit workflow (Stage 21 Zero-API)
 
-1. Run `solguard_scan` on the project with `profile: default`.
-2. Build the call graph with `solguard_call_graph` and identify externally reachable state-changing paths.
-3. For every High/Critical finding, call `solguard_inspect_function` and `solguard_storage_layout`; do not read `lib/` sources wholesale.
-4. Design a minimal Foundry fuzz/PoC test with a concrete exploit assertion.
-5. Run the test through `solguard_verify_poc` in the terminal sandbox; inspect `compiler_error` and `stdout_trace`.
-6. Report only confirmed findings with rule id, `file:line`, attack path, and PoC result.
+Follow this Zero-API pipeline without calling local Ollama or requiring external LLM API keys. On 16 GB RAM Windows hosts running Antigravity IDE, cap `forge test` to `-j 3` or `-j 4` and never run Medusa, Halmos, and Forge in parallel.
+
+1. **Run the deterministic Centurion audit pack:**
+   ```powershell
+   python -m vuln_forge audit . --ai-provider agent --fuzzer auto --runs 64 --depth 16 --out centurion_output
+   ```
+   Add `--scope-file scope.txt` if the audit has an explicit in-scope file list.
+
+2. **Read triage and handoff artifacts first:**
+   - Check `centurion_output/CONFIRMED_POCS/` for already-proven exploits and replays.
+   - Read `centurion_output/HOT_LEADS.md` and `centurion_output/ACCESS_MATRIX.md`.
+   - Read `centurion_output/agent_handoff/SLICES.md` (and `slices.json`) and inspect `centurion_output/agent_handoff/CenturionHypothesis_template.t.sol`.
+   - Do not dump whole files, `lib/`, or `node_modules/` into context.
+
+3. **Investigate Critical/High/Medium logic leads via SolGuard MCP:**
+   - Call `solguard_attack_surface` to map state mutations, value-flow entry points, and access-control roles (even when `solguard_scan` reports zero static findings).
+   - Call `solguard_inspect_function` for each candidate function to inspect exact source, inherited modifiers, state reads/writes, and taint.
+   - Call `solguard_call_graph` for multi-contract Router/Vault/Hook chains and `solguard_storage_layout` for storage/proxy assumptions.
+   - Call `solguard_diff_upgrade` on upgrade/proxy diffs (`STORAGE_COLLISION`, `GAP_MISMATCH`, `AUTH_REMOVED`).
+   - Call `solguard_query_kb` with the protocol vertical and economic triage payload to validate severity and known exploit classes.
+   - Discard admin-only centralization findings and non-scalable rounding dust before writing PoCs.
+
+4. **Write a concrete Foundry PoC on top of the template or project fixture:**
+   - Copy `centurion_output/agent_handoff/CenturionHypothesis_template.t.sol` (or extend the repo's existing test fixture) and replace only `// __CENTURION_AI_TODO__`, keeping `super.setUp()` intact.
+   - Assert a real economic or accounting impact (`assertGt`, `assertLt`, or `assertEq` on target balances/state).
+   - Never use `assertTrue(true)`, `vm.store`, `vm.mockCall`, `vm.skip`, or privileged `vm.prank(owner)` without a genuine escalation path (pass `--attack-class access_escalation` only when proving privilege escalation).
+
+5. **Verify the PoC and iterate up to 3 times:**
+   ```powershell
+   python -m vuln_forge verify-poc . --poc <path.t.sol>
+   ```
+   - `verify-poc` enforces the anti-fake filter, runs `forge test -j 4 -vvvv` (never run concurrently with Medusa/Halmos), and applies judge calibration. You may also use MCP `solguard_verify_poc` for quick sandboxed checks.
+   - On compilation or test failure, repair from the `-vvvv` trace for up to 3 attempts. If it still fails, classify the hypothesis as `refuted`.
+
+6. **Report only confirmed findings:**
+   - Include only findings with `verify-poc` status `confirmed` (plus blocking `solguard_diff_upgrade` regressions), citing rule id, `file:line`, attack path, PoC path, and calibrated severity.
 "#;
 
 const PRE_COMMIT_BLOCK: &str = r#"# >>> solguard pre-commit >>>
@@ -584,7 +653,8 @@ fi
 
 #[cfg(test)]
 mod tests {
-    use super::{upsert_hook, upsert_markdown};
+    use super::{init_antigravity_in, upsert_hook, upsert_markdown};
+    use serde_json::Value;
     use std::path::PathBuf;
 
     #[test]
@@ -611,6 +681,72 @@ mod tests {
         let text = std::fs::read_to_string(&path).expect("read");
         assert_eq!(text.matches("solguard-test:start").count(), 1);
         assert!(text.contains("# Existing"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn antigravity_init_generates_stage21_files_and_mcp_configs() {
+        let dir =
+            std::env::temp_dir().join(format!("solguard-init-antigravity-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let configs = vec![
+            dir.join(".agent/mcp_config.json"),
+            dir.join(".agents/mcp_config.json"),
+        ];
+        init_antigravity_in(&dir, &configs, "solguard").expect("init antigravity");
+
+        for config_path in &configs {
+            let text = std::fs::read_to_string(config_path).expect("mcp config");
+            let json: Value = serde_json::from_str(&text).expect("valid mcp json");
+            assert_eq!(json["mcpServers"]["solguard"]["command"], "solguard");
+            assert_eq!(json["mcpServers"]["solguard"]["args"][0], "mcp");
+        }
+
+        let rules = std::fs::read_to_string(dir.join(".agent/rules/solguard-security.md"))
+            .expect("security rules");
+        for expected in [
+            "agent_handoff",
+            "verify-poc",
+            "solguard_attack_surface",
+            "solguard_inspect_function",
+            "solguard_diff_upgrade",
+            "solguard_query_kb",
+            "CONFIRMED_POCS",
+            "HOT_LEADS.md",
+            "ACCESS_MATRIX.md",
+            "CenturionHypothesis_template.t.sol",
+            "assertTrue(true)",
+            "vm.store",
+            "vm.mockCall",
+            "vm.prank(owner)",
+            "16 GB RAM",
+            "-j 3",
+            "-j 4",
+            "Ollama",
+        ] {
+            assert!(rules.contains(expected), "rules missing `{expected}`");
+        }
+
+        let workflow = std::fs::read_to_string(dir.join(".agent/workflows/solidity-audit.md"))
+            .expect("audit workflow");
+        for expected in [
+            "python -m vuln_forge audit . --ai-provider agent --fuzzer auto --runs 64 --depth 16 --out centurion_output",
+            "--scope-file scope.txt",
+            "agent_handoff/SLICES.md",
+            "verify-poc",
+            "solguard_attack_surface",
+            "solguard_inspect_function",
+            "solguard_diff_upgrade",
+            "solguard_query_kb",
+            "CONFIRMED_POCS",
+            "HOT_LEADS.md",
+            "ACCESS_MATRIX.md",
+            "CenturionHypothesis_template.t.sol",
+        ] {
+            assert!(workflow.contains(expected), "workflow missing `{expected}`");
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
