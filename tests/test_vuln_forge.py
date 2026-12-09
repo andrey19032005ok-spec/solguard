@@ -37,7 +37,30 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class KnowledgeBaseTests(unittest.TestCase):
-    def test_auto_config_prefers_local_ollama(self):
+    def test_auto_config_falls_back_to_agent_without_keys(self):
+        detected = {
+            "available": True,
+            "base_url": "http://127.0.0.1:11434",
+            "openai_base_url": "http://127.0.0.1:11434/v1",
+            "models": [{"name": "qwen2.5-coder:7b"}],
+            "preferred": "qwen2.5-coder:7b",
+        }
+        env = {
+            "DEEPSEEK_API_KEY": "",
+            "GEMINI_API_KEY": "",
+            "SOLGUARD_AI_PROVIDER": "",
+            "OLLAMA_HOST": "",
+        }
+        with patch.dict(os.environ, env, clear=False), patch(
+            "vuln_forge.core.ollama.detect", return_value=detected
+        ) as detect_mock:
+            config = AIConfig.from_env("auto")
+        self.assertEqual(config.provider, "agent")
+        self.assertTrue(config.is_agent)
+        self.assertFalse(config.enabled)
+        detect_mock.assert_not_called()
+
+    def test_explicit_ollama_config_uses_detection(self):
         detected = {
             "available": True,
             "base_url": "http://127.0.0.1:11434",
@@ -57,7 +80,7 @@ class KnowledgeBaseTests(unittest.TestCase):
         with patch.dict(os.environ, env, clear=False), patch(
             "vuln_forge.core.ollama.detect", return_value=detected
         ):
-            config = AIConfig.from_env("auto")
+            config = AIConfig.from_env("ollama")
         self.assertEqual(config.provider, "ollama")
         self.assertEqual(config.model, "centurion-deep:latest")
         self.assertEqual(config.base_url, "http://127.0.0.1:11434/v1")

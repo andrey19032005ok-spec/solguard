@@ -507,29 +507,33 @@ const OPENCODE_AGENTS: &str = r#"## SolGuard security workflow
 - Use code with caution: findings and PoCs are hypotheses, not a substitute for a manual audit."#;
 
 const OPENCODE_AUDIT: &str = r#"---
-description: Run the SolGuard audit pipeline
+description: Run the Zero-API SolGuard audit pipeline
 ---
 
-Run the SolGuard security pipeline for this project:
+Run the SolGuard security pipeline for this project without any HTTP API key:
 
-1. Call `solguard_scan` with `path` `.` and `profile` `default`.
-2. For every High/Critical finding call `solguard_inspect_function` with the reported contract and function. Do not read entire files or `lib/` sources.
-3. Use `solguard_call_graph` to find Router -> Vault -> Hook chains and `solguard_storage_layout` for proxy/storage assumptions.
-4. Generate a Foundry PoC for each suspected High/Critical and call `solguard_verify_poc`.
-5. Report only confirmed findings with rule id, `file:line`, and the PoC status. Use code with caution.
+1. Run `python -m vuln_forge audit . --ai-provider agent --json`.
+2. Read `centurion_output/agent_handoff/SLICES.md` and `slices.json`. Do not dump entire files, `lib/` or `node_modules/` into context.
+3. For every priority function in a slice call MCP `solguard_inspect_function` to get the exact body, modifiers, state reads/writes and taint summary.
+4. Use `solguard_call_graph` for Router -> Vault -> Hook paths and `solguard_storage_layout` for proxy/storage assumptions.
+5. Copy `CenturionHypothesis_template.t.sol` and replace only `// __CENTURION_AI_TODO__` with a concrete exploit body and a real `assertGt`/`assertLt` oracle.
+6. Verify with `python -m vuln_forge verify-poc . --poc centurion_output/agent_handoff/CenturionHypothesis_template.t.sol`. On a compiler/test failure, repair from the `-vvvv` trace for up to 3 attempts.
+7. Report only findings whose `verify-poc` status is `confirmed`; include the rule id, `file:line`, PoC path and calibrated severity. Use code with caution.
 "#;
 
 const OPENCODE_POC: &str = r#"---
-description: Generate and verify a Foundry PoC with SolGuard
+description: Generate and verify a Zero-API Foundry PoC with SolGuard
 ---
 
 For the selected High/Critical finding:
 
-1. Call `solguard_inspect_function` to get the exact function, modifiers, state accesses and taint summary.
-2. Use `solguard_call_graph` to identify the attacker-controlled entry point and the cross-contract path.
-3. Write a minimal Foundry test with a concrete exploit assertion.
-4. Call `solguard_verify_poc` with the project root, test name and Solidity test code.
-5. If compilation fails, fix the test from `compiler_error` and retry once; if it still fails, report the trace instead of claiming success.
+1. Read the relevant slice in `centurion_output/agent_handoff/SLICES.md` and `slices.json`.
+2. Call `solguard_inspect_function` for the exact function, modifiers, state accesses and taint summary; use `solguard_call_graph` for the cross-contract path.
+3. Copy `CenturionHypothesis_template.t.sol` and fill only the `// __CENTURION_AI_TODO__` marker. Keep `super.setUp()` and the immutable shell unchanged.
+4. Use a real economic/accounting oracle (`assertGt`, `assertLt` or `assertEq`) referencing target balance/state; never `assertTrue(true)`, `vm.store`, `vm.mockCall` or `vm.skip`.
+5. Run `python -m vuln_forge verify-poc . --poc <your-poc>.t.sol`. The verifier runs the anti-fake filter, `forge test -j 4 -vvvv` and judge calibration.
+6. If compilation or the test fails, repair from the trace and retry for up to 3 attempts. If it still fails, report the trace as `refuted` instead of claiming success.
+7. For a legitimate owner/admin escalation, pass `--attack-class access_escalation`; otherwise privileged `vm.prank(owner)` is rejected.
 "#;
 
 const GEMINI_MEMORY: &str = r#"## SolGuard security rules

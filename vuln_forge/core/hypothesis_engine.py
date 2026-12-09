@@ -897,6 +897,7 @@ def build_hypothesis_shell(
     surface: dict[str, Any] | None,
     hypothesis: HypothesisSpec,
     fixture: FixtureMatch | None = None,
+    force_super_setup: bool = False,
 ) -> dict[str, Any]:
     """Build the immutable Foundry shell around the LLM-written body."""
     root = Path(project_root).resolve()
@@ -908,6 +909,7 @@ def build_hypothesis_shell(
     target_file = str(target.get("file") or "")
     test_dir = root / "test" / "centurion"
     pragma = _target_pragma(root, target_file, "^0.8.20")
+    base_source = ""
     if fixture is not None:
         shell = render_shell(fixture, test_dir, fallback_pragma=pragma)
         pragma = shell.pragma
@@ -924,14 +926,29 @@ def build_hypothesis_shell(
                 "reason": "standalone target constructor is unsupported",
             }
         import_path = _relative_import(root, target_file, test_dir)
-        base = "Test"
         target_ref = "target"
-        setup = (
-            f"    {contract_name} internal target;\n\n"
-            "    function setUp() public {\n"
-            f"        target = {constructor};\n"
-            "    }\n"
-        )
+        if force_super_setup:
+            base = "CenturionAgentBase"
+            base_source = (
+                "contract CenturionAgentBase is Test {\n"
+                "    function setUp() public virtual {}\n"
+                "}\n\n"
+            )
+            setup = (
+                f"    {contract_name} internal target;\n\n"
+                "    function setUp() public override {\n"
+                "        super.setUp();\n"
+                f"        target = {constructor};\n"
+                "    }\n"
+            )
+        else:
+            base = "Test"
+            setup = (
+                f"    {contract_name} internal target;\n\n"
+                "    function setUp() public {\n"
+                f"        target = {constructor};\n"
+                "    }\n"
+            )
         imports = [f'import {{{contract_name}}} from "{import_path}";']
         mode = "standalone"
     contract_identifier = f"CenturionHypothesis_{_safe_id(hypothesis.id)}"
@@ -941,7 +958,7 @@ pragma solidity {pragma};
 import {{Test}} from "forge-std/Test.sol";
 {chr(10).join(imports)}
 
-/// @notice Centurion Stage 16.2 hypothesis: {hypothesis.title}
+{base_source}/// @notice Centurion Stage 16.2 hypothesis: {hypothesis.title}
 contract {contract_identifier} is {base} {{
     address internal constant CENTURION_ATTACKER = address(0xBEEF);
     address internal constant CENTURION_VICTIM = address(0xCAFE);
@@ -1199,6 +1216,25 @@ def run_hypothesis_loop(
             "slices": [],
             "hypotheses": [],
         }
+    if ai_config is not None and ai_config.is_agent:
+        from vuln_forge.core.agent_handoff import build_agent_handoff
+
+        handoff = build_agent_handoff(
+            root,
+            report,
+            classification,
+            knowledge,
+            contract=contract,
+            out_dir=out_dir,
+        )
+        if out_dir:
+            destination = Path(out_dir)
+            destination.mkdir(parents=True, exist_ok=True)
+            (destination / "hypothesis_result.json").write_text(
+                json.dumps(handoff, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        return handoff
     if ai_config is None and ai_transport is None:
         return {
             "status": "skipped",

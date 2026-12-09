@@ -51,7 +51,11 @@ def main(argv: list[str] | None = None) -> int:
     audit.add_argument("--fork-block", type=int, default=0)
     audit.add_argument("--out", default=None)
     audit.add_argument("--iterations", type=int, default=2)
-    audit.add_argument("--ai-provider", default="", help="auto, deepseek, gemini, ollama, or empty (auto prefers local Ollama)")
+    audit.add_argument(
+        "--ai-provider",
+        default="",
+        help="auto, agent, deepseek, gemini, ollama, or empty (auto uses agent with no API key)",
+    )
     audit.add_argument("--ai-model", default="")
     audit.add_argument("--contract", default="")
     audit.add_argument("--function", default="")
@@ -89,6 +93,21 @@ def main(argv: list[str] | None = None) -> int:
     watch.add_argument("--no-execute", action="store_true")
     watch.add_argument("--json", action="store_true")
 
+    verify = sub.add_parser(
+        "verify-poc",
+        help="verify an agent-written Foundry PoC with the Zero-API gate",
+    )
+    verify.add_argument("project", nargs="?", default=".")
+    verify.add_argument("--poc", required=True, help="path to the agent-written .t.sol")
+    verify.add_argument("--attack-class", default="")
+    verify.add_argument(
+        "--platform",
+        choices=["sherlock", "c4", "cantina"],
+        default="sherlock",
+    )
+    verify.add_argument("--out", default=None)
+    verify.add_argument("--json", action="store_true")
+
     workbench = sub.add_parser("workbench", help="serve the Centurion HTTP workbench")
     workbench.add_argument("--path", default=".")
     workbench.add_argument("--host", default="127.0.0.1")
@@ -104,7 +123,11 @@ def main(argv: list[str] | None = None) -> int:
     workbench.add_argument("--ai-model", default="")
 
     ai_check = sub.add_parser("ai-check", help="probe Ollama and test the configured AI provider")
-    ai_check.add_argument("--provider", default="auto", choices=["auto", "ollama", "gemini", "deepseek"])
+    ai_check.add_argument(
+        "--provider",
+        default="auto",
+        choices=["auto", "agent", "ollama", "gemini", "deepseek"],
+    )
     ai_check.add_argument("--model", default="")
     ai_check.add_argument("--prompt", default="")
     ai_check.add_argument("--json", action="store_true")
@@ -212,6 +235,18 @@ def main(argv: list[str] | None = None) -> int:
         )
         _print(result if args.json else _format_watchtower(result), args.json)
         return 0
+    if args.command == "verify-poc":
+        from vuln_forge.core.verify_poc import verify_poc
+
+        result = verify_poc(
+            args.project,
+            args.poc,
+            attack_class=args.attack_class,
+            platform=args.platform,
+            out_dir=args.out,
+        )
+        _print(result if args.json else _format_verify_poc(result), args.json)
+        return 0 if result["status"] == "confirmed" else 1
     if args.command == "workbench":
         workbench = Workbench(
             args.path,
@@ -239,6 +274,7 @@ def main(argv: list[str] | None = None) -> int:
             "model": config.model,
             "base_url": config.base_url,
             "enabled": config.enabled,
+            "mode": "agent-handoff" if config.is_agent else "http",
             "ollama": ollama,
         }
         if args.prompt:
@@ -253,6 +289,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"model:    {result['model'] or '(none)'}")
             print(f"base_url: {result['base_url'] or '(none)'}")
             print(f"enabled:  {result['enabled']}")
+            print(f"mode:     {result['mode']}")
             print(f"ollama:   {'available' if ollama['available'] else 'unavailable'} ({ollama['base_url']})")
             for model in ollama["models"]:
                 print(f"  - {model['name']}")
@@ -260,7 +297,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"reply:    {result['reply']}")
             if "error" in result:
                 print(f"error:    {result['error']}")
-        return 0 if result["enabled"] and "error" not in result else 1
+        return 0 if (result["enabled"] or config.is_agent) and "error" not in result else 1
     if args.command == "triage":
         from vuln_forge.core.triage_calibrator import calibrate_triage
 
@@ -337,6 +374,23 @@ def _format_diff_audit(result: dict) -> str:
             f"new_entry_points={len(delta.get('new_entry_points') or [])} "
             f"new_tainted_sinks={len(delta.get('new_tainted_sinks') or [])}"
         )
+    return "\n".join(lines)
+
+
+def _format_verify_poc(result: dict) -> str:
+    lines = [f"verify-poc: {result.get('status')}", f"poc: {result.get('poc', '')}"]
+    if result.get("reason"):
+        lines.append(f"reason: {result['reason']}")
+    judge = result.get("judge") or {}
+    if judge:
+        lines.append(
+            f"judge: valid={judge.get('valid')} "
+            f"severity={judge.get('calibrated_severity')}"
+        )
+    artifacts = result.get("artifacts") or {}
+    if artifacts:
+        lines.append(f"poc artifact: {artifacts.get('poc')}")
+        lines.append(f"report: {artifacts.get('report')}")
     return "\n".join(lines)
 
 

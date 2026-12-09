@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,17 @@ from vuln_forge.core.test_harvester import discover_fixtures, match_fixture
 from vuln_forge.core.triage_pack import build_triage_pack
 from vuln_forge.core.vertical_classifier import classify_vertical
 from vuln_forge.generators.defihacklabs_poc import AttackStep, DeFiHackLabsPoCBuilder
+
+# The local hardware is deliberately conservative (16 GB RAM).  Every
+# external tool call is serialized, even if a caller invokes the orchestrator
+# from multiple threads, so Halmos, Medusa and Forge never overlap.
+_TOOL_LOCK = threading.RLock()
+
+
+def _serial(function: Any, *args: Any, **kwargs: Any) -> Any:
+    with _TOOL_LOCK:
+        return function(*args, **kwargs)
+
 
 STRESS_PATTERNS: list[dict[str, Any]] = [
     {
@@ -782,15 +794,19 @@ def run_closed_loop_audit(
     }
     if execute:
         confirmed.extend(
-            _run_adapters(
+            _serial(
+                _run_adapters,
                 adapter_hypotheses,
                 forge,
                 ai_config=ai_config,
                 ai_transport=ai_transport,
             )
         )
-        confirmed.extend(_run_hypotheses(other_hypotheses, forge, iterations))
-        defi_result = run_defi_harnesses(
+        confirmed.extend(
+            _serial(_run_hypotheses, other_hypotheses, forge, iterations)
+        )
+        defi_result = _serial(
+            run_defi_harnesses,
             root,
             attack_surface,
             classification,
@@ -816,7 +832,15 @@ def run_closed_loop_audit(
                 "reason": "AI provider disabled",
             }
         else:
-            hypothesis_result = run_hypothesis_loop(
+            hypothesis_out = (
+                (Path(out_dir) / "agent_handoff")
+                if out_dir and ai_config is not None and ai_config.is_agent
+                else (Path(out_dir) / "hypotheses")
+                if out_dir
+                else None
+            )
+            hypothesis_result = _serial(
+                run_hypothesis_loop,
                 root,
                 attack_surface,
                 classification,
@@ -825,7 +849,7 @@ def run_closed_loop_audit(
                 ai_transport=ai_transport,
                 forge_runner=forge,
                 fixtures=fixtures,
-                out_dir=(Path(out_dir) / "hypotheses") if out_dir else None,
+                out_dir=hypothesis_out,
             )
     steps.append(
         {
@@ -865,11 +889,11 @@ def run_closed_loop_audit(
                 "reason": "no supported math property for the discovered signatures",
             }
         elif halmos is not None and getattr(halmos, "available", False):
-            symbolic = halmos.run_symbolic(source, "CenturionSymbolic")
+            symbolic = _serial(halmos.run_symbolic, source, "CenturionSymbolic")
             symbolic["runner"] = "halmos"
             symbolic["targets"] = math_targets
         elif forge is not None and getattr(forge, "available", True):
-            result = forge.run_test(source, "CenturionSymbolic")
+            result = _serial(forge.run_test, source, "CenturionSymbolic")
             status = result.get("status", "skipped")
             symbolic = {
                 "status": "passed" if status == "passed" else "failed" if status == "failed" else "skipped",
@@ -907,7 +931,8 @@ def run_closed_loop_audit(
                     "reason": f"invalid medusa_config: {error}",
                 }
         if fuzzer in {"medusa", "auto"} and medusa_available():
-            medusa_result = run_medusa_fuzzing(
+            medusa_result = _serial(
+                run_medusa_fuzzing,
                 root,
                 attack_surface,
                 classification,
@@ -921,7 +946,8 @@ def run_closed_loop_audit(
                 invariant_result = medusa_result
                 invariant_result["fuzzer"] = "medusa"
             else:
-                invariant_result = run_stateful_invariants(
+                invariant_result = _serial(
+                    run_stateful_invariants,
                     root,
                     attack_surface,
                     classification,
@@ -938,7 +964,8 @@ def run_closed_loop_audit(
                 "status": "skipped",
                 "reason": "medusa not installed",
             }
-            invariant_result = run_stateful_invariants(
+            invariant_result = _serial(
+                run_stateful_invariants,
                 root,
                 attack_surface,
                 classification,
@@ -951,7 +978,8 @@ def run_closed_loop_audit(
             invariant_result["medusa"] = medusa_result
             invariant_result["fuzzer"] = "foundry"
         else:
-            invariant_result = run_stateful_invariants(
+            invariant_result = _serial(
+                run_stateful_invariants,
                 root,
                 attack_surface,
                 classification,

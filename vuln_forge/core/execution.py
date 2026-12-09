@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,35 @@ from typing import Any
 
 def tool_available(name: str) -> bool:
     return shutil.which(name) is not None
+
+
+def _kill_process_tree(process: subprocess.Popen[str]) -> None:
+    """Kill the process and all children (Halmos starts solver children)."""
+    if process.poll() is not None:
+        return
+    if os.name == "nt":
+        # subprocess.run(timeout=...) only terminates the parent on Windows.
+        # Halmos/z3 children would survive and keep the machine busy.
+        try:
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(process.pid)],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+        except Exception:  # noqa: BLE001 - best effort cleanup
+            try:
+                process.kill()
+            except Exception:
+                pass
+    else:
+        try:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+        except Exception:  # noqa: BLE001 - best effort cleanup
+            try:
+                process.kill()
+            except Exception:
+                pass
 
 
 def run_command(
@@ -26,29 +56,48 @@ def run_command(
     if env:
         process_env = {**os.environ, **env}
     try:
-        completed = subprocess.run(
+        kwargs: dict[str, Any] = {}
+        if os.name == "nt":
+            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            kwargs["start_new_session"] = True
+        process = subprocess.Popen(
             command,
             cwd=cwd,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=timeout,
             env=process_env,
+            **kwargs,
         )
+    except FileNotFoundError:
         return {
             "command": command,
-            "returncode": completed.returncode,
-            "stdout": completed.stdout[-max_chars:],
-            "stderr": completed.stderr[-12000:],
+            "returncode": 127,
+            "stdout": "",
+            "stderr": "tool not found",
             "timed_out": False,
         }
-    except FileNotFoundError:
-        return {"command": command, "returncode": 127, "stdout": "", "stderr": "tool not found", "timed_out": False}
-    except subprocess.TimeoutExpired as error:
+    try:
+        stdout, stderr = process.communicate(timeout=timeout)
+        return {
+            "command": command,
+            "returncode": process.returncode,
+            "stdout": (stdout or "")[-max_chars:],
+            "stderr": (stderr or "")[-12000:],
+            "timed_out": False,
+        }
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(process)
+        try:
+            stdout, stderr = process.communicate(timeout=10)
+        except Exception:  # noqa: BLE001 - process already gone
+            stdout, stderr = "", ""
         return {
             "command": command,
             "returncode": 124,
-            "stdout": (error.stdout or "")[-max_chars:] if isinstance(error.stdout, str) else "",
-            "stderr": (error.stderr or "")[-12000:] if isinstance(error.stderr, str) else "",
+            "stdout": (stdout or "")[-max_chars:],
+            "stderr": (stderr or "")[-12000:],
             "timed_out": True,
         }
 
@@ -188,7 +237,15 @@ class ForgeExecutor:
         test_dir.mkdir(parents=True, exist_ok=True)
         test_path = test_dir / f"{safe}.t.sol"
         test_path.write_text(source, encoding="utf-8")
-        command = [self.binary, "test", "--match-path", str(test_path), "-vvvv"]
+        command = [
+            self.binary,
+            "test",
+            "--match-path",
+            str(test_path),
+            "-j",
+            "4",
+            "-vvvv",
+        ]
         if match_contract:
             command.extend(["--match-contract", match_contract])
         if match_test:
@@ -234,7 +291,9 @@ class ForgeExecutor:
 
 
 class HalmosExecutor:
-    def __init__(self, project_root: str | Path, binary: str = "halmos", timeout: int = 600):
+    """Run Halmos 0.2.0 with bounded loops and a hard wall-clock timeout."""
+
+    def __init__(self, project_root: str | Path, binary: str = "halmos", timeout: int = 60):
         self.project_root = Path(project_root)
         self.binary = binary
         self.timeout = timeout
@@ -251,19 +310,61 @@ class HalmosExecutor:
         test_dir.mkdir(parents=True, exist_ok=True)
         test_path = test_dir / f"{safe}.t.sol"
         test_path.write_text(source, encoding="utf-8")
+        command = [
+            self.binary,
+            "--root",
+            str(self.project_root),
+            "--contract",
+            safe,
+            "--loop",
+            "2",
+            "--solver-timeout-assertion",
+            "10000",
+            "--solver-timeout-branching",
+            "1000",
+            "--solver-max-memory",
+            "3072",
+            "--solver-threads",
+            "4",
+            "--early-exit",
+        ]
         try:
             result = run_command(
-                [self.binary, "--root", str(self.project_root), "--contract", safe, "--loop", "66"],
+                command,
                 self.project_root,
                 self.timeout,
+                max_chars=200_000,
+                # Foundry 1.10 rewrites ``new Contract()`` into the
+                # deployCode cheatcode. Halmos does not support that
+                # cheatcode, so force native CREATE during the Halmos build.
+                env={"FOUNDRY_DYNAMIC_TEST_LINKING": "false"},
             )
         finally:
             try:
                 test_path.unlink()
             except OSError:
                 pass
+        trace = (result.get("stdout", "") + "\n" + result.get("stderr", "")).strip()
+        if result.get("timed_out"):
+            status = "timeout"
+        elif "[FAIL]" in trace:
+            status = "failed"
+        elif "[PASS]" in trace and result.get("returncode") == 0:
+            status = "passed"
+        else:
+            status = "failed" if result.get("returncode") != 0 else "unknown"
+        counterexample = ""
+        match = re.search(
+            r"(?:Counterexample|counterexample|Model)\s*:\s*(.+)",
+            trace,
+            re.IGNORECASE,
+        )
+        if match:
+            counterexample = match.group(1).strip()[:4000]
         result.update(
-            status="passed" if result.get("returncode") == 0 else "failed",
-            trace=(result.get("stdout", "") + result.get("stderr", ""))[-10000:],
+            status=status,
+            passed=status == "passed",
+            trace=trace[-20000:],
+            counterexample=counterexample,
         )
         return result

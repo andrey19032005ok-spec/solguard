@@ -32,6 +32,13 @@ PROVIDER_DEFAULTS = {
         "model": "llama3.1",
         "key_env": "",
     },
+    # Zero-API mode: Centurion writes a file handoff for the OpenCode/Gemini
+    # agent; it never performs an HTTP request for this provider.
+    "agent": {
+        "base_url": "",
+        "model": "agent",
+        "key_env": "",
+    },
 }
 
 
@@ -52,7 +59,7 @@ class AIConfig:
 
         provider = (provider or "auto").lower()
         detected: dict[str, Any] | None = None
-        if provider == "auto":
+        if provider in {"auto", ""}:
             env_provider = os.environ.get("SOLGUARD_AI_PROVIDER", "").strip().lower()
             if env_provider:
                 provider = env_provider
@@ -61,8 +68,11 @@ class AIConfig:
             elif os.environ.get("GEMINI_API_KEY"):
                 provider = "gemini"
             else:
-                detected = detect(timeout=1.0)
-                provider = "ollama" if detected["available"] else "deepseek"
+                # Zero-API default. Never probe Ollama implicitly; a local
+                # Ollama server is only used when explicitly requested.
+                provider = "agent"
+        if provider == "agent":
+            return cls(provider="agent", model=(model.strip() or "agent"))
         defaults = PROVIDER_DEFAULTS.get(provider, {})
         base_url = (
             os.environ.get("SOLGUARD_AI_BASE_URL", "")
@@ -103,7 +113,13 @@ class AIConfig:
         )
 
     @property
+    def is_agent(self) -> bool:
+        return self.provider == "agent"
+
+    @property
     def enabled(self) -> bool:
+        if self.provider == "agent":
+            return False
         if self.provider == "ollama":
             return bool(self.base_url and self.model)
         return bool(self.api_key and self.base_url and self.model)
@@ -117,6 +133,10 @@ class AIFiller:
     def _chat(self, prompt: str) -> str:
         if self.transport:
             return self.transport(prompt)
+        if self.config.is_agent:
+            raise RuntimeError(
+                "agent provider is file-handoff only; use verify-poc instead of an HTTP call"
+            )
         if not self.config.enabled:
             raise RuntimeError(
                 f"AI provider '{self.config.provider}' is not configured "

@@ -479,7 +479,8 @@ def build_invariant_plan(
             setup = f"""    function setUp() {visibility} override {{
         super.setUp();
         handler = new CenturionHandler(address({shell.target_variable}));
-        _initHandler();
+        _bootstrapHandler();
+        _registerHandler();
     }}
 """
             imports = [
@@ -521,7 +522,8 @@ def build_invariant_plan(
         harness = new CenturionHarness();
         harness.centurionSetUp();
         handler = new CenturionHandler(harness.centurionTarget());
-        _initHandler();
+        _bootstrapHandler();
+        _registerHandler();
     }
 """
             imports = [
@@ -542,10 +544,14 @@ def build_invariant_plan(
         import_path = _relative_import(root, target_file, test_dir)
         setup = f"""    {name} internal target;
 
-    function setUp() public {{
+    constructor() {{
         target = {constructor};
         handler = new CenturionHandler(address(target));
-        _initHandler();
+        _bootstrapHandler();
+    }}
+
+    function setUp() public {{
+        _registerHandler();
     }}
 """
         imports = [
@@ -565,6 +571,30 @@ def build_invariant_plan(
     selector_lines.append(
         f"        // {len(entries)} target wrappers + warpTime"
     )
+    # Medusa cannot interpret Foundry's targetContract()/targetSelector()
+    # registration.  Expose the handler wrappers directly on the invariant
+    # contract so Medusa's targetContracts=[CenturionInvariant] actually fuzzes
+    # the protocol, while Forge keeps using the handler registration above.
+    medusa_wrappers = ""
+    if fixture is None:
+        wrapper_lines: list[str] = []
+        for entry in entries:
+            params = list(entry.params)
+            if entry.payable and not entry.params:
+                params.append(("uint256 valueSeed", "valueSeed"))
+            declarations = ", ".join(item[0] for item in params)
+            arguments = ", ".join(item[0].split()[-1] for item in params)
+            wrapper_lines.append(
+                f"    function {entry.function_name}({declarations}) public {{\n"
+                f"        handler.{entry.function_name}({arguments});\n"
+                "    }\n"
+            )
+        wrapper_lines.append(
+            "    function warpTime(uint256 seconds_) public {\n"
+            "        handler.warpTime(seconds_);\n"
+            "    }\n"
+        )
+        medusa_wrappers = "\n".join(wrapper_lines)
     public_state = {
         str(variable.get("name"))
         for variable in target.get("state_variables", []) or []
@@ -581,11 +611,12 @@ def build_invariant_plan(
     )
     supply_invariant = ""
     if supply_name and backing_name:
-        supply_invariant = f"""    function invariant_supply_backing() public view {{
+        supply_invariant = f"""    function invariant_supply_backing() public view returns (bool) {{
         uint256 supply = _readUint({target_expr}, bytes4(keccak256("{supply_name}()")));
-        if (supply == 0) return;
+        if (supply == 0) return true;
         uint256 backing = _readUint({target_expr}, bytes4(keccak256("{backing_name}()")));
         assertGt(backing, 0, "supply exists but {backing_name} is zero");
+        return true;
     }}
 
 """
@@ -599,12 +630,15 @@ import {{Test}} from "forge-std/Test.sol";
     CenturionHandler internal handler;
 
 {setup}
-    function _initHandler() internal {{
+    function _bootstrapHandler() internal {{
         vm.deal(handler.alice(), 100 ether);
         vm.deal(handler.bob(), 100 ether);
         vm.deal(handler.attacker(), 100 ether);
         vm.deal(address(handler), 1_000 ether);
         handler.recordAttackerInitial();
+    }}
+
+    function _registerHandler() internal {{
         targetContract(address(handler));
         bytes4[] memory selectors = new bytes4[]({len(entries) + 1});
 {chr(10).join(selector_lines)}
@@ -618,15 +652,17 @@ import {{Test}} from "forge-std/Test.sol";
         }}
     }}
 
-{supply_invariant}    function invariant_solvency() public view {{
+{medusa_wrappers}
+{supply_invariant}    function invariant_solvency() public view returns (bool) {{
         assertGe(
             {target_expr}.balance + handler.ghost_totalWithdrawn(),
             handler.ghost_totalDeposited() + handler.ghost_rewardsClaimed(),
             "stateful solvency: balance + withdrawn < deposited + claimed"
         );
+        return true;
     }}
 
-    function invariant_no_free_money() public view {{
+    function invariant_no_free_money() public view returns (bool) {{
         assertLe(
             handler.attacker().balance,
             handler.ghost_attackerInitialBalance()
@@ -634,6 +670,7 @@ import {{Test}} from "forge-std/Test.sol";
                 + handler.ghost_attackerWithdrawn(),
             "stateful no-free-money: attacker balance increased beyond funded rewards"
         );
+        return true;
     }}
 }}
 """

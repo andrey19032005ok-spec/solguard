@@ -330,6 +330,43 @@ def _property_body(target: dict[str, Any], property_name: str) -> str:
     return ""
 
 
+def _split_top_level(value: str) -> tuple[str, str]:
+    depth = 0
+    for index, char in enumerate(value):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+        elif char == "," and depth == 0:
+            return value[:index].strip(), value[index + 1 :].strip()
+    return value.strip(), ""
+
+
+def _halmos_assertions(body: str) -> str:
+    """Rewrite forge-std require-based assertions to Solidity ``assert``.
+
+    Halmos reports a failed ``require`` as an unhelpful "all paths reverted"
+    ERROR.  Solidity ``assert`` is classified as a real counterexample.
+    """
+    operators = {
+        "Gt": ">",
+        "Ge": ">=",
+        "Lt": "<",
+        "Le": "<=",
+        "Eq": "==",
+    }
+    pattern = re.compile(
+        r"assert(Gt|Ge|Lt|Le|Eq)\s*\((.*?),\s*\"[^\"]*\"\s*\)\s*;",
+        re.DOTALL,
+    )
+
+    def replace(match: re.Match[str]) -> str:
+        left, right = _split_top_level(match.group(2))
+        return f"assert({left} {operators[match.group(1)]} {right});"
+
+    return pattern.sub(replace, body)
+
+
 def symbolic_source(targets: list[dict[str, Any]], harness: str = "CenturionSymbolic") -> str:
     """Generate real properties for Halmos (check_) and Forge fuzz (testFuzz_)."""
     usable = [target for target in targets if target.get("properties")]
@@ -367,7 +404,7 @@ def symbolic_source(targets: list[dict[str, Any]], harness: str = "CenturionSymb
             )
             lines.append(comment)
             lines.append(f"    function check_{fname}({sig_args}) public {{")
-            lines.append(body)
+            lines.append(_halmos_assertions(body))
             lines.append("    }")
             lines.append("")
             lines.append(f"    function testFuzz_{fname}({sig_args}) public {{")

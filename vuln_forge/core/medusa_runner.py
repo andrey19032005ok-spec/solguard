@@ -28,8 +28,8 @@ from vuln_forge.core.invariant_engine import (
 
 DEFAULT_WORKERS = 4
 DEFAULT_CALL_SEQUENCE_LENGTH = 64
-DEFAULT_TEST_LIMIT = 0
-DEFAULT_TIMEOUT = 300
+DEFAULT_TEST_LIMIT = 50_000
+DEFAULT_TIMEOUT = 30
 
 
 @dataclass
@@ -55,10 +55,37 @@ class MedusaConfig:
                 "coverageEnabled": True,
                 "targetContracts": ["CenturionInvariant"],
                 "deploymentOrder": self.deployment_order or ["CenturionInvariant"],
+                "testing": {
+                    "stopOnFailedTest": True,
+                    "testAllContracts": False,
+                    "assertionTesting": {"enabled": True},
+                    "propertyTesting": {
+                        "enabled": True,
+                        "testPrefixes": ["invariant_"],
+                    },
+                },
+                "chainConfig": {
+                    "cheatCodes": {
+                        "cheatCodesEnabled": True,
+                        "enableFFI": False,
+                    }
+                },
             },
             "compilation": {
                 "platform": "crytic-compile",
-                "platformConfig": {"target": str(project_root)},
+                "platformConfig": {
+                    # Medusa runs crytic-compile from the configuration
+                    # directory, so the target must be absolute.
+                    "target": str(project_root),
+                    # Medusa 1.5.1 only supports the "solc" and
+                    # "crytic-compile" platforms.  Force crytic-compile to
+                    # use Foundry so no system-wide solc is required.
+                    "args": [
+                        "--compile-force-framework",
+                        "foundry",
+                        "--foundry-compile-all",
+                    ],
+                },
             },
         }
 
@@ -118,9 +145,13 @@ def prepare_medusa_project(
     }
 
 
+def _strip_ansi(text: str) -> str:
+    return re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text or "")
+
+
 def parse_medusa_output(text: str) -> dict[str, Any]:
     """Extract the first `[FAILED]` invariant and its call sequence."""
-    lines = (text or "").splitlines()
+    lines = _strip_ansi(text or "").splitlines()
     for index, line in enumerate(lines):
         if "[FAILED]" not in line:
             continue
@@ -132,7 +163,7 @@ def parse_medusa_output(text: str) -> dict[str, Any]:
                     break
         sequence: list[str] = []
         collecting = False
-        for follow in lines[index :]:
+        for follow in lines[index:]:
             if follow is not line and "[FAILED]" in follow:
                 break
             lowered = follow.lower()
@@ -146,10 +177,14 @@ def parse_medusa_output(text: str) -> dict[str, Any]:
                 continue
             if not collecting:
                 continue
+            if "[execution trace]" in lowered or "[property test execution trace]" in lowered:
+                break
             call = _call_from_line(follow)
             if call:
                 sequence.append(call)
-            elif sequence and follow.strip():
+            elif sequence and follow.strip() and not follow.strip().startswith(
+                ("[", "1)", "2)", "3)", "4)", "5)", "6)", "7)", "8)", "9)")
+            ):
                 break
         return {
             "failed": True,
@@ -165,11 +200,55 @@ def _invariant_name(line: str) -> str:
     return match.group(1) if match else ""
 
 
+def _typed_replay_args(types: str, values: str) -> str:
+    """Render Medusa ``(types)(values)`` output as compilable Solidity."""
+    type_parts = [part.strip() for part in types.split(",") if part.strip()]
+    value_parts = [part.strip() for part in values.split(",") if part.strip()]
+    if not type_parts or len(type_parts) != len(value_parts):
+        return values
+    rendered: list[str] = []
+    for type_name, value in zip(type_parts, value_parts):
+        lowered = type_name.lower()
+        if lowered.startswith("address"):
+            rendered.append(f"address(uint160({value}))")
+        elif lowered.startswith("uint"):
+            rendered.append(f"uint256({value})")
+        elif lowered.startswith("int"):
+            rendered.append(f"int256({value})")
+        elif lowered.startswith("bytes") and lowered != "bytes":
+            rendered.append(f"bytes32({value})")
+        else:
+            rendered.append(value)
+    return ", ".join(rendered)
+
+
 def _call_from_line(line: str) -> str:
-    match = re.search(r"(call_[A-Za-z0-9_]+)\s*\(([^)]*)\)", line)
+    text = re.sub(r"^\s*\d+\)\s*", "", _strip_ansi(line))
+
+    def _call(name: str, match: re.Match[str]) -> str:
+        first = match.group(2).strip()
+        second = match.group(3).strip() if match.lastindex and match.lastindex >= 3 else ""
+        if second and not re.search(r"\b(?:block|time|gas|sender|value)=", second):
+            return f"{name}({_typed_replay_args(first, second)})"
+        return f"{name}({first})"
+
+    match = re.search(
+        r"\b(call_[A-Za-z0-9_]+)\s*\(([^)]*)\)\s*\(([^)]*)\)", text
+    )
+    if match:
+        return _call(match.group(1), match)
+    match = re.search(r"\b(call_[A-Za-z0-9_]+)\s*\(([^)]*)\)", text)
     if match:
         return f"{match.group(1)}({match.group(2).strip()})"
-    match = re.search(r"(call_[A-Za-z0-9_]+)", line)
+    match = re.search(
+        r"\b(warpTime)\s*\(([^)]*)\)\s*\(([^)]*)\)", text
+    )
+    if match:
+        return _call(match.group(1), match)
+    match = re.search(r"\b(warpTime)\s*\(([^)]*)\)", text)
+    if match:
+        return f"{match.group(1)}({match.group(2).strip()})"
+    match = re.search(r"\b(call_[A-Za-z0-9_]+)", text)
     if match:
         return f"{match.group(1)}()"
     return ""
@@ -231,6 +310,15 @@ def run_medusa_fuzzing(
         str(target.get("file") or ""),
         purpose="invariant",
     )
+    if fixture is not None:
+        return {
+            "status": "skipped",
+            "runner": "medusa",
+            "reason": (
+                "Medusa 1.5.1 does not run Foundry fixture setUp(); "
+                "use the Forge invariant fallback"
+            ),
+        }
     plan = build_invariant_plan(
         root,
         report,
@@ -255,10 +343,13 @@ def run_medusa_fuzzing(
         if runner is not None:
             result = runner(str(prepared["config"]), root)
         else:
+            campaign_timeout = config.timeout if config else DEFAULT_TIMEOUT
             result = run_command(
                 ["medusa", "fuzz", "--config", str(prepared["config"])],
                 root,
-                (config.timeout if config else DEFAULT_TIMEOUT),
+                # Medusa's own campaign timeout is 30 s; leave room for
+                # compilation, shrinking and report generation.
+                max(60, campaign_timeout + 20),
             )
         stdout = str(result.get("stdout") or "")
         stderr = str(result.get("stderr") or "")

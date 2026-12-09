@@ -95,7 +95,13 @@ def test_medusa_config_has_required_controls(tmp_path: Path) -> None:
     assert fuzzing["timeout"] == 90
     assert fuzzing["deploymentOrder"] == ["CenturionInvariant"]
     assert fuzzing["targetContracts"] == ["CenturionInvariant"]
+    assert fuzzing["testing"]["propertyTesting"]["testPrefixes"] == ["invariant_"]
+    assert fuzzing["testing"]["assertionTesting"]["enabled"] is True
+    assert fuzzing["chainConfig"]["cheatCodes"]["enableFFI"] is False
+    assert config["compilation"]["platform"] == "crytic-compile"
     assert config["compilation"]["platformConfig"]["target"] == str(project)
+    assert "--compile-force-framework" in config["compilation"]["platformConfig"]["args"]
+    assert "foundry" in config["compilation"]["platformConfig"]["args"]
 
 
 def test_parses_medusa_counterexample_sequence() -> None:
@@ -110,6 +116,26 @@ def test_parses_medusa_counterexample_sequence() -> None:
     assert parsed["failed"] is True
     assert parsed["invariant"] == "invariant_solvency"
     assert parsed["sequence"] == ["call_0_claim()", "call_1_deposit(100)"]
+
+
+def test_parses_real_medusa_1_5_1_property_output() -> None:
+    trace = """
+[FAILED] Property Test: CenturionInvariant.invariant_solvency()
+Test for method "CenturionInvariant.invariant_solvency()" failed after the following call sequence:
+[Call Sequence]
+1) CenturionInvariant.call_1_deposit(uint256)(123) (block=2, time=2, sender=0x10000)
+2) CenturionInvariant.call_2_transfer(address,uint256)(0x30000, 7) (block=2, time=2, sender=0x20000)
+3) CenturionInvariant.call_0_claim()() (block=2, time=2, sender=0x30000)
+[Execution Trace]
+"""
+    parsed = parse_medusa_output(trace)
+    assert parsed["failed"] is True
+    assert parsed["invariant"] == "invariant_solvency"
+    assert parsed["sequence"] == [
+        "call_1_deposit(uint256(123))",
+        "call_2_transfer(address(uint160(0x30000)), uint256(7))",
+        "call_0_claim()",
+    ]
 
 
 @pytest.mark.skipif(shutil.which("forge") is None, reason="forge not installed")
