@@ -648,7 +648,7 @@ class ClosedLoopTests(unittest.TestCase):
         self.assertIn("AAVE_V3_POOL", built["source"])
         self.assertIn("assertGt", built["source"])
         self.assertNotIn("__CENTURION_AI_TODO__", built["source"])
-        self.assertIn("forge test --match-contract CenturionAttack -vvvv", built["report"])
+        self.assertIn("forge test --match-contract CenturionAttack -j 4 -vvvv", built["report"])
 
     def test_ai_repair_replaces_failed_body(self):
         builder = DeFiHackLabsPoCBuilder(

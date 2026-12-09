@@ -16,6 +16,8 @@ def _poc(**overrides):
         "source": "function test_CenturionAttack() public { assertGt(profit, 0); }",
         "trace": 'emit log_named_uint("profit (wei)", 1000000000000000000)',
         "impact_verified": True,
+        "verification_status": "passed",
+        "verification_kind": "verify-poc",
     }
     payload.update(overrides)
     return payload
@@ -31,7 +33,7 @@ def test_parse_impact_reads_forge_numbers():
     assert metrics["capital_wei"] == 500
 
 
-def test_admin_only_is_out_of_scope():
+def test_admin_only_is_low_qa_without_access_escalation():
     result = calibrate_submission(
         _poc(
             source="vm.prank(owner); target.adminWithdraw(); assertGt(profit, 0);",
@@ -39,9 +41,10 @@ def test_admin_only_is_out_of_scope():
         ),
         {"description": "owner drains the vault", "severity": "high"},
     )
-    assert result["calibrated_severity"] == "invalid"
+    assert result["calibrated_severity"] == "low"
     assert result["valid"] is False
-    assert result["primary_reason"] == "out_of_scope_admin"
+    assert result["primary_reason"] == "privileged_role_dependency"
+    assert "without proven access escalation" in result["verdict"]
 
 
 def test_proven_access_escalation_is_allowed():
@@ -57,14 +60,93 @@ def test_proven_access_escalation_is_allowed():
     assert result["calibrated_severity"] in {"high", "medium"}
 
 
-def test_dust_profit_is_invalid_or_downgraded():
+def test_dust_profit_is_low_qa_unless_spec_violation_or_scalable():
     result = calibrate_submission(
         _poc(trace='profit (wei): 1'),
         {"severity": "high"},
     )
-    assert result["calibrated_severity"] == "invalid"
+    assert result["calibrated_severity"] == "low"
     assert result["valid"] is False
     assert any("dust" in reason.lower() for reason in result["reasons"])
+    assert result["qa_downgrades"][0]["rule"] == "dust_unprofitable"
+
+    repeatable = calibrate_submission(
+        _poc(trace="profit (wei): 1"),
+        {"severity": "high"},
+        repeatable=True,
+        scalable_free=True,
+    )
+    assert repeatable["calibrated_severity"] == "high"
+    specified = calibrate_submission(
+        _poc(trace="profit (wei): 1"),
+        {"severity": "high"},
+        spec_invariant_violation=True,
+    )
+    assert specified["calibrated_severity"] == "high"
+
+
+def test_verified_gate_requires_explicit_green_test_evidence():
+    result = calibrate_submission(
+        {
+            "source": "assertGt(attackerProfit, 0);",
+            "trace": "profit (wei): 1000000",
+            "impact_verified": True,
+        },
+        {"severity": "high"},
+    )
+    assert result["status"] == "unverified_lead"
+    assert result["confirmed"] is False
+    assert result["export_to_confirmed_pocs"] is False
+    assert result["primary_reason"] == "unverified_lead"
+
+
+def test_natspec_admin_misconfiguration_and_chainlink_judge_rules():
+    natspec = calibrate_submission(
+        _poc(natspec="@notice This accepted behavior is by design."),
+        {"severity": "high"},
+    )
+    assert natspec["calibrated_severity"] == "low"
+    assert natspec["qa_downgrades"][0]["rule"] == "natspec_documented"
+
+    target_natspec = calibrate_submission(
+        _poc(
+            target_source=(
+                "contract Vault {\n"
+                "    /// @notice Withdraw rounding intentionally rounds down shares.\n"
+                "    function withdraw(uint256 assets) external {}\n"
+                "}"
+            ),
+            target_function="withdraw",
+        ),
+        {"severity": "high", "title": "withdraw rounding direction"},
+    )
+    assert target_natspec["calibrated_severity"] == "low"
+
+    admin_error = calibrate_submission(
+        _poc(summary="An updater error sets the wrong fee without escalation."),
+        {"severity": "high"},
+    )
+    assert admin_error["calibrated_severity"] == "low"
+    assert any(item["rule"] == "admin_misconfig" for item in admin_error["qa_downgrades"])
+
+    chainlink_zero = calibrate_submission(
+        _poc(summary="Chainlink feed returns 0 and the caller accepts zero price."),
+        {"severity": "high"},
+    )
+    assert chainlink_zero["calibrated_severity"] == "low"
+    assert any(item["rule"] == "chainlink_zero_only" for item in chainlink_zero["qa_downgrades"])
+
+    onchain_zero = calibrate_submission(
+        _poc(
+            summary="Chainlink feed returns 0, but the on-chain VaultSharePriceNode "
+            "also reaches zero for an empty ERC-4626 vault."
+        ),
+        {"severity": "high"},
+    )
+    assert onchain_zero["calibrated_severity"] == "high"
+    assert not any(
+        item["rule"] == "chainlink_zero_only" for item in onchain_zero["qa_downgrades"]
+    )
 
 
 def test_capital_above_profit_downgrades():
@@ -131,7 +213,7 @@ def test_submission_report_has_all_sections():
         attack_path=["deposit()", "withdraw()", "callback -> transfer()"],
         impact=parse_impact('profit (wei): 1000'),
         poc_source="contract CenturionAttack {}",
-        command="forge test --match-contract CenturionAttack -vvvv",
+        command="forge test --match-contract CenturionAttack -j 4 -vvvv",
         mitigation="Zero shares before the external call.",
         judge=judge,
     )

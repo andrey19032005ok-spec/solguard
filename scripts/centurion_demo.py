@@ -211,7 +211,7 @@ def _run_fixture(name: str, provider: str, model: str) -> bool:
             print(f"AI body:\n{filled['body']}\n")
             print(f"PoC: {built['paths']}")
             result = subprocess.run(
-                ["forge", "test", "--match-contract", "CenturionAttack", "-vvv"],
+                ["forge", "test", "--match-contract", "CenturionAttack", "-j", "4", "-vvv"],
                 cwd=project,
                 capture_output=True,
                 text=True,

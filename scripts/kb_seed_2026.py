@@ -722,4 +722,84 @@ HYBRID: list[dict[str, Any]] = [
       A("token.approve(router, type(uint256).max);\n"), "Искать max approve без revoke; рекомендовать permit2.", "hybrid"),
 ]
 
-CARDS = OWASP + SPOT + INTENT + LENDING + RWA + PERP + STAKING + WEIRD + EDGE + HYBRID
+STAGE_21_5: list[dict[str, Any]] = [
+    C(
+        "stage215-irm-sync-stability",
+        "State / IRM ping-pong and fixed-time debt stability",
+        "Lending / ERC-4626 / Stablecoin",
+        "lending",
+        "Synchronization and rate-mode transitions should be idempotent at a fixed timestamp; total debt and unrelated LP idle liquidity must remain consistent.",
+        "Repeated state synchronization can apply the same accounting delta more than once or mutate another LP's liquidity snapshot.",
+        A("// Fixed-time state transition must preserve debt and LP liquidity invariants.\n"),
+        "Review syncAccount, rate-mode transitions, accrueInterest and updateState against totalDebt and per-LP idleLiquidity at an unchanged timestamp.",
+        "lending",
+        "High",
+        ("IRM", "syncAccount", "totalDebt", "idleLiquidity"),
+    ),
+    C(
+        "stage215-seize-rounding-spec",
+        "Liquidation / seize rounding direction against protocol specification",
+        "OWASP SC07/S09 Arithmetic",
+        "lending",
+        "Rounding in _seizeCollateral/liquidate must follow the protocol's documented direction and preserve any explicit accounting invariant.",
+        "The implementation's floor/ceil choice is reviewed without comparing the README or specification's allocation of remainder and liquidation bonus.",
+        A("// Compare the rounding direction with the published protocol invariant.\n"),
+        "Read protocol specifications first; compare the exact-input/output rounding direction and treat protocol-favouring rounding according to the stated rules.",
+        "math",
+        "Medium",
+        ("liquidation", "seize", "rounding", "specification"),
+    ),
+    C(
+        "stage215-multi-position-liquidation-health",
+        "Multi-position partial liquidation health and write-off accounting",
+        "Lending / ERC-4626 / Stablecoin",
+        "lending",
+        "Portfolio health should not deteriorate after a valid partial liquidation when positions combine different collateral factors or borrow factors.",
+        "Liquidation health is evaluated asset-by-asset while maxBonus, multi-step execution, or writeOffDebt changes portfolio-level accounting.",
+        A("// Assert healthAfter >= healthBefore for a valid partial liquidation.\n"),
+        "Review multi-collateral and multi-debt portfolios, healthFactor before/after partial liquidation, maxBonus bounds and writeOffDebt against the specification.",
+        "lending",
+        "High",
+        ("collateralFactor", "borrowFactor", "maxBonus", "writeOffDebt"),
+    ),
+    C(
+        "stage215-oracle-eager-fallback",
+        "Oracle circuit-breaker eager parent/fallback evaluation",
+        "OWASP SC03 Price Oracle Manipulation",
+        "lending",
+        "Circuit-breaker selection should not eagerly evaluate an unused parent or fallback feed whose revert would prevent the intended recovery path.",
+        "Feed reads occur before the branch selecting the active source, or a reverting source is not isolated by the documented error-handling policy.",
+        A("// Select the active feed before evaluating optional fallback sources.\n"),
+        "Trace parent/fallback evaluation order and check that reverts are contained by the intended try/catch or explicit fallback path.",
+        "oracle",
+        "High",
+        ("circuit-breaker", "fallback", "try-catch", "oracle"),
+    ),
+    C(
+        "stage215-oracle-zero-price-path",
+        "Oracle zero-price path and debt-preservation invariant",
+        "OWASP SC03 Price Oracle Manipulation",
+        "lending",
+        "A zero price from a realistic on-chain source must not silently erase debt or bypass collateral requirements; distinguish this from an external feed returning zero alone.",
+        "Share-price nodes, empty ERC-4626 vaults, or non-positive aggregator answers coerced to zero are treated as impossible and skip downstream accounting checks.",
+        A("// Preserve debt and collateral checks when a price source can produce zero.\n"),
+        "Inspect on-chain zero-price reachability, empty-vault conversion and answer <= 0 handling; verify debt, health and collateral invariants remain enforced.",
+        "oracle",
+        "High",
+        ("zero-price", "VaultSharePriceNode", "ERC-4626", "Chainlink"),
+    ),
+]
+
+CARDS = (
+    OWASP
+    + SPOT
+    + INTENT
+    + LENDING
+    + RWA
+    + PERP
+    + STAKING
+    + WEIRD
+    + EDGE
+    + HYBRID
+    + STAGE_21_5
+)

@@ -213,6 +213,8 @@ def verify_poc(
             "trace_command": True,
         },
         "impact_verified": status == "passed",
+        "verification_status": "passed" if status == "passed" else status,
+        "verification_kind": "verify-poc",
         "attack_class": attack_class,
         "severity": "high",
         "title": f"Centurion PoC {contract}.{test_name}",
@@ -228,6 +230,7 @@ def verify_poc(
         platform=platform,
         bug_class=attack_class,
         dos=attack_class == "dos",
+        verified=status == "passed",
     )
     if status != "passed":
         return {

@@ -114,6 +114,27 @@ def test_agent_handoff_writes_slices_and_compilable_super_setup(tmp_path: Path) 
     assert "super.setUp()" in template
     assert "// __CENTURION_AI_TODO__" in template
     assert "function setUp() public override" in template
+    slices = (
+        project / "centurion_output" / "agent_handoff" / "SLICES.md"
+    ).read_text(encoding="utf-8")
+    for expected in (
+        "README.md",
+        "protocol specification",
+        "rounding direction",
+        "1-2 contracts",
+        "solguard_attack_surface",
+        "solguard_inspect_function",
+        "verify-poc",
+        "-vvvv",
+        "unverified_lead",
+        "Sherlock/C4",
+        "State / IRM Ping-Pong Loops",
+        "Liquidation / Seize Rounding Direction & Spec Compliance",
+        "Multi-Position Liquidation Health Deterioration",
+        "Oracle Circuit-Breaker Eager Evaluation",
+        "Oracle Zero-Price Path",
+    ):
+        assert expected in slices, expected
 
 
 def test_hypothesis_loop_agent_never_calls_transport(tmp_path: Path) -> None:

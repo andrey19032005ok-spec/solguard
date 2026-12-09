@@ -414,7 +414,7 @@ def _pair_fund(pair: dict[str, Any], token: str, amount: str, *, halmos: bool) -
             f"        {token}.approve(address(target_{pair['contract']}), {amount});"
         )
     return (
-        f"        _centurionDeal(address({token}), address(this), {amount});\n"
+        f"        deal(address({token}), address(this), {amount});\n"
         f"        {token}.approve(address(target_{pair['contract']}), {amount});"
     )
 
@@ -491,7 +491,7 @@ def _property_body(
                 donation_fund = f"        {token}.mint(address(this), 1);\n"
             else:
                 donation_fund = (
-                    f"        _centurionDeal(address({token}), address(this), 1);\n"
+                    f"        deal(address({token}), address(this), 1);\n"
                 )
             donation = (
                 f"{donation_fund}"
@@ -632,10 +632,6 @@ def _mock_token_source() -> str:
         return true;
     }
 }
-
-interface CenturionVmStore {
-    function store(address target, bytes32 slot, bytes32 value) external;
-}
 """
 
 
@@ -661,26 +657,6 @@ def symbolic_source(targets: list[dict[str, Any]], harness: str = "CenturionSymb
         if (contracts[name].get("pair") or {}).get("mode") == "erc20":
             lines.append(f"    CenturionErc20 internal token_{name};")
     lines.extend(["", "    receive() external payable {}"])
-    if has_erc20:
-        lines.extend(
-            [
-                "",
-                "    function _centurionDeal(address token, address to, uint256 amount)",
-                "        internal",
-                "    {",
-                '        (bool ok,) = token.call(',
-                '            abi.encodeWithSignature("mint(address,uint256)", to, amount)',
-                "        );",
-                "        if (!ok) {",
-                "            CenturionVmStore(address(vm)).store(",
-                "                token,",
-                "                keccak256(abi.encode(to, uint256(0))),",
-                "                bytes32(amount)",
-                "            );",
-                "        }",
-                "    }",
-            ]
-        )
     lines.extend(["", "    function setUp() public {"])
     for name, target in contracts.items():
         pair = target.get("pair") or {}

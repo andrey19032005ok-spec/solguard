@@ -587,7 +587,7 @@ def _write_adapter_poc(
 ## Reproduction
 
 ```powershell
-forge test --match-contract CenturionAttack -vvvv
+forge test --match-contract CenturionAttack -j 4 -vvvv
 ```
 
 {hypothesis.detail}
@@ -1026,6 +1026,8 @@ def run_closed_loop_audit(
             }
         poc = _write_adapter_poc(chosen, target_out, ai_meta)
         poc["trace"] = chosen.trace
+        poc["verification_status"] = "passed"
+        poc["verification_kind"] = "forge-replay"
         judge_finding = {
             "severity": "high",
             "description": chosen.detail,
@@ -1054,6 +1056,8 @@ def run_closed_loop_audit(
                 "function": ", ".join(chosen_defi.get("functions") or []),
             },
             "impact_verified": True,
+            "verification_status": "passed",
+            "verification_kind": "forge-replay",
             "ai": ai_meta,
         }
         judge_finding = {
@@ -1085,6 +1089,8 @@ def run_closed_loop_audit(
                 "replay_passed": True,
             },
             "impact_verified": True,
+            "verification_status": "passed",
+            "verification_kind": "invariant-replay",
             "exploit_name": f"Invariant breach: {invariant_result.get('broken_invariant', '')}",
             "adapter": {
                 "kind": "stateful_invariant",
@@ -1140,6 +1146,8 @@ def run_closed_loop_audit(
         poc = builder.build(target_out)
         poc["ai"] = ai_meta
         poc["trace"] = chosen.trace
+        poc["verification_status"] = "passed"
+        poc["verification_kind"] = "forge-replay"
     if poc is not None and not judge_finding:
         judge_finding = {
             "severity": "high",
@@ -1158,6 +1166,11 @@ def run_closed_loop_audit(
             platform=judge_platform,
             bug_class=str(judge_finding.get("attack_class") or ""),
             dos=str(judge_finding.get("attack_class") or "").lower() == "dos",
+            verified=(
+                poc.get("verification_status") == "passed"
+                and poc.get("verification_kind")
+                in {"verify-poc", "replay", "forge-replay", "invariant-replay"}
+            ),
         )
         poc["judge"] = judge
         impact = parse_impact(str(poc.get("trace") or ""), source)
@@ -1181,7 +1194,7 @@ def run_closed_loop_audit(
                 attack_path=path_lines,
                 impact=impact,
                 poc_source=source,
-                command="forge test --match-contract CenturionAttack -vvvv",
+                command="forge test --match-contract CenturionAttack -j 4 -vvvv",
                 mitigation=str(judge_finding.get("recommendation") or "Apply checks-effects-interactions, explicit accounting deltas and a reentrancy guard."),
                 judge=judge,
             )

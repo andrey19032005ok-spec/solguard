@@ -164,6 +164,126 @@ def test_lending_plan_uses_protocol_aware_invariants(tmp_path: Path) -> None:
     assert "liquidatedUser" in plan.handler_source
 
 
+def test_lending_health_and_same_timestamp_sync_guards_are_generated(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "Lending.sol").write_text(
+        """
+        pragma solidity ^0.8.20;
+        contract Lending {
+            mapping(address => uint256) public collateral;
+            mapping(address => uint256) public debt;
+            mapping(address => uint256) public idleLiquidity;
+            uint256 public totalDebt;
+            uint256 public interestRate;
+            function deposit() external payable { collateral[msg.sender] += msg.value; }
+            function borrow(uint256 amount) external {
+                if (amount > collateral[msg.sender] - debt[msg.sender]) return;
+                debt[msg.sender] += amount;
+                totalDebt += amount;
+            }
+            function liquidate(address user, uint256 amount) external {
+                if (amount == 0 || amount > debt[user]) return;
+                debt[user] -= amount;
+                totalDebt -= amount;
+            }
+            function healthFactor(address user) external view returns (uint256) {
+                return collateral[user] * 1e18 / (debt[user] + 1);
+            }
+            function syncAccount(address) external {}
+            function switchRateMode(address, bool) external {}
+            function swapBorrowRateMode(address, bool) external {}
+            function accrueInterest() external {}
+            function updateState() external {}
+        }
+        """,
+        encoding="utf-8",
+    )
+    names = (
+        ("deposit", "deposit()", True),
+        ("borrow", "borrow(uint256)", False),
+        ("liquidate", "liquidate(address,uint256)", False),
+        ("syncAccount", "syncAccount(address)", False),
+        ("switchRateMode", "switchRateMode(address,bool)", False),
+        ("swapBorrowRateMode", "swapBorrowRateMode(address,bool)", False),
+        ("accrueInterest", "accrueInterest()", False),
+        ("updateState", "updateState()", False),
+    )
+    surface = _surface(names)
+    surface["contracts"][0]["name"] = "Lending"
+    surface["contracts"][0]["file"] = "src/Lending.sol"
+    surface["contracts"][0]["state_variables"] = [
+        {
+            "name": "debt",
+            "type": "mapping(address => uint256)",
+            "visibility": "public",
+        },
+        {
+            "name": "totalDebt",
+            "type": "uint256",
+            "visibility": "public",
+        },
+        {
+            "name": "idleLiquidity",
+            "type": "mapping(address => uint256)",
+            "visibility": "public",
+        },
+    ]
+    for entry in surface["contracts"][0]["entry_points"]:
+        if entry["function"] in {
+            "syncAccount",
+            "switchRateMode",
+            "swapBorrowRateMode",
+            "accrueInterest",
+            "updateState",
+        }:
+            entry["reasons"] = []
+
+    plan = build_invariant_plan(tmp_path, surface)
+
+    assert not isinstance(plan, dict)
+    selected = {entry.function for entry in plan.entries}
+    assert {
+        "syncAccount",
+        "switchRateMode",
+        "swapBorrowRateMode",
+        "accrueInterest",
+        "updateState",
+    }.issubset(selected)
+    for expected in (
+        "healthBefore",
+        "healthAfter",
+        "partial liquidation deteriorated account health",
+        "same-timestamp sync/rate-mode call inflated totalDebt",
+        "same-timestamp sync/rate-mode call reduced LP idleLiquidity",
+        "block.timestamp == ghost_protocolSnapshotTimestamp",
+        "ghost_totalDebtSnapshot = _readUint",
+    ):
+        assert expected in plan.handler_source, expected
+    assert "function invariant_lending_solvency() public view returns (bool)" in (
+        plan.invariant_source
+    )
+    if shutil.which("forge") is not None:
+        (tmp_path / "lib" / "forge-std" / "src").mkdir(parents=True)
+        shutil.copyfile(SHIM, tmp_path / "lib" / "forge-std" / "src" / "Test.sol")
+        (tmp_path / "foundry.toml").write_text(
+            '[profile.default]\nsrc = "src"\ntest = "test"\nlibs = ["lib"]\nsolc_version = "0.8.20"\n',
+            encoding="utf-8",
+        )
+        (tmp_path / "remappings.txt").write_text(
+            "forge-std/=lib/forge-std/src/\n", encoding="utf-8"
+        )
+        result = run_stateful_invariants(
+            tmp_path,
+            surface,
+            runs=8,
+            depth=8,
+            out_dir=tmp_path / "out-sync",
+        )
+        assert result["status"] == "passed", result
+
+
 def test_struct_and_unlock_wrappers_are_generated(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "Pool.sol").write_text(

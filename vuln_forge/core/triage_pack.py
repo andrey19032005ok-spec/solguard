@@ -39,7 +39,14 @@ def _write_confirmed(
     written: list[str] = []
     poc = result.get("poc") or {}
     judge = poc.get("judge") or (result.get("calibration") or {}).get("judge") or {}
-    if poc.get("source") and (judge.get("valid") or (result.get("calibration") or {}).get("passed")):
+    verification = judge.get("verification") or {}
+    poc_verified = (
+        judge.get("status") == "confirmed"
+        and judge.get("valid") is True
+        and judge.get("export_to_confirmed_pocs") is True
+        and verification.get("passed") is True
+    )
+    if poc.get("source") and poc_verified:
         name = _slug(str(poc.get("exploit_name") or "confirmed-poc"))
         (folder / f"{name}.t.sol").write_text(str(poc["source"]), encoding="utf-8")
         report = poc.get("report") or ""
@@ -60,8 +67,11 @@ def _write_confirmed(
                 "source": source,
                 "trace": item.get("trace", ""),
                 "impact_verified": True,
+                "verification_status": "passed",
+                "verification_kind": "forge-replay",
             },
             {"severity": "high", "description": item.get("title", "")},
+            verified=item.get("status") == "confirmed",
         )
         if not judge_item.get("valid"):
             continue
@@ -97,14 +107,6 @@ def _write_confirmed(
         replay = invariant.get("replay") or {}
         target = str(invariant.get("contract") or "invariant")
         name = _slug(f"invariant-{invariant.get('broken_invariant') or 'confirmed'}")
-        replay_files = [Path(str(item)) for item in replay.get("files") or []]
-        for source_file in replay_files:
-            if not source_file.is_file():
-                continue
-            destination = folder / source_file.name
-            if source_file.resolve() != destination.resolve():
-                shutil.copy2(source_file, destination)
-        replay_source = replay.get("source")
         judge = calibrate_invariant(
             invariant,
             {
@@ -115,40 +117,30 @@ def _write_confirmed(
                 ),
             },
         )
+        # Stage 21.5 status gate: never export unverified_lead invariants
+        # without a passing standalone replay into CONFIRMED_POCS/.
         if replay.get("status") == "passed" and judge.get("valid"):
+            replay_files = [Path(str(item)) for item in replay.get("files") or []]
+            for source_file in replay_files:
+                if not source_file.is_file():
+                    continue
+                destination = folder / source_file.name
+                if source_file.resolve() != destination.resolve():
+                    shutil.copy2(source_file, destination)
+            replay_source = replay.get("source")
             report = render_invariant_report(
                 invariant,
                 judge,
                 target=target,
                 command=(
                     f"forge test --match-contract CenturionAttack_{_slug(target)} "
-                    "--match-test test_replay_invariant_breach -vvvv"
+                    "--match-test test_replay_invariant_breach -j 4 -vvvv"
                 ),
             )
-        else:
-            report = "\n".join(
-                [
-                    f"# Stateful invariant: {invariant.get('broken_invariant') or name}",
-                    "",
-                    f"**Runner:** `{invariant.get('runner', 'forge-invariant')}`",
-                    f"**Replay:** `{replay.get('status', 'skipped')}`",
-                    "",
-                    "## Sequence",
-                    "",
-                    *[f"- `{line}`" for line in invariant.get("sequence") or []],
-                    "",
-                    "## Trace",
-                    "",
-                    "```text",
-                    str(invariant.get("trace") or "")[-4000:],
-                    "```",
-                    "",
-                ]
-            )
-        (folder / f"{name}.md").write_text(report, encoding="utf-8")
-        written.append(name)
-        if replay.get("status") == "passed" and replay_source:
-            written.append(Path(str(replay_source)).stem)
+            (folder / f"{name}.md").write_text(report, encoding="utf-8")
+            written.append(name)
+            if replay_source:
+                written.append(Path(str(replay_source)).stem)
     return sorted(set(written))
 
 

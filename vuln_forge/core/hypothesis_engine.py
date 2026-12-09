@@ -132,6 +132,39 @@ ORACLE_COMPARATORS = (
     "lost",
 )
 
+# Human-review invariants included in SLICES.md, not injected into autonomous
+# hypothesis/PoC generation.
+DEFENSIVE_REVIEW_PATTERNS = (
+    (
+        "State / IRM Ping-Pong Loops",
+        "At a fixed timestamp, repeated synchronization and rate-mode transitions "
+        "must not increase totalDebt or reduce another LP's idleLiquidity.",
+    ),
+    (
+        "Liquidation / Seize Rounding Direction & Spec Compliance",
+        "Compare rounding in _seizeCollateral/liquidate with the protocol README "
+        "and specification; distinguish protocol-favouring rounding from any "
+        "explicitly violated invariant.",
+    ),
+    (
+        "Multi-Position Liquidation Health Deterioration",
+        "Review portfolios with multiple collateral factors (cf) or borrow factors "
+        "(bf); after a valid partial liquidation, healthAfter must not fall below "
+        "healthBefore. Reconcile maxBonus and writeOffDebt with the specification.",
+    ),
+    (
+        "Oracle Circuit-Breaker Eager Evaluation",
+        "Check whether parent and fallback feeds are evaluated before circuit-breaker "
+        "selection; fallback behavior must remain defined when either feed reverts.",
+    ),
+    (
+        "Oracle Zero-Price Path",
+        "Check realistic on-chain zero-price paths (vault/share-price nodes, empty "
+        "ERC-4626, and non-positive aggregator answers coerced to zero) and ensure "
+        "zero cannot silently erase debt or bypass collateral requirements.",
+    ),
+)
+
 OWNER_ONLY_PATTERNS = (
     re.compile(
         r"\b(?:malicious|compromised|colluding|attacker[- ]controlled)\s+"
@@ -1136,7 +1169,7 @@ def _report(
 ## Reproduction
 
 ```powershell
-forge test --match-contract {shell['contract_name']} --match-test test_centurion_hypothesis -vvvv
+forge test --match-contract {shell['contract_name']} --match-test test_centurion_hypothesis -j 4 -vvvv
 ```
 
 ## Forge trace (tail)

@@ -1,6 +1,6 @@
 # Centurion KB 2026
 
-Generated corpus: **147 cards** in 19 categories.
+Generated corpus: **152 cards** in 19 categories.
 
 Every card has the five mandatory sections: summary, root cause, antipattern,
 detection method and Immunefi/C4/Sherlock mapping. `cards.jsonl` is the

@@ -8,6 +8,10 @@ interface Vm {
     function createSelectFork(string calldata url, uint256 blockNumber) external returns (uint256);
     function label(address account, string calldata name) external;
     function deal(address account, uint256 balance) external;
+    function record() external;
+    function accesses(address target) external returns (bytes32[] memory reads, bytes32[] memory writes);
+    function load(address target, bytes32 slot) external view returns (bytes32);
+    function store(address target, bytes32 slot, bytes32 value) external;
     function startPrank(address sender) external;
     function stopPrank() external;
     function prank(address sender) external;
@@ -54,6 +58,27 @@ contract Test {
         require(minimum <= maximum, "bound");
         if (minimum == maximum) return minimum;
         return minimum + (value % (maximum - minimum + 1));
+    }
+
+    function deal(address token, address to, uint256 give) internal {
+        vm.record();
+        (bool ok,) = token.staticcall(abi.encodeWithSignature("balanceOf(address)", to));
+        if (ok) {
+            (bytes32[] memory reads,) = vm.accesses(token);
+            for (uint256 i; i < reads.length; ++i) {
+                bytes32 slot = reads[i];
+                bytes32 prev = vm.load(token, slot);
+                vm.store(token, slot, bytes32(give));
+                (bool checkOk, bytes memory data) =
+                    token.staticcall(abi.encodeWithSignature("balanceOf(address)", to));
+                if (checkOk && data.length == 32 && abi.decode(data, (uint256)) == give) {
+                    return;
+                }
+                vm.store(token, slot, prev);
+            }
+        }
+        (bool mintOk,) = token.call(abi.encodeWithSignature("mint(address,uint256)", to, give));
+        require(mintOk, "deal: failed to set ERC-20 balance");
     }
 
     function assertGt(uint256 left, uint256 right, string memory message) internal pure {

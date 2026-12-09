@@ -97,7 +97,7 @@ def _erc20_project(tmp_path: Path, source_name: str) -> Path:
     return tmp_path
 
 
-def test_erc20_pair_generates_mint_and_forge_deal_fallback() -> None:
+def test_non_oz_erc20_pair_uses_stdcheats_deal_for_forge_and_mint_for_halmos() -> None:
     targets = extract_math_targets(ERC20_PAIR)
     pair = next(
         (target for target in targets if (target.get("pair") or {}).get("mode") == "erc20"),
@@ -106,11 +106,20 @@ def test_erc20_pair_generates_mint_and_forge_deal_fallback() -> None:
     assert pair is not None, targets
     assert pair["pair"]["constructor_token"] is True
     assert pair["pair"]["symbolic_token"] is True
+    token_source = (ERC20_PAIR / "vuln.sol").read_text(encoding="utf-8")
+    assert "contract Erc20RoundingVault" in token_source
+    assert "is ERC20" not in token_source
     source = symbolic_source([pair])
     assert "CenturionErc20" in source
     assert "function check_" in source
-    assert "CenturionVmStore" in source
-    assert "_centurionDeal" in source
+    assert "CenturionVmStore" not in source
+    assert "_centurionDeal" not in source
+    halmos_body = source.split("function check_", 1)[1].split("function testFuzz_", 1)[0]
+    forge_body = source.split("function testFuzz_", 1)[1].split(
+        "contract CenturionErc20", 1
+    )[0]
+    assert ".mint(address(this), amount)" in halmos_body
+    assert "deal(address(token_Erc20RoundingVault), address(this), amount)" in forge_body
     assert "token_" in source
 
 

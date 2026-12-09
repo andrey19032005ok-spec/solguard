@@ -32,6 +32,7 @@ def _render_slices_markdown(
     slices: list[Any],
     knowledge: list[dict[str, Any]],
     template_name: str,
+    review_patterns: tuple[tuple[str, str], ...],
 ) -> str:
     lines = [
         "# Centurion Agent Handoff",
@@ -42,22 +43,39 @@ def _render_slices_markdown(
         "",
         "## Zero-API cycle",
         "",
-        "1. Read the priority slices below and the relevant KB cards.",
-        "2. Call MCP `solguard_inspect_function` for the exact function before writing the PoC.",
-        "3. Copy the template and replace only the marker:",
+        "1. Before forming hypotheses, read the project `README.md` and protocol specification; "
+        "record the stated invariants, including rounding direction.",
+        "2. Work from one target contract at a time (no more than 1-2 contracts per context); "
+        "use these slices, `HOT_LEADS.md`, and MCP rather than loading `lib/` or whole test trees.",
+        "3. Read the relevant KB cards and call MCP `solguard_attack_surface`, then "
+        "`solguard_inspect_function` for each candidate function.",
+        "4. Copy the template and replace only the marker:",
         "",
         f"   `{MARKER}`",
         "",
-        "4. Verify with real Foundry and the anti-fake/judge gates:",
+        "5. A code read or mathematical argument alone is never confirmation. Every High/Medium "
+        "candidate must pass `verify-poc` with a real Foundry run and concrete impact figures "
+        "visible in the `-vvvv` trace:",
         "",
         "   ```powershell",
         f"   python -m vuln_forge verify-poc . --poc centurion_output/agent_handoff/{template_name}",
         "   ```",
         "",
-        "5. If compilation/test fails, repair from the `-vvvv` trace (max 3 attempts).",
-        "6. A finding is reportable only when `verify-poc` returns `confirmed`.",
+        "6. If compilation/test fails, repair from the `-vvvv` trace (max 3 attempts). "
+        "Anything without a green verify/replay is `unverified_lead` and must not enter "
+        "`CONFIRMED_POCS/`.",
+        "7. Run a second adversarial Sherlock/C4 self-calibration pass; move weak, documented, "
+        "privileged-role-only, or non-scalable dust cases to Low/QA.",
+        "",
+        "## Defensive DeFi review checklist",
+        "",
+        "These are invariant/specification review prompts, not confirmed findings. Cite the "
+        "protocol rule and test result for any reported deviation.",
         "",
     ]
+    for title, description in review_patterns:
+        lines.append(f"- **{title}:** {description}")
+    lines.append("")
     if knowledge:
         lines.extend(
             [
@@ -134,6 +152,7 @@ def build_agent_handoff(
     """Write the Zero-API handoff pack and return an auditable result."""
     # Local imports avoid a circular import with hypothesis_engine.
     from vuln_forge.core.hypothesis_engine import (
+        DEFENSIVE_REVIEW_PATTERNS,
         HypothesisSpec,
         build_hypothesis_shell,
         slice_attack_surface,
@@ -244,6 +263,7 @@ def build_agent_handoff(
             slices,
             knowledge or [],
             template_name,
+            DEFENSIVE_REVIEW_PATTERNS,
         ),
         encoding="utf-8",
     )

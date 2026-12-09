@@ -61,6 +61,14 @@ _INTEREST_MARKERS = (
     "liquidityindex",
     "liquidity_index",
 )
+_STATE_SYNC_FUNCTIONS = {
+    "syncaccount",
+    "switchratemode",
+    "swapborrowratemode",
+    "accrueinterest",
+    "updatestate",
+}
+_HEALTH_GETTERS = ("health", "healthFactor", "getHealthFactor", "accountHealth")
 
 
 # ---------------------------------------------------------------------------
@@ -768,7 +776,12 @@ def _entry_candidates(
         if name in {"receive", "fallback"}:
             skipped.append(f"{signature}: receive/fallback has no selector")
             continue
-        if not reasons.intersection({"state_writer", "payable"}) and not guarded:
+        state_sync = name.lower() in _STATE_SYNC_FUNCTIONS
+        if (
+            not reasons.intersection({"state_writer", "payable"})
+            and not guarded
+            and not state_sync
+        ):
             skipped.append(f"{signature}: no state_writer/payable reason")
             continue
         if name in privileged or any(_is_auth_modifier(item) for item in modifiers):
@@ -788,6 +801,8 @@ def _entry_candidates(
 
 def _semantic(name: str) -> str:
     lowered = name.lower()
+    if lowered in _STATE_SYNC_FUNCTIONS:
+        return "state_sync"
     if "liquidat" in lowered:
         return "liquidate"
     if "repay" in lowered:
@@ -846,6 +861,42 @@ def _public_mapping_getter(contract: dict[str, Any], name: str) -> bool:
             variable.get("type") or ""
         )
     return False
+
+
+def _uint_getter_spec(
+    contract: dict[str, Any],
+    source_text: str,
+    names: Iterable[str],
+) -> dict[str, Any] | None:
+    """Find a public uint getter with either no args or an address arg."""
+    wanted = {name.lower() for name in names}
+    for variable in contract.get("state_variables") or []:
+        name = str(variable.get("name") or "")
+        if name.lower() not in wanted or variable.get("visibility") != "public":
+            continue
+        type_name = re.sub(r"\s+", "", str(variable.get("type") or "")).lower()
+        if type_name.startswith("mapping(address=>uint"):
+            return {"name": name, "arity": 1}
+        if type_name.startswith(("uint", "int")):
+            return {"name": name, "arity": 0}
+
+    for match in _FUNCTION_DEF_RE.finditer(_strip_comments(source_text)):
+        name = match.group(1)
+        if name.lower() not in wanted:
+            continue
+        tail = match.group(3)
+        if not re.search(r"\breturns\s*\(\s*uint\d*\b", tail):
+            continue
+        params = [
+            _clean_type(_param_type_only(part))
+            for part in _split_types(match.group(2))
+            if part.strip()
+        ]
+        if not params:
+            return {"name": name, "arity": 0}
+        if len(params) == 1 and params[0].startswith("address"):
+            return {"name": name, "arity": 1}
+    return None
 
 
 def _router_variables(
@@ -937,6 +988,7 @@ def _handler_entries(
     key_available: bool,
     initial_key_struct: str,
     initial_key_available: bool,
+    health_getter: dict[str, Any] | None = None,
     context_file: str = "",
 ) -> tuple[list[HandlerEntry], list[str], list[tuple[int, str]]]:
     selected, skipped = _entry_candidates(contract)
@@ -1099,6 +1151,13 @@ def _handler_entries(
                 "uint256 debtBefore = _readUintAddress("
                 'target, bytes4(keccak256("debt(address)")), liquidatedUser);'
             )
+            if health_getter and health_getter.get("arity") == 1:
+                getter_name = str(health_getter["name"])
+                pre_lines.append(
+                    "uint256 healthBefore = _readUintAddress("
+                    f'target, bytes4(keccak256("{getter_name}(address)")), '
+                    "liquidatedUser);"
+                )
             arguments[0] = "liquidatedUser"
         payable = bool(entry.get("payable"))
         params = list(zip(builder.declarations, arguments))
@@ -1191,7 +1250,65 @@ def _render_handler(
     key_available: bool,
     initial_key_available: bool,
     debt_getter: bool,
+    total_debt_getter: dict[str, Any] | None = None,
+    idle_liquidity_getter: dict[str, Any] | None = None,
+    health_getter: dict[str, Any] | None = None,
 ) -> str:
+    total_debt_read = ""
+    if total_debt_getter:
+        getter_name = str(total_debt_getter["name"])
+        total_debt_read = (
+            f'_readUint(target, bytes4(keccak256("{getter_name}()")))'
+        )
+    idle_liquidity_read = ""
+    if idle_liquidity_getter:
+        getter_name = str(idle_liquidity_getter["name"])
+        if idle_liquidity_getter.get("arity") == 1:
+            idle_liquidity_read = (
+                f'_readUintAddress(target, bytes4(keccak256("{getter_name}(address)")), '
+            )
+        else:
+            idle_liquidity_read = (
+                f'_readUint(target, bytes4(keccak256("{getter_name}()")))'
+            )
+    snapshot_fields = ""
+    snapshot_updates: list[str] = []
+    if total_debt_getter:
+        snapshot_fields += "    uint256 public ghost_totalDebtSnapshot;\n"
+        snapshot_updates.append(
+            f"        ghost_totalDebtSnapshot = {total_debt_read};"
+        )
+    if idle_liquidity_getter:
+        if idle_liquidity_getter.get("arity") == 1:
+            for label, actor in (
+                ("Alice", "alice"),
+                ("Bob", "bob"),
+                ("Attacker", "attacker"),
+            ):
+                snapshot_fields += (
+                    f"    uint256 public ghost_idleLiquidity{label}Snapshot;\n"
+                )
+                snapshot_updates.append(
+                    f"        ghost_idleLiquidity{label}Snapshot = "
+                    f"{idle_liquidity_read}{actor});"
+                )
+        else:
+            snapshot_fields += (
+                "    uint256 public ghost_idleLiquiditySnapshot;\n"
+            )
+            snapshot_updates.append(
+                f"        ghost_idleLiquiditySnapshot = {idle_liquidity_read};"
+            )
+    snapshot_method = ""
+    if snapshot_updates:
+        snapshot_fields += "    uint256 public ghost_protocolSnapshotTimestamp;\n"
+        snapshot_method = (
+            "    function snapshotProtocolState() public {\n"
+            + "\n".join(snapshot_updates)
+            + "\n        ghost_protocolSnapshotTimestamp = block.timestamp;\n"
+            "    }\n\n"
+        )
+
     functions: list[str] = []
     for entry in entries:
         declarations = list(entry.declarations)
@@ -1234,6 +1351,64 @@ def _render_handler(
         prank_line = (
             "" if entry.call_kind in {"router", "unlock"} else "        vm.prank(actor);\n"
         )
+        post_call_checks: list[str] = []
+        if entry.semantic == "state_sync":
+            if total_debt_getter:
+                post_call_checks.extend(
+                    [
+                        "            if (block.timestamp == ghost_protocolSnapshotTimestamp) {",
+                        f"                assertLe({total_debt_read}, ghost_totalDebtSnapshot,",
+                        '                    "same-timestamp sync/rate-mode call inflated totalDebt");',
+                        "            }",
+                    ]
+                )
+            if idle_liquidity_getter:
+                if idle_liquidity_getter.get("arity") == 1:
+                    for label, actor in (
+                        ("Alice", "alice"),
+                        ("Bob", "bob"),
+                        ("Attacker", "attacker"),
+                    ):
+                        post_call_checks.extend(
+                            [
+                                "            if (block.timestamp == ghost_protocolSnapshotTimestamp) {",
+                                f"                assertGe({idle_liquidity_read}{actor}),",
+                                f"                    ghost_idleLiquidity{label}Snapshot,",
+                                '                    "same-timestamp sync/rate-mode call reduced LP idleLiquidity");',
+                                "            }",
+                            ]
+                        )
+                else:
+                    post_call_checks.extend(
+                        [
+                            "            if (block.timestamp == ghost_protocolSnapshotTimestamp) {",
+                            f"                assertGe({idle_liquidity_read}, ghost_idleLiquiditySnapshot,",
+                            '                    "same-timestamp sync/rate-mode call reduced idleLiquidity");',
+                            "            }",
+                        ]
+                    )
+        if entry.semantic == "liquidate" and debt_getter and health_getter:
+            health_name = str(health_getter["name"])
+            post_call_checks.extend(
+                [
+                    "            uint256 debtAfter = _readUintAddress(",
+                    '                target, bytes4(keccak256("debt(address)")), liquidatedUser);',
+                    "            if (debtBefore > debtAfter && debtAfter > 0 && healthBefore > 0) {",
+                    "                uint256 healthAfter = _readUintAddress(",
+                    f'                    target, bytes4(keccak256("{health_name}(address)")), liquidatedUser);',
+                    "                assertGe(healthAfter, healthBefore,",
+                    '                    "partial liquidation deteriorated account health");',
+                    "            }",
+                ]
+            )
+        post_call_checks.extend(snapshot_updates)
+        if snapshot_updates:
+            post_call_checks.append(
+                "            ghost_protocolSnapshotTimestamp = block.timestamp;"
+            )
+        post_call_checks_text = (
+            "\n".join(post_call_checks) + "\n" if post_call_checks else ""
+        )
         functions.append(
             f"""    function {entry.function_name}({parameter_text}) public {{
 {value_setup}        address actor = ghost_calls % 3 == 0 ? alice : ghost_calls % 3 == 1 ? bob : attacker;
@@ -1242,13 +1417,13 @@ def _render_handler(
         if (!ok && ret.length >= 4) {{
             bytes4 selector;
             assembly {{ selector := mload(add(ret, 32)) }}
-            if (selector == bytes4(0x4e487b71)) {{
+        if (selector == bytes4(0x4e487b71)) {{
                 assembly {{ revert(add(ret, 32), mload(ret)) }}
             }}
         }}
         if (ok) {{
             ghost_calls += 1;
-{amount_line}{ghost_line}        }}
+{amount_line}{ghost_line}{post_call_checks_text}        }}
     }}
 """
         )
@@ -1297,6 +1472,22 @@ def _render_handler(
     }
 
 """
+    uint_helper = ""
+    if total_debt_getter or (
+        idle_liquidity_getter and idle_liquidity_getter.get("arity") == 0
+    ):
+        uint_helper = """    function _readUint(address who, bytes4 selector)
+        internal
+        view
+        returns (uint256 value)
+    {
+        (bool ok, bytes memory data) = who.staticcall(abi.encodeWithSelector(selector));
+        if (ok && data.length >= 32) {
+            value = abi.decode(data, (uint256));
+        }
+    }
+
+"""
     return f"""// SPDX-License-Identifier: MIT
 pragma solidity {pragma};
 
@@ -1329,6 +1520,7 @@ contract CenturionHandler is Test {{
     uint256 public ghost_attackerInitialBalance;
     bool private _initialRecorded;
 
+{snapshot_fields}
     mapping(address => uint256) public ghost_actorDeposited;
     mapping(address => uint256) public ghost_actorWithdrawn;
     mapping(address => uint256) public ghost_actorClaimed;
@@ -1399,7 +1591,7 @@ contract CenturionHandler is Test {{
         vm.roll(block.number + 1 + (delta % 100));
     }}
 
-{key_helpers}{debt_helper}{''.join(functions)}}}
+{key_helpers}{debt_helper}{uint_helper}{snapshot_method}{''.join(functions)}}}
 """
 
 
@@ -1601,6 +1793,12 @@ def build_invariant_plan(
         return {"status": "skipped", "reason": "no attack-surface contract"}
     name = str(target.get("name") or "")
     target_file = str(target.get("file") or "")
+    source_text = _target_source(root, target)
+    health_getter = _uint_getter_spec(target, source_text, _HEALTH_GETTERS)
+    total_debt_getter = _uint_getter_spec(target, source_text, ("totalDebt",))
+    idle_liquidity_getter = _uint_getter_spec(
+        target, source_text, ("idleLiquidity",)
+    )
     registry = build_type_registry(root)
     mirrors = StructMirrorBuilder(registry)
     key_var, key_struct = _fixture_struct_variable(
@@ -1627,6 +1825,7 @@ def build_invariant_plan(
         key_available,
         initial_key_struct,
         initial_key_available,
+        health_getter=health_getter,
         context_file=str(target.get("file") or ""),
     )
     if not entries:
@@ -1635,7 +1834,6 @@ def build_invariant_plan(
             "reason": "no supported state_writer entry points",
             "skipped_functions": skipped,
         }
-    source_text = _target_source(root, target)
     lending = _is_lending(target, source_text)
     debt_getter = _public_mapping_getter(target, "debt")
     collateral_getter = _public_mapping_getter(target, "collateral")
@@ -1648,6 +1846,9 @@ def build_invariant_plan(
         key_available=key_available,
         initial_key_available=initial_key_available,
         debt_getter=debt_getter,
+        total_debt_getter=total_debt_getter,
+        idle_liquidity_getter=idle_liquidity_getter,
+        health_getter=health_getter,
     )
     test_dir = root / "test" / "centurion"
     harness_source = ""
@@ -1974,6 +2175,11 @@ def build_invariant_plan(
     if token_funding:
         config_lines.append(token_funding)
     config_block = "\n".join(config_lines)
+    protocol_snapshot_call = (
+        "        handler.snapshotProtocolState();"
+        if total_debt_getter or idle_liquidity_getter
+        else ""
+    )
     funding_helper = ""
     if token_funding and not non_virtual:
         funding_helper = """    function _transferFixtureToken(bytes memory encoded, address to) internal {
@@ -2001,6 +2207,7 @@ import {{Test}} from "forge-std/Test.sol";
         vm.deal(address(handler), 1_000 ether);
         handler.recordAttackerInitial();
 {config_block}
+{protocol_snapshot_call}
     }}
 
     function _registerHandler() internal {{

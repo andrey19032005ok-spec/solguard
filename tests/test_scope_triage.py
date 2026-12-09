@@ -136,3 +136,31 @@ def test_triage_pack_generates_confirmed_hot_leads_and_access_matrix(tmp_path: P
     manifest = json.loads((output / "TRIAGE_PACK.json").read_text(encoding="utf-8"))
     assert manifest["hot_leads"] >= 2
     assert pack["confirmed_pocs_dir"].endswith("CONFIRMED_POCS")
+
+
+def test_triage_pack_does_not_export_without_explicit_green_verification(
+    tmp_path: Path,
+) -> None:
+    source = "contract Candidate { function test_candidate() public {} }"
+    result = {
+        "poc": {
+            "source": source,
+            "judge": {
+                "status": "unverified_lead",
+                "valid": True,
+                "export_to_confirmed_pocs": True,
+            },
+        },
+        "calibration": {"passed": True},
+        "steps": [],
+    }
+
+    pack = build_triage_pack(result, tmp_path, tmp_path / "out")
+
+    assert pack["confirmed_pocs"] == []
+    assert not list((tmp_path / "out" / "CONFIRMED_POCS").glob("*.t.sol"))
+
+    # Legacy data with no verification evidence must also fail closed.
+    result["poc"]["judge"] = {"valid": True}
+    build_triage_pack(result, tmp_path, tmp_path / "out-legacy")
+    assert not list((tmp_path / "out-legacy" / "CONFIRMED_POCS").glob("*.t.sol"))
