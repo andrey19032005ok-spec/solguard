@@ -284,6 +284,42 @@ def test_lending_health_and_same_timestamp_sync_guards_are_generated(
         assert result["status"] == "passed", result
 
 
+def test_compact_handler_caps_entries_and_keeps_ghost_accounting(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "RewardVault.sol").write_text(
+        "pragma solidity ^0.8.20; contract RewardVault { function deposit() external payable {} }",
+        encoding="utf-8",
+    )
+    many = ",".join(["uint256"] * 9)
+    entries = [
+        ("deposit", "deposit()", True),
+        ("borrow", "borrow(uint256)", False),
+        ("repay", "repay(uint256)", False),
+        ("withdraw", "withdraw(uint256)", False),
+        ("liquidate", "liquidate(address)", False),
+        ("claim", "claim()", False),
+        ("syncAccount", "syncAccount(address)", False),
+        ("syncInterestRate", "syncInterestRate()", False),
+        ("updateState", "updateState()", False),
+        ("initialize", f"initialize({many})", False),
+    ]
+    surface = _surface(entries)
+    plan = build_invariant_plan(tmp_path, surface)
+    assert not isinstance(plan, dict)
+    assert len(plan.entries) <= 8
+    assert any(
+        "compact-handler limit" in reason or "too many params" in reason
+        for reason in plan.skipped
+    ), plan.skipped
+    assert all(entry.function != "initialize" for entry in plan.entries)
+    assert "ghost_totalDeposited" in plan.handler_source
+    assert "ghost_totalWithdrawn" in plan.handler_source
+    assert "alice" in plan.handler_source and "bob" in plan.handler_source
+    assert "warpTime" in plan.handler_source
+
+
 def test_struct_and_unlock_wrappers_are_generated(tmp_path: Path) -> None:
     (tmp_path / "src").mkdir()
     (tmp_path / "src" / "Pool.sol").write_text(

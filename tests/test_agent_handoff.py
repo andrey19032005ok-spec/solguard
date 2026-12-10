@@ -108,7 +108,12 @@ def test_agent_handoff_writes_slices_and_compilable_super_setup(tmp_path: Path) 
     )
     assert result["status"] == "handoff"
     handoff = result["handoff"]
-    for name in ("SLICES.md", "slices.json", "CenturionHypothesis_template.t.sol"):
+    for name in (
+        "SLICES.md",
+        "slices.json",
+        "CHAIN_CANDIDATES.md",
+        "CenturionHypothesis_template.t.sol",
+    ):
         assert (project / "centurion_output" / "agent_handoff" / name).is_file()
     template = Path(handoff["template"]).read_text(encoding="utf-8")
     assert "super.setUp()" in template
@@ -121,6 +126,12 @@ def test_agent_handoff_writes_slices_and_compilable_super_setup(tmp_path: Path) 
         "README.md",
         "protocol specification",
         "rounding direction",
+        "CHAIN_CANDIDATES.md",
+        "coupled_state_anomaly",
+        "Scale-Break Override",
+        "Spec-Violation Override",
+        "Escalation",
+        "Guard-Bypass",
         "1-2 contracts",
         "solguard_attack_surface",
         "solguard_inspect_function",

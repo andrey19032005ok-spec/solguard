@@ -177,6 +177,24 @@ def _downgrade(severity: str, steps: int = 1) -> str:
     return SEVERITIES[min(len(SEVERITIES) - 1, index + steps)]
 
 
+def _raise_to(severity: str, minimum: str) -> str:
+    order = ["invalid", "low", "medium", "high", "critical"]
+    if severity not in order or minimum not in order:
+        return severity
+    return order[max(order.index(severity), order.index(minimum))]
+
+
+def _bounded_claim(text: str) -> bool:
+    return bool(
+        re.search(
+            r"\b(?:slightly|dust|negligible|bounded\s+single[- ]step|"
+            r"single[- ]step\s+bound|only\s+dust)\b",
+            text,
+            re.I,
+        )
+    )
+
+
 def parse_impact(trace: str, source: str = "") -> dict[str, Any]:
     """Parse real profit/loss/capital numbers from forge output or source."""
     text = f"{trace}\n{source}"
@@ -262,6 +280,16 @@ def calibrate_submission(
     dust_unprofitable: bool = False,
     gas_cost_wei: int | None = None,
     spec_invariant_violation: bool = False,
+    scale_break_override: bool = False,
+    forced_liquidation: bool = False,
+    unbounded_loop: bool = False,
+    loop_iterations: int = 0,
+    documented_as_slight: bool = False,
+    spec_violation_override: bool = False,
+    rounding_direction_violation: bool = False,
+    leans_accepted: bool = False,
+    escalation_checked: bool = False,
+    idle_liquidity_drained: bool = False,
     chainlink_zero_only: bool = False,
     onchain_zero_price_path: bool = False,
     verified: bool | None = None,
@@ -452,6 +480,60 @@ def calibrate_submission(
     )
     is_repeatable = bool(repeatable or poc.get("repeatable") or (finding or {}).get("repeatable"))
     is_scalable = bool(scalable_free or poc.get("scalable_free") or (finding or {}).get("scalable_free"))
+    material_impact = bool(
+        (profit is not None and profit > 1000)
+        or (loss is not None and loss > 1000)
+        or poc.get("material_damage")
+        or (finding or {}).get("material_damage")
+    )
+    forced_liquidation = bool(
+        forced_liquidation
+        or poc.get("forced_liquidation")
+        or (finding or {}).get("forced_liquidation")
+    )
+    unbounded_loop = bool(
+        unbounded_loop
+        or poc.get("unbounded_loop")
+        or (finding or {}).get("unbounded_loop")
+        or loop_iterations >= 2
+        or (is_repeatable and bool(poc.get("amplifiable") or poc.get("ping_pong")))
+    )
+    documented_slight = bool(
+        documented_as_slight
+        or poc.get("documented_as_slight")
+        or (finding or {}).get("documented_as_slight")
+        or _bounded_claim(natspec_text)
+        or _bounded_claim(combined_text)
+    )
+    is_scale_break = bool(
+        scale_break_override
+        or poc.get("scale_break_override")
+        or (finding or {}).get("scale_break_override")
+        or (
+            documented_slight
+            and material_impact
+            and (forced_liquidation or unbounded_loop or idle_liquidity_drained)
+        )
+    )
+    is_spec_override = bool(
+        spec_violation_override
+        or poc.get("spec_violation_override")
+        or (finding or {}).get("spec_violation_override")
+        or (
+            has_spec_invariant_violation
+            and bool(
+                rounding_direction_violation
+                or poc.get("rounding_direction_violation")
+                or (finding or {}).get("rounding_direction_violation")
+            )
+        )
+    )
+    escalation_required = bool(
+        leans_accepted
+        or poc.get("leans_accepted")
+        or (finding or {}).get("leans_accepted")
+    ) and not escalation_checked and not (is_scale_break or is_spec_override)
+    overrides: list[dict[str, str]] = []
     if (
         is_dust_unprofitable
         and not (is_repeatable or is_scalable or has_spec_invariant_violation)
@@ -510,6 +592,58 @@ def calibrate_submission(
             calibrated = triage_severity
             reasons.append(f"platform threshold: {triage.get('verdict')}")
     reasons.extend(economic_reasons)
+    if is_scale_break:
+        removed = {"natspec_documented", "dust_unprofitable"}
+        qa_downgrades = [item for item in qa_downgrades if item.get("rule") not in removed]
+        calibrated = _raise_to(calibrated, "medium")
+        reason = (
+            "scale_break_override: the bounded/slight/dust statement is contradicted by "
+            "material, forced or looped impact in the verified PoC"
+        )
+        overrides.append({"rule": "scale_break_override", "reason": reason})
+        reasons.append(reason)
+    if is_spec_override:
+        removed = {"natspec_documented", "dust_unprofitable"}
+        qa_downgrades = [item for item in qa_downgrades if item.get("rule") not in removed]
+        calibrated = _raise_to(calibrated, "medium")
+        reason = (
+            "spec_violation_override: the code/NatSpec contradicts the written invariant "
+            "in the attacker/liquidator's favour; gas or dust does not erase the violation"
+        )
+        overrides.append({"rule": "spec_violation_override", "reason": reason})
+        reasons.append(reason)
+    if escalation_required and (qa_downgrades or calibrated in {"low", "invalid"}):
+        reason = (
+            "escalation_required: a working PoC is hitting a leans_accepted/single-step/"
+            "low-profit bound; run one loop/ping-pong and LP idleLiquidity escalation before Low/QA"
+        )
+        reasons.append(reason)
+        return {
+            "status": "needs_escalation",
+            "confirmed": False,
+            "export_to_confirmed_pocs": False,
+            "calibrated_severity": _raise_to(base, "medium"),
+            "valid": False,
+            "base_severity": base,
+            "primary_reason": "needs_escalation",
+            "verification": {"passed": True, "kind": verification_kind},
+            "reasons": reasons,
+            "qa_downgrades": qa_downgrades,
+            "overrides": overrides
+            + [
+                {
+                    "rule": "escalation_required",
+                    "reason": reason,
+                }
+            ],
+            "trust_model": {
+                "requires_admin": bool(requires_admin),
+                "evidence": admin_evidence,
+            },
+            "economic": metrics,
+            "platform": platform,
+            "verdict": f"NEEDS_ESCALATION ({platform}: {reason})",
+        }
     if qa_downgrades and calibrated != "invalid":
         calibrated = "low"
     valid = calibrated in REPORTABLE
@@ -530,7 +664,8 @@ def calibrate_submission(
         "verification": {"passed": True, "kind": verification_kind},
         "reasons": reasons,
         "qa_downgrades": qa_downgrades,
-            "trust_model": {
+        "overrides": overrides,
+        "trust_model": {
                 "requires_admin": bool(requires_admin),
                 "evidence": admin_evidence,
             },

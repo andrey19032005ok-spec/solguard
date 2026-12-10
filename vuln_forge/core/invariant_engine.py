@@ -69,6 +69,11 @@ _STATE_SYNC_FUNCTIONS = {
     "updatestate",
 }
 _HEALTH_GETTERS = ("health", "healthFactor", "getHealthFactor", "accountHealth")
+# Stage 22: keep generated handlers small enough for via_ir/Medusa.  A single
+# function with 8+ parameters (typically an initializer) is the main source of
+# ``Stack too deep`` in the invariant harness.
+MAX_HANDLER_ENTRIES = 8
+MAX_HANDLER_PARAMS = 8
 
 
 # ---------------------------------------------------------------------------
@@ -758,6 +763,24 @@ def _privileged_names(contract: dict[str, Any]) -> set[str]:
     return names
 
 
+def _entry_priority(entry: dict[str, Any]) -> tuple[int, int, str]:
+    name = str(entry.get("function") or "")
+    semantic = _semantic(name)
+    order = {
+        "liquidate": 0,
+        "borrow": 1,
+        "repay": 2,
+        "withdraw": 3,
+        "deposit": 4,
+        "claim": 5,
+        "state_sync": 6,
+        "transfer": 7,
+        "other": 8,
+    }
+    types = _param_types(str(entry.get("signature") or "")) or []
+    return (100 if name == "initialize" else order.get(semantic, 8), len(types), name)
+
+
 def _entry_candidates(
     contract: dict[str, Any],
 ) -> tuple[list[dict[str, Any]], list[str]]:
@@ -791,11 +814,26 @@ def _entry_candidates(
         if types is None:
             skipped.append(f"{signature}: unreadable signature")
             continue
+        if len(types) > MAX_HANDLER_PARAMS:
+            skipped.append(
+                f"{signature}: too many params for compact handler "
+                f"(max {MAX_HANDLER_PARAMS})"
+            )
+            continue
         key = signature.replace(" ", "")
         if key in seen:
             continue
         seen.add(key)
         selected.append(entry)
+    if len(selected) > MAX_HANDLER_ENTRIES:
+        selected.sort(key=_entry_priority)
+        dropped = selected[MAX_HANDLER_ENTRIES:]
+        selected = selected[:MAX_HANDLER_ENTRIES]
+        for entry in dropped:
+            signature = str(entry.get("signature") or "")
+            skipped.append(
+                f"{signature}: compact-handler limit (max {MAX_HANDLER_ENTRIES})"
+            )
     return selected, skipped
 
 

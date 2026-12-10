@@ -16,6 +16,13 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 
 from vuln_forge.core.ai_filler import MARKER, AIConfig, AIFiller
+from vuln_forge.core.chain_engine import (
+    ChainCandidate,
+    Primitive,
+    build_chain_candidates,
+    extract_primitives,
+    render_chain_candidates,
+)
 from vuln_forge.core.execution import ForgeExecutor
 from vuln_forge.core.invariant_engine import (
     _constructor_call,
@@ -1066,6 +1073,10 @@ Rules:
   (increase, decrease, >, <, >=, <=). "Could be unsafe" is invalid.
 - Prefer multi-step accounting desynchronisation, callback/reentrancy and
   share/reward/debt mismatches that a single call cannot expose.
+- If `CHAIN_CANDIDATES.md` exists, treat its `A -> B` links as review leads:
+  check whether the first primitive can be looped and whether the sink drains
+  `idleLiquidity`, debt, shares or health. Do not report a chain without a
+  green `verify-poc`.
 
 ARCHETYPE: {archetype}
 
@@ -1487,3 +1498,14 @@ def run_hypothesis_loop(
         json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
     )
     return payload
+
+
+def build_exploit_chain_candidates(
+    surface: dict[str, Any] | None,
+    findings: Iterable[dict[str, Any]] | None = None,
+    hypotheses: Iterable[Any] | None = None,
+    leads: Iterable[dict[str, Any]] | None = None,
+) -> tuple[list[ChainCandidate], list[Primitive]]:
+    """Stage 22 integration point for the deterministic chain engine."""
+    primitives = extract_primitives(surface, findings, hypotheses, leads)
+    return build_chain_candidates(surface, findings, hypotheses, leads), primitives

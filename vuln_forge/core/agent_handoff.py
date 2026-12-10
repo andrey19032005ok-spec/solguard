@@ -46,7 +46,9 @@ def _render_slices_markdown(
         "1. Before forming hypotheses, read the project `README.md` and protocol specification; "
         "record the stated invariants, including rounding direction.",
         "2. Work from one target contract at a time (no more than 1-2 contracts per context); "
-        "use these slices, `HOT_LEADS.md`, and MCP rather than loading `lib/` or whole test trees.",
+        "use these slices, `CHAIN_CANDIDATES.md`, `HOT_LEADS.md`, and MCP rather than loading "
+        "`lib/` or whole test trees. Treat `coupled_state_anomaly` as a priority lead, not a "
+        "static severity bump.",
         "3. Read the relevant KB cards and call MCP `solguard_attack_surface`, then "
         "`solguard_inspect_function` for each candidate function.",
         "4. Copy the template and replace only the marker:",
@@ -64,8 +66,16 @@ def _render_slices_markdown(
         "6. If compilation/test fails, repair from the `-vvvv` trace (max 3 attempts). "
         "Anything without a green verify/replay is `unverified_lead` and must not enter "
         "`CONFIRMED_POCS/`.",
-        "7. Run a second adversarial Sherlock/C4 self-calibration pass; move weak, documented, "
-        "privileged-role-only, or non-scalable dust cases to Low/QA.",
+        "7. Run a second adversarial Sherlock/C4 self-calibration pass. Apply the Scale-Break "
+        "Override (a material/forced/unbounded PoC beats a `leans_accepted` \"slightly\" claim) and "
+        "the Spec-Violation Override (a code/NatSpec contradiction with the written invariant stays "
+        "Medium even if gas is high). Escalation-Before-Downgrade Loop: before moving a working PoC "
+        "to Low/QA, run one targeted escalation: loop/ping-pong, LP `idleLiquidity` drain, and the "
+        "NatSpec-vs-spec contradiction.",
+        "",
+        "8. Guard-Bypass Feedback Loop: if a hypothesis is refuted by a `require(...)`, check "
+        "`CHAIN_CANDIDATES.md` for a Low primitive that can mutate a variable inside that guard; "
+        "re-open the chain instead of closing the lead.",
         "",
         "## Defensive DeFi review checklist",
         "",
@@ -156,6 +166,11 @@ def build_agent_handoff(
         HypothesisSpec,
         build_hypothesis_shell,
         slice_attack_surface,
+    )
+    from vuln_forge.core.chain_engine import (
+        build_chain_candidates,
+        extract_primitives,
+        render_chain_candidates,
     )
     from vuln_forge.core.invariant_engine import _select_contract, _normalize_surface
 
@@ -267,11 +282,24 @@ def build_agent_handoff(
         ),
         encoding="utf-8",
     )
+    chain_primitives = extract_primitives(report)
+    chain_candidates = build_chain_candidates(report)
+    (destination / "CHAIN_CANDIDATES.md").write_text(
+        render_chain_candidates(
+            chain_candidates,
+            chain_primitives,
+            project=str(root),
+            contract=target_contract,
+        ),
+        encoding="utf-8",
+    )
 
     handoff = {
         "dir": str(destination),
         "slices_md": str(destination / "SLICES.md"),
         "slices_json": str(destination / "slices.json"),
+        "chain_candidates_md": str(destination / "CHAIN_CANDIDATES.md"),
+        "chain_candidates": [item.to_dict() for item in chain_candidates],
         "template": str(template_path),
         "template_written": template_written,
         "contract": target_contract,
