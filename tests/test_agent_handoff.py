@@ -112,9 +112,15 @@ def test_agent_handoff_writes_slices_and_compilable_super_setup(tmp_path: Path) 
         "SLICES.md",
         "slices.json",
         "CHAIN_CANDIDATES.md",
+        "PAST_LESSONS.md",
         "CenturionHypothesis_template.t.sol",
     ):
         assert (project / "centurion_output" / "agent_handoff" / name).is_file()
+    past_lessons = (
+        project / "centurion_output" / "agent_handoff" / "PAST_LESSONS.md"
+    ).read_text(encoding="utf-8")
+    assert "# Past Lessons" in past_lessons
+    assert "No matching past lessons yet" in past_lessons or "[HISTORY:" in past_lessons
     template = Path(handoff["template"]).read_text(encoding="utf-8")
     assert "super.setUp()" in template
     assert "// __CENTURION_AI_TODO__" in template

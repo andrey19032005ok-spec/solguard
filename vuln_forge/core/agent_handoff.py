@@ -44,9 +44,11 @@ def _render_slices_markdown(
         "## Zero-API cycle",
         "",
         "1. Before forming hypotheses, read the project `README.md` and protocol specification; "
-        "record the stated invariants, including rounding direction.",
+        "record the stated invariants, including rounding direction. Then read "
+        "`PAST_LESSONS.md` and treat every `MISSED`/`OVER_DOWNGRADED` audit rule as a "
+        "mandatory check before closing or downgrading a candidate.",
         "2. Work from one target contract at a time (no more than 1-2 contracts per context); "
-        "use these slices, `CHAIN_CANDIDATES.md`, `HOT_LEADS.md`, and MCP rather than loading "
+        "use these slices, `CHAIN_CANDIDATES.md`, `PAST_LESSONS.md`, `HOT_LEADS.md`, and MCP rather than loading "
         "`lib/` or whole test trees. Treat `coupled_state_anomaly` as a priority lead, not a "
         "static severity bump.",
         "3. Read the relevant KB cards and call MCP `solguard_attack_surface`, then "
@@ -174,8 +176,25 @@ def build_agent_handoff(
     )
     from vuln_forge.core.invariant_engine import _select_contract, _normalize_surface
 
+    from vuln_forge.core.hypothesis_engine import build_past_lessons_brief
+
     root = Path(project_root).resolve()
     report = _normalize_surface(surface)
+    destination = (
+        Path(out_dir).resolve()
+        if out_dir
+        else root / "centurion_output" / "agent_handoff"
+    )
+    destination.mkdir(parents=True, exist_ok=True)
+    try:
+        past_lessons = build_past_lessons_brief(
+            root,
+            report,
+            classification,
+            out_dir=destination,
+        )
+    except Exception as error:  # noqa: BLE001 - history must never break an audit
+        past_lessons = {"status": "error", "reason": str(error)}
     target = _select_contract(report, contract)
     if target is None:
         return {
@@ -184,6 +203,7 @@ def build_agent_handoff(
             "reason": "no attack-surface contract",
             "slices": [],
             "hypotheses": [],
+            "past_lessons": past_lessons,
         }
     slices = slice_attack_surface(
         report,
@@ -201,14 +221,8 @@ def build_agent_handoff(
             "reason": "no attack-surface slices",
             "slices": [],
             "hypotheses": [],
+            "past_lessons": past_lessons,
         }
-
-    destination = (
-        Path(out_dir).resolve()
-        if out_dir
-        else root / "centurion_output" / "agent_handoff"
-    )
-    destination.mkdir(parents=True, exist_ok=True)
     first = slices[0]
     target_contract = str(target.get("name") or first.contract)
     target_file = str(target.get("file") or "")
@@ -300,6 +314,9 @@ def build_agent_handoff(
         "slices_json": str(destination / "slices.json"),
         "chain_candidates_md": str(destination / "CHAIN_CANDIDATES.md"),
         "chain_candidates": [item.to_dict() for item in chain_candidates],
+        "past_lessons_md": past_lessons.get("path")
+        or str(destination / "PAST_LESSONS.md"),
+        "past_lessons": past_lessons,
         "template": str(template_path),
         "template_written": template_written,
         "contract": target_contract,

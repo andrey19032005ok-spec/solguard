@@ -168,6 +168,52 @@ def main(argv: list[str] | None = None) -> int:
     kb.add_argument("--semantic", action="store_true")
     kb.add_argument("--json", action="store_true")
 
+    record = sub.add_parser(
+        "record-contest",
+        help="parse centurion_output and upsert a contest ledger draft",
+    )
+    record.add_argument("project_dir", nargs="?", default=".")
+    record.add_argument("--name", required=True, help="contest / protocol name")
+    record.add_argument(
+        "--platform",
+        choices=["sherlock", "c4", "cantina"],
+        default="sherlock",
+    )
+    record.add_argument("--types", default="", help="comma-separated protocol types")
+    record.add_argument("--json", action="store_true")
+
+    postmortem = sub.add_parser(
+        "postmortem",
+        help="add contest lesson cards and recompute ledger counters",
+    )
+    postmortem.add_argument("--contest", default="")
+    postmortem.add_argument(
+        "--outcome",
+        choices=["HIT", "MISSED", "OVER_DOWNGRADED", "DISMISSED"],
+        default="",
+    )
+    postmortem.add_argument(
+        "--severity",
+        choices=["Critical", "High", "Medium", "Low", "Info"],
+        default="Medium",
+    )
+    postmortem.add_argument("--signals", default="", help="comma-separated code signals")
+    postmortem.add_argument("--mechanic", default="")
+    postmortem.add_argument("--why-failed", default="")
+    postmortem.add_argument("--rule", default="")
+    postmortem.add_argument("--id", default="", help="stable lesson id (optional)")
+    postmortem.add_argument("--platform", default="")
+    postmortem.add_argument("--types", default="", help="comma-separated protocol types")
+    postmortem.add_argument(
+        "--from-json",
+        default=None,
+        help="batch file containing one lesson object or an array of lessons",
+    )
+    postmortem.add_argument("--json", action="store_true")
+
+    ledger = sub.add_parser("ledger-stats", help="show contest recall and lesson counters")
+    ledger.add_argument("--json", action="store_true")
+
     args = parser.parse_args(argv)
     if args.command == "classify":
         result = classify_vertical(args.path)
@@ -340,7 +386,82 @@ def main(argv: list[str] | None = None) -> int:
         if args.stdin:
             return kb_main(["--stdin"])
         return kb_main([json.dumps({"query": args.query, "vertical": args.vertical, "top_k": args.top_k, "semantic": args.semantic})])
+    if args.command == "record-contest":
+        from vuln_forge.core.contest_ledger import record_contest
+
+        try:
+            result = record_contest(
+                args.project_dir,
+                args.name,
+                args.platform,
+                args.types,
+            )
+        except (OSError, ValueError) as error:
+            print(f"record-contest: {error}", file=sys.stderr)
+            return 2
+        _print(result if args.json else _format_record_contest(result), args.json)
+        return 0
+    if args.command == "postmortem":
+        from vuln_forge.core.contest_ledger import postmortem
+
+        try:
+            result = postmortem(
+                contest=args.contest,
+                outcome=args.outcome,
+                severity=args.severity,
+                signals=args.signals,
+                mechanic=args.mechanic,
+                why_failed=args.why_failed,
+                rule=args.rule,
+                lesson_id=args.id,
+                platform=args.platform,
+                protocol_types=args.types,
+                from_json=args.from_json,
+            )
+        except (OSError, ValueError, json.JSONDecodeError) as error:
+            print(f"postmortem: {error}", file=sys.stderr)
+            return 2
+        _print(result if args.json else _format_postmortem(result), args.json)
+        return 0
+    if args.command == "ledger-stats":
+        from vuln_forge.core.contest_ledger import render_ledger_stats
+
+        result = render_ledger_stats()
+        _print(result if args.json else result["text"], args.json)
+        return 0
     return 2
+
+
+def _format_record_contest(result: dict) -> str:
+    record = result["record"]
+    return "\n".join(
+        [
+            f"contest: {record['contest']} ({record['platform']}, {record['date']})",
+            f"types: {', '.join(record.get('protocol_types') or []) or '-'}",
+            f"hits: {record.get('hits', 0)}",
+            f"missed: {record.get('missed', 0)}",
+            f"over_downgraded: {record.get('over_downgraded', 0)}",
+            f"dismissed: {record.get('dismissed', 0)}",
+            f"confirmed_pocs: {result['confirmed_pocs']}",
+            f"submissions: {result['submissions']}",
+            f"ledger: {result['path']}",
+        ]
+    )
+
+
+def _format_postmortem(result: dict) -> str:
+    lines = [
+        f"lessons: {result['created']} created, {result['updated']} updated",
+        f"ledger: {result['lessons_path']}",
+    ]
+    for record in result.get("contests", []):
+        lines.append(
+            f"contest {record['contest']}: hits={record['hits']} "
+            f"missed={record['missed']} "
+            f"over_downgraded={record['over_downgraded']} "
+            f"dismissed={record['dismissed']}"
+        )
+    return "\n".join(lines)
 
 
 def _format_report(report: dict) -> str:

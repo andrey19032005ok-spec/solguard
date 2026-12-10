@@ -1509,3 +1509,39 @@ def build_exploit_chain_candidates(
     """Stage 22 integration point for the deterministic chain engine."""
     primitives = extract_primitives(surface, findings, hypotheses, leads)
     return build_chain_candidates(surface, findings, hypotheses, leads), primitives
+
+
+def build_past_lessons_brief(
+    project_root: str | Path,
+    surface: dict[str, Any] | None,
+    classification: dict[str, Any] | None = None,
+    *,
+    out_dir: str | Path | None = None,
+    top_n: int = 10,
+) -> dict[str, Any]:
+    """Stage 23: write ``PAST_LESSONS.md`` for the current audit scope.
+
+    Protocol-type and in-scope function/variable names are matched against the
+    local ``kb/history/lessons.jsonl`` ledger.  A missing or empty ledger is not
+    an error: the handoff receives a valid file with ``No matching past lessons
+    yet`` so the agent always has a stable filename to read.
+    """
+    from vuln_forge.core.contest_ledger import (
+        collect_scope_signals,
+        write_past_lessons_brief,
+    )
+
+    root = Path(project_root).resolve()
+    report = _normalize_surface(surface)
+    protocol_types, code_signals = collect_scope_signals(report, classification)
+    destination = (
+        Path(out_dir).resolve()
+        if out_dir
+        else root / "centurion_output" / "agent_handoff"
+    )
+    return write_past_lessons_brief(
+        destination,
+        protocol_types,
+        code_signals,
+        top_n=top_n,
+    )
