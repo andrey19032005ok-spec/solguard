@@ -68,6 +68,10 @@ fn init_opencode_merges_existing_config() {
         "solguard_attack_surface",
         "solguard_inspect_function",
         "CHAIN_CANDIDATES.md",
+        "PAST_LESSONS.md",
+        "record-contest",
+        "postmortem",
+        "ledger-stats",
         "coupled_state_anomaly",
         "Escalation-Before-Downgrade",
         "Guard-Bypass",
@@ -93,6 +97,9 @@ fn init_opencode_merges_existing_config() {
     assert!(audit.contains("CenturionHypothesis_template.t.sol"));
     assert!(audit.contains("second adversarial Sherlock/C4"));
     assert!(audit.contains("unverified_lead"));
+    assert!(audit.contains("PAST_LESSONS.md"));
+    assert!(audit.contains("record-contest"));
+    assert!(audit.contains("postmortem"));
     let poc = fs::read_to_string(project.join(".opencode/commands/poc.md")).expect("poc command");
     assert!(poc.contains("verify-poc"));
     assert!(poc.contains("unverified_lead"));
@@ -169,6 +176,10 @@ fn init_antigravity_writes_mcp_rules_and_workflow() {
         "eager parent/fallback",
         "zero-price",
         "CHAIN_CANDIDATES.md",
+        "PAST_LESSONS.md",
+        "record-contest",
+        "postmortem",
+        "ledger-stats",
         "coupled_state_anomaly",
         "Escalation-Before-Downgrade",
         "Guard-Bypass",
@@ -194,7 +205,11 @@ fn init_antigravity_writes_mcp_rules_and_workflow() {
     for expected in [
         "README.md",
         "rounding rules",
+        "agent_handoff/PAST_LESSONS.md",
         "agent_handoff/SLICES.md",
+        "record-contest",
+        "postmortem",
+        "ledger-stats",
         "1-2 contracts",
         "fixed-time IRM/sync",
         "_seizeCollateral",

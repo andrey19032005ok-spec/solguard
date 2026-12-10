@@ -984,6 +984,251 @@ fn run_kb_bridge(repo: &Path, payload: &Value) -> Result<Value> {
     Ok(value)
 }
 
+/// Stage 23: resolve the user's living history ledger.
+///
+/// Priority: `SOLGUARD_HISTORY_DIR` -> `%USERPROFILE%/.solguard/history_dir.txt`
+/// -> `./kb/history/lessons.jsonl` -> repository fallback.
+fn history_lessons_path() -> Option<PathBuf> {
+    fn as_lessons_file(path: PathBuf) -> PathBuf {
+        match path.extension().and_then(|ext| ext.to_str()) {
+            Some(ext) if ext.eq_ignore_ascii_case("jsonl") => path,
+            _ => path.join("lessons.jsonl"),
+        }
+    }
+    if let Ok(value) = std::env::var("SOLGUARD_HISTORY_DIR") {
+        let file = as_lessons_file(PathBuf::from(value));
+        if file.is_file() {
+            return Some(file);
+        }
+    }
+    for variable in ["USERPROFILE", "HOME"] {
+        let Ok(home) = std::env::var(variable) else {
+            continue;
+        };
+        let pointer = Path::new(&home).join(".solguard").join("history_dir.txt");
+        let Ok(text) = std::fs::read_to_string(&pointer) else {
+            continue;
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let file = as_lessons_file(PathBuf::from(trimmed));
+        if file.is_file() {
+            return Some(file);
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        let file = cwd.join("kb").join("history").join("lessons.jsonl");
+        if file.is_file() {
+            return Some(file);
+        }
+    }
+    if let Some(repo) = centurion_repo_root() {
+        let file = repo.join("kb").join("history").join("lessons.jsonl");
+        if file.is_file() {
+            return Some(file);
+        }
+    }
+    None
+}
+
+fn history_priority(outcome: &str) -> u8 {
+    match outcome.to_ascii_uppercase().as_str() {
+        "MISSED" => 0,
+        "OVER_DOWNGRADED" => 1,
+        "HIT" => 2,
+        "DISMISSED" => 3,
+        _ => 4,
+    }
+}
+
+fn history_vertical_allowed(card: &Value, vertical: &str) -> bool {
+    let needle = vertical.to_ascii_lowercase();
+    let tokens: &[&str] = match needle.as_str() {
+        "erc4626_lending_stablecoin" | "lending" => {
+            &["lending", "erc4626", "stablecoin", "multi_irm", "irm"]
+        }
+        "uniswap_v4_hook" | "hook" => &["hook", "uniswap", "dex"],
+        "intent_erc7683" | "intent" => &["intent", "7683", "settlement"],
+        "lrt_staking_dao" | "staking" => &["staking", "lrt", "dao"],
+        "perp_dex" | "perp" => &["perp", "derivative", "dex"],
+        "rwa" => &["rwa", "real world", "tokenized"],
+        "bridge" => &["bridge", "crosschain"],
+        "weird" => &["erc20", "weird", "token"],
+        "edge" => &["erc20", "edge", "token"],
+        _ => &[],
+    };
+    let Some(types) = card.get("protocol_types").and_then(Value::as_array) else {
+        return false;
+    };
+    let values = types
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_ascii_lowercase)
+        .collect::<Vec<_>>();
+    if tokens.is_empty() {
+        values
+            .iter()
+            .any(|value| value.contains(&needle) || needle.contains(value.as_str()))
+    } else {
+        values
+            .iter()
+            .any(|value| tokens.iter().any(|token| value.contains(token)))
+    }
+}
+
+fn history_haystack(card: &Value) -> String {
+    let mut parts = Vec::new();
+    for key in [
+        "id",
+        "contest",
+        "platform",
+        "outcome",
+        "final_severity",
+        "mechanic",
+        "why_failed",
+        "check_rule",
+    ] {
+        if let Some(text) = card.get(key).and_then(Value::as_str) {
+            parts.push(text.to_owned());
+        }
+    }
+    for key in ["protocol_types", "code_signals"] {
+        if let Some(items) = card.get(key).and_then(Value::as_array) {
+            parts.extend(items.iter().filter_map(Value::as_str).map(str::to_owned));
+        }
+    }
+    parts.join(" ").to_ascii_lowercase()
+}
+
+fn history_match_score(card: &Value, terms: &[String]) -> usize {
+    let haystack = history_haystack(card);
+    terms
+        .iter()
+        .filter_map(|term| {
+            let hits = haystack.matches(term.as_str()).count();
+            if hits == 0 {
+                None
+            } else {
+                Some(hits.min(4) * if term.len() >= 4 { 2 } else { 1 })
+            }
+        })
+        .sum()
+}
+
+fn history_cards_from_content(
+    content: &str,
+    query: &str,
+    vertical: Option<&str>,
+    top_k: usize,
+    source: &str,
+) -> Vec<Value> {
+    let terms = query
+        .split_whitespace()
+        .map(|term| term.to_ascii_lowercase())
+        .filter(|term| !term.is_empty())
+        .collect::<Vec<_>>();
+    let mut scored = Vec::new();
+    for line in content.lines().filter(|line| !line.trim().is_empty()) {
+        let Ok(card) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if let Some(vertical) = vertical {
+            if !history_vertical_allowed(&card, vertical) {
+                continue;
+            }
+        }
+        let score = if terms.is_empty() {
+            1
+        } else {
+            history_match_score(&card, &terms)
+        };
+        if !terms.is_empty() && score == 0 {
+            continue;
+        }
+        let outcome = card
+            .get("outcome")
+            .and_then(Value::as_str)
+            .unwrap_or("UNKNOWN")
+            .to_ascii_uppercase();
+        let tag = format!("[HISTORY:{outcome}]");
+        let id = card.get("id").and_then(Value::as_str).unwrap_or("");
+        let contest = card.get("contest").and_then(Value::as_str).unwrap_or("");
+        let title = format!("{tag} {contest} — {id}");
+        let vertical = card
+            .get("protocol_types")
+            .and_then(Value::as_array)
+            .and_then(|items| items.first())
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let payload = json!({
+            "id": id,
+            "title": title,
+            "tag": tag,
+            "category": format!("History / {outcome}"),
+            "vertical": vertical,
+            "severity": card.get("final_severity").cloned().unwrap_or(Value::Null),
+            "summary": card.get("mechanic").cloned().unwrap_or(Value::Null),
+            "root_cause": card.get("why_failed").cloned().unwrap_or(Value::Null),
+            "antipattern": Value::Null,
+            "detection": card.get("check_rule").cloned().unwrap_or(Value::Null),
+            "mapping": {
+                "immunefi": Value::Null,
+                "c4": Value::Null,
+                "sherlock": Value::Null
+            },
+            "code_signals": card.get("code_signals").cloned().unwrap_or(json!([])),
+            "history_outcome": outcome,
+            "source": "history",
+            "score": score,
+            "path": source
+        });
+        scored.push((history_priority(&outcome), score, id.to_owned(), payload));
+    }
+    scored.sort_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| right.1.cmp(&left.1))
+            .then_with(|| left.2.cmp(&right.2))
+    });
+    scored
+        .into_iter()
+        .take(top_k.max(1))
+        .map(|(_, _, _, card)| card)
+        .collect()
+}
+
+fn merge_history_cards(value: &mut Value, query: &str, vertical: Option<&str>, top_k: usize) {
+    let Some(path) = history_lessons_path() else {
+        value["history"] = json!({ "available": false, "count": 0 });
+        return;
+    };
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        value["history"] = json!({ "available": false, "count": 0 });
+        return;
+    };
+    let source = path.display().to_string();
+    let history = history_cards_from_content(&content, query, vertical, top_k, &source);
+    let history_count = history.len();
+    let builtin = value
+        .get("cards")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let mut merged = history;
+    merged.extend(builtin);
+    merged.truncate(top_k.max(history_count));
+    let count = merged.len();
+    value["cards"] = Value::Array(merged);
+    value["count"] = json!(count);
+    value["history"] = json!({
+        "available": true,
+        "path": source,
+        "count": history_count
+    });
+}
+
 fn vertical_category(value: &str) -> Option<&'static str> {
     match value.to_ascii_lowercase().as_str() {
         "uniswap_v4_hook" | "hook" => Some("Spot DEX"),
@@ -1111,19 +1356,25 @@ fn tool_query_kb(args: &Value) -> Result<Value> {
     });
     if let Some(repo) = centurion_repo_root() {
         match run_kb_bridge(&repo, &payload) {
-            Ok(value) => return Ok(value),
+            Ok(mut value) => {
+                merge_history_cards(&mut value, query, vertical, top_k);
+                return Ok(value);
+            }
             Err(error) => {
                 if triage.is_some() {
                     return Err(error);
                 }
                 let mut fallback = fallback_query_kb(&repo, query, vertical, top_k, None)?;
                 fallback["bridge_error"] = Value::String(format!("{error:#}"));
+                merge_history_cards(&mut fallback, query, vertical, top_k);
                 return Ok(fallback);
             }
         }
     }
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    fallback_query_kb(&manifest, query, vertical, top_k, triage.as_ref())
+    let mut fallback = fallback_query_kb(&manifest, query, vertical, top_k, triage.as_ref())?;
+    merge_history_cards(&mut fallback, query, vertical, top_k);
+    Ok(fallback)
 }
 
 fn contract_by_name<'a>(index: &'a WorkspaceIndex, name: &str) -> Option<&'a IndexedContract> {
@@ -1818,7 +2069,7 @@ All 28 rules with severity and a safe fix pattern. Use `solguard_inspect_functio
 
 #[cfg(test)]
 mod tests {
-    use super::{linearize, taint_mask_names};
+    use super::{history_cards_from_content, linearize, taint_mask_names};
     use crate::sema::{ContractKind, IndexedContract, WorkspaceIndex};
     use crate::taint::{TAINT_CALLDATA, TAINT_VALUE};
     use solang_parser::pt::Loc;
@@ -1864,5 +2115,41 @@ mod tests {
         assert_eq!(super::RULES_CATALOG.matches("## SOL-").count(), 28);
         assert!(super::RULES_CATALOG.contains("## SOL-104"));
         assert!(super::RULES_CATALOG.contains("## SOL-143"));
+    }
+
+    #[test]
+    fn history_cards_are_tagged_and_ranked_before_generic_cards() {
+        let content = [
+            r#"{"id":"hit-1","contest":"Onlend","protocol_types":["lending"],"outcome":"HIT","final_severity":"High","code_signals":["syncAccount"],"mechanic":"m","why_failed":"w","check_rule":"r"}"#,
+            r#"{"id":"irm-1","contest":"Onlend","protocol_types":["lending","multi_irm"],"outcome":"OVER_DOWNGRADED","final_severity":"High","code_signals":["syncAccount","IRM"],"mechanic":"loop","why_failed":"single-step","check_rule":"ping-pong syncAccount"}"#,
+        ]
+        .join("\n");
+        let cards = history_cards_from_content(&content, "syncAccount IRM", None, 5, "test");
+        assert_eq!(cards.len(), 2);
+        assert_eq!(cards[0]["history_outcome"], "OVER_DOWNGRADED");
+        assert_eq!(cards[0]["tag"], "[HISTORY:OVER_DOWNGRADED]");
+        assert!(cards[0]["title"]
+            .as_str()
+            .unwrap()
+            .contains("[HISTORY:OVER_DOWNGRADED]"));
+        assert_eq!(cards[1]["tag"], "[HISTORY:HIT]");
+    }
+
+    #[test]
+    fn history_cards_respect_vertical_filter() {
+        let content = [
+            r#"{"id":"lend-1","contest":"Onlend","protocol_types":["lending"],"outcome":"HIT","final_severity":"High","code_signals":["syncAccount"]}"#,
+            r#"{"id":"hook-1","contest":"Hook","protocol_types":["uniswap_v4_hook"],"outcome":"HIT","final_severity":"High","code_signals":["syncAccount"]}"#,
+        ]
+        .join("\n");
+        let cards = history_cards_from_content(
+            &content,
+            "syncAccount",
+            Some("erc4626_lending_stablecoin"),
+            5,
+            "test",
+        );
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0]["id"], "lend-1");
     }
 }
