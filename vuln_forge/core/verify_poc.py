@@ -21,6 +21,7 @@ from vuln_forge.core.judge_calibration import (
     parse_impact,
     render_submission_report,
 )
+from vuln_forge.core.reality_gate import classify_novelty, scan_spec_risks
 from vuln_forge.core.test_harvester import _mask_non_code
 
 TEST_FUNCTION = re.compile(
@@ -251,6 +252,17 @@ def verify_poc(
             "poc": str(source_path),
         }
 
+    # Pre-Submit Reality Gate (Stage 25): scan local specs before spending a
+    # forge run.  Explicit "known issue"/"out of scope" rules block export until
+    # a human overrides them.
+    spec = scan_spec_risks(
+        root,
+        source,
+        extra_symbols=[contract, test_name],
+    )
+    spec_warnings = spec.get("warnings") or []
+    needs_manual_override = bool(spec.get("needs_manual_override"))
+
     test_dir = root / "test" / "centurion"
     test_dir.mkdir(parents=True, exist_ok=True)
     temporary = None
@@ -321,6 +333,18 @@ def verify_poc(
         dos=attack_class == "dos",
         verified=status == "passed",
     )
+    novelty = classify_novelty(
+        source,
+        trace,
+        attack_class=attack_class,
+        judge=judge,
+    )
+    reality = {
+        "spec_risk_warnings": spec_warnings,
+        "needs_manual_override": needs_manual_override,
+        "novelty_tier": novelty["tier"],
+        "novelty": novelty,
+    }
     if status != "passed":
         return {
             "status": "refuted" if status == "failed" else status,
@@ -333,6 +357,7 @@ def verify_poc(
             "poc": str(source_path),
             "trace": trace,
             "judge": judge,
+            **reality,
         }
     if not judge.get("valid"):
         return {
@@ -342,6 +367,53 @@ def verify_poc(
             "poc": str(source_path),
             "trace": trace,
             "judge": judge,
+            **reality,
+        }
+    if needs_manual_override:
+        gate_slug = re.sub(
+            r"[^A-Za-z0-9_.-]+", "_", f"{contract}_{test_name}"
+        ).strip("_") or "CenturionRealityGate"
+        gate_dir = root / "centurion_output" / "REALITY_GATE" / gate_slug
+        gate_dir.mkdir(parents=True, exist_ok=True)
+        (gate_dir / "CenturionAttack.t.sol").write_text(source, encoding="utf-8")
+        (gate_dir / "verification.json").write_text(
+            json.dumps(
+                {
+                    "status": "needs_manual_override",
+                    "poc": str(source_path),
+                    "trace": trace,
+                    "judge": judge,
+                    "spec_risk_warnings": spec_warnings,
+                    "needs_manual_override": True,
+                    "novelty_tier": novelty["tier"],
+                    "novelty": novelty,
+                },
+                indent=2,
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+        return {
+            "status": "needs_manual_override",
+            "reason": (
+                "PoC passed forge and the anti-fake gate, but local specs mark the "
+                "target as a known issue or out of scope; a human must override before export"
+            ),
+            "status_warning": "spec_risk: " + "; ".join(
+                f"{item['marker']} in {item['doc']}:{item['line']}"
+                for item in spec_warnings
+                if item.get("severity") == "blocking"
+            ),
+            "anti_fake": [],
+            "poc": str(source_path),
+            "trace": trace,
+            "judge": judge,
+            "artifacts": {
+                "dir": str(gate_dir),
+                "poc": str(gate_dir / "CenturionAttack.t.sol"),
+                "verification": str(gate_dir / "verification.json"),
+            },
+            **reality,
         }
 
     destination = (
@@ -354,12 +426,19 @@ def verify_poc(
     artifact_dir.mkdir(parents=True, exist_ok=True)
     (artifact_dir / "CenturionAttack.t.sol").write_text(source, encoding="utf-8")
     impact = parse_impact(trace, source)
+    spec_note = ""
+    if spec_warnings:
+        spec_note = " Spec risk warnings: " + "; ".join(
+            f"{item['marker']} ({Path(item['doc']).name}:{item['line']})"
+            for item in spec_warnings
+        )
     report = render_submission_report(
         title=str(poc["title"]),
         severity=str(judge.get("calibrated_severity") or "high"),
         summary=(
             f"Standalone PoC verified by `verify-poc` with a real Foundry run. "
-            f"Attack class: {attack_class or 'unspecified'}."
+            f"Attack class: {attack_class or 'unspecified'}. "
+            f"Novelty tier: {novelty['tier']}." + spec_note
         ),
         root_cause=(
             f"- **Contract:** `{contract}`\n"
@@ -390,6 +469,10 @@ def verify_poc(
                 "trace": trace,
                 "judge": judge,
                 "impact": impact,
+                "spec_risk_warnings": spec_warnings,
+                "needs_manual_override": needs_manual_override,
+                "novelty_tier": novelty["tier"],
+                "novelty": novelty,
             },
             indent=2,
             ensure_ascii=False,
@@ -399,6 +482,14 @@ def verify_poc(
     return {
         "status": "confirmed",
         "reason": "PoC passed the anti-fake filter, real Forge run and judge calibration",
+        "status_warning": (
+            "spec_risk: " + "; ".join(
+                f"{item['marker']} in {item['doc']}:{item['line']}"
+                for item in spec_warnings
+            )
+            if spec_warnings
+            else ""
+        ),
         "anti_fake": [],
         "poc": str(source_path),
         "trace": trace,
@@ -409,4 +500,5 @@ def verify_poc(
             "report": str(artifact_dir / "EXPORTED_REPORT.md"),
             "verification": str(artifact_dir / "verification.json"),
         },
+        **reality,
     }

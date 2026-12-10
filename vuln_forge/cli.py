@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 
 from vuln_forge.core.invariant_gen import generate_invariant_suite
 from vuln_forge.core.low_level_scanner import scan_low_level_traps
@@ -94,6 +95,11 @@ def main(argv: list[str] | None = None) -> int:
         help="fail unless git HEAD matches this full hash or prefix",
     )
     audit.add_argument("--no-execute", action="store_true")
+    audit.add_argument(
+        "--force-shards",
+        action="store_true",
+        help="always write MODULE_SHARDS.md even below the 7,000-line threshold",
+    )
     audit.add_argument("--json", action="store_true")
 
     diff_audit = sub.add_parser("diff-audit", help="audit only changed Solidity in a git diff")
@@ -284,6 +290,7 @@ def main(argv: list[str] | None = None) -> int:
                 judge_platform=args.judge_platform,
                 scope_file=args.scope_file,
                 expected_commit=args.expected_commit,
+                force_shards=args.force_shards,
             )
         _print(result if args.json else _format_audit(result), args.json)
         return 0 if result["status"] in {"confirmed", "static_only", "inconclusive"} else 1
@@ -533,12 +540,37 @@ def _format_verify_poc(result: dict) -> str:
     lines = [f"verify-poc: {result.get('status')}", f"poc: {result.get('poc', '')}"]
     if result.get("reason"):
         lines.append(f"reason: {result['reason']}")
+    if result.get("status_warning"):
+        lines.append(f"warning: {result['status_warning']}")
     judge = result.get("judge") or {}
     if judge:
         lines.append(
             f"judge: valid={judge.get('valid')} "
-            f"severity={judge.get('calibrated_severity')}"
+            f"severity={judge.get('calibrated_severity')} "
+            f"platform={judge.get('platform')}"
         )
+        matrix = judge.get("platform_matrix") or {}
+        if matrix.get("rules"):
+            lines.append(f"platform matrix: {', '.join(matrix['rules'])}")
+    novelty = result.get("novelty") or {}
+    if result.get("novelty_tier") or novelty:
+        lines.append(
+            f"novelty: {result.get('novelty_tier') or novelty.get('tier')} "
+            f"(confidence {novelty.get('confidence')})"
+        )
+        for item in novelty.get("rationale") or []:
+            lines.append(f"  - {item}")
+    warnings = result.get("spec_risk_warnings") or []
+    if warnings:
+        lines.append(f"spec risk warnings: {len(warnings)}")
+        for item in warnings:
+            lines.append(
+                f"  - [{item.get('severity')}] {item.get('marker')} "
+                f"({Path(item.get('doc', '')).name}:{item.get('line')}) "
+                f"symbols={', '.join(item.get('symbols') or [])}"
+            )
+    if result.get("needs_manual_override"):
+        lines.append("needs_manual_override: true (known issue / out of scope in local specs)")
     artifacts = result.get("artifacts") or {}
     if artifacts:
         lines.append(f"poc artifact: {artifacts.get('poc')}")

@@ -1517,7 +1517,7 @@ def build_past_lessons_brief(
     classification: dict[str, Any] | None = None,
     *,
     out_dir: str | Path | None = None,
-    top_n: int = 10,
+    top_n: int = 8,
 ) -> dict[str, Any]:
     """Stage 23: write ``PAST_LESSONS.md`` for the current audit scope.
 

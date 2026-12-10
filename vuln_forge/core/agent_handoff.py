@@ -5,6 +5,11 @@ calling an HTTP model it writes a deterministic task pack for the OpenCode /
 Gemini agent:
 
 * ``SLICES.md`` and ``slices.json`` - prioritised source-backed slices;
+* ``CHAIN_CANDIDATES.md`` - Stage 22 chains plus Stage 25 ASYNC_FREE_OPTION
+  and ASYMMETRIC_ACCOUNTING detectors;
+* ``STATE_BRIDGES.md`` - cross-contract/cross-role writer->reader seams;
+* ``MODULE_SHARDS.md`` - 2-4 module audit plan for large in-scope repos;
+* ``PAST_LESSONS.md`` - sharp Top-8 lessons plus up to two DISMISSED warnings;
 * ``CenturionHypothesis_template.t.sol`` - a compilable Foundry shell;
 * ``handoff.json`` - machine-readable paths and metadata.
 
@@ -15,10 +20,23 @@ runs the real anti-fake filter, Foundry and the judge calibration gate.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 from vuln_forge.core.ai_filler import MARKER
+from vuln_forge.core.financial_gravity import (
+    build_module_shards,
+    render_gravity_section,
+    render_module_shards,
+    score_entry_points,
+)
+from vuln_forge.core.state_bridges import build_state_bridges, render_state_bridges
+from vuln_forge.core.structural_detectors import (
+    detect_asymmetric_accounting,
+    detect_async_free_options,
+    render_structural_sections,
+)
 from vuln_forge.core.test_harvester import discover_fixtures, match_fixture
 
 
@@ -115,6 +133,7 @@ def _render_slices_markdown(
     knowledge: list[dict[str, Any]],
     template_name: str,
     review_patterns: tuple[tuple[str, str], ...],
+    gravity: list[dict[str, Any]] | None = None,
 ) -> str:
     lines = [
         "# Centurion Agent Handoff",
@@ -122,6 +141,7 @@ def _render_slices_markdown(
         f"- Project: `{project_root}`",
         f"- Target contract: `{contract or 'unknown'}`",
         f"- Template: `{template_name}`",
+        f"- Stage: 25 (financial gravity, state bridges, structural detectors, auto-sharding)",
         "",
         "## Zero-API cycle",
         "",
@@ -130,7 +150,8 @@ def _render_slices_markdown(
         "`PAST_LESSONS.md` and treat every `MISSED`/`OVER_DOWNGRADED` audit rule as a "
         "mandatory check before closing or downgrading a candidate.",
         "2. Work from one target contract at a time (no more than 1-2 contracts per context); "
-        "use these slices, `CHAIN_CANDIDATES.md`, `PAST_LESSONS.md`, `HOT_LEADS.md`, and MCP rather than loading "
+        "use these slices, `CHAIN_CANDIDATES.md`, `PAST_LESSONS.md`, `HOT_LEADS.md`, "
+        "`STATE_BRIDGES.md`, `MODULE_SHARDS.md` (when present), and MCP rather than loading "
         "`lib/` or whole test trees. Treat `coupled_state_anomaly` as a priority lead, not a "
         "static severity bump.",
         "3. Read the relevant KB cards and call MCP `solguard_attack_surface`, then "
@@ -161,12 +182,18 @@ def _render_slices_markdown(
         "`CHAIN_CANDIDATES.md` for a Low primitive that can mutate a variable inside that guard; "
         "re-open the chain instead of closing the lead.",
         "",
-        "## Defensive DeFi review checklist",
-        "",
-        "These are invariant/specification review prompts, not confirmed findings. Cite the "
-        "protocol rule and test result for any reported deviation.",
-        "",
     ]
+    if gravity:
+        lines.extend(render_gravity_section(gravity))
+    lines.extend(
+        [
+            "## Defensive DeFi review checklist",
+            "",
+            "These are invariant/specification review prompts, not confirmed findings. Cite the "
+            "protocol rule and test result for any reported deviation.",
+            "",
+        ]
+    )
     for title, description in review_patterns:
         lines.append(f"- **{title}:** {description}")
     lines.append("")
@@ -242,6 +269,7 @@ def build_agent_handoff(
     out_dir: str | Path | None = None,
     max_slices: int = 4,
     max_chars: int = 12_000,
+    force_shards: bool = False,
 ) -> dict[str, Any]:
     """Write the Zero-API handoff pack and return an auditable result."""
     # Local imports avoid a circular import with hypothesis_engine.
@@ -371,20 +399,44 @@ def build_agent_handoff(
             knowledge or [],
             template_name,
             DEFENSIVE_REVIEW_PATTERNS,
+            score_entry_points(report),
         ),
         encoding="utf-8",
     )
     chain_primitives = extract_primitives(report)
     chain_candidates = build_chain_candidates(report)
+    async_candidates = detect_async_free_options(report)
+    asymmetric_findings = detect_asymmetric_accounting(report, root)
     (destination / "CHAIN_CANDIDATES.md").write_text(
         render_chain_candidates(
             chain_candidates,
             chain_primitives,
             project=str(root),
             contract=target_contract,
+            structural_sections=render_structural_sections(
+                async_candidates, asymmetric_findings
+            ),
         ),
         encoding="utf-8",
     )
+    bridges = build_state_bridges(report)
+    (destination / "STATE_BRIDGES.md").write_text(
+        render_state_bridges(bridges, project=str(root)),
+        encoding="utf-8",
+    )
+    gravity_rank = score_entry_points(report)
+    shard_plan = build_module_shards(
+        report,
+        root,
+        ranked=gravity_rank,
+        force=force_shards or str(os.environ.get("CENTURION_FORCE_SHARDS", "")).strip().lower()
+        in {"1", "true", "yes", "on"},
+    )
+    if shard_plan is not None:
+        (destination / "MODULE_SHARDS.md").write_text(
+            render_module_shards(shard_plan, project=str(root)),
+            encoding="utf-8",
+        )
 
     handoff = {
         "dir": str(destination),
@@ -392,6 +444,15 @@ def build_agent_handoff(
         "slices_json": str(destination / "slices.json"),
         "chain_candidates_md": str(destination / "CHAIN_CANDIDATES.md"),
         "chain_candidates": [item.to_dict() for item in chain_candidates],
+        "async_free_options": async_candidates,
+        "asymmetric_accounting": asymmetric_findings,
+        "state_bridges_md": str(destination / "STATE_BRIDGES.md"),
+        "state_bridges": bridges,
+        "module_shards_md": (
+            str(destination / "MODULE_SHARDS.md") if shard_plan is not None else ""
+        ),
+        "module_shards": shard_plan,
+        "gravity_rank": gravity_rank[:80],
         "past_lessons_md": past_lessons.get("path")
         or str(destination / "PAST_LESSONS.md"),
         "past_lessons": past_lessons,

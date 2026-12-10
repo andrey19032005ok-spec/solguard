@@ -703,6 +703,8 @@ def _write_handoff(
     classification: dict[str, Any],
     knowledge: list[dict[str, Any]],
     out_dir: str | Path | None,
+    *,
+    force_shards: bool = False,
 ) -> dict[str, Any]:
     """Write the agent handoff independently of Step 4 / fuzzer outcomes."""
     from vuln_forge.core.agent_handoff import build_agent_handoff, write_fallback_handoff
@@ -719,6 +721,7 @@ def _write_handoff(
             classification,
             knowledge,
             out_dir=destination,
+            force_shards=force_shards,
         )
     except Exception as error:  # noqa: BLE001 - handoff must always exist
         return write_fallback_handoff(
@@ -752,6 +755,7 @@ def run_closed_loop_audit(
     judge_platform: str = "sherlock",
     scope_file: str | Path | None = None,
     expected_commit: str | None = None,
+    force_shards: bool = False,
 ) -> dict[str, Any]:
     root = Path(project_root)
     if not root.exists():
@@ -874,6 +878,7 @@ def run_closed_loop_audit(
             classification,
             knowledge,
             out_dir,
+            force_shards=force_shards,
         )
     steps[1]["handoff"] = handoff_result
 

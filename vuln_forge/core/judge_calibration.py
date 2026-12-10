@@ -64,6 +64,118 @@ ONCHAIN_ZERO_PRICE_PATTERNS = (
     re.compile(r"\bif\s*\(\s*answer\s*<=\s*0\s*\)\s*(?:\{\s*)?return\s+0\b", re.I),
 )
 DUST_WEI = 2
+PLATFORM_MATRIX_VERSION = "stage25.1"
+PLATFORM_ORDER = ["invalid", "low", "medium", "high", "critical"]
+
+
+def _cap(severity: str, maximum: str) -> str:
+    if severity not in PLATFORM_ORDER or maximum not in PLATFORM_ORDER:
+        return severity
+    return PLATFORM_ORDER[min(PLATFORM_ORDER.index(severity), PLATFORM_ORDER.index(maximum))]
+
+
+def platform_severity_matrix(
+    platform: str,
+    severity: str,
+    *,
+    dos: bool = False,
+    dos_duration_hours: float = 0.0,
+    admin_only: bool = False,
+    dust: bool = False,
+    victim_loss_usd: float | None = None,
+    tvl_usd: float | None = None,
+    profit_usd: float | None = None,
+    no_funds_at_risk: bool = False,
+    promise_only: bool = False,
+) -> dict[str, Any]:
+    """Apply the venue-specific severity matrix used by the Pre-Submit Gate.
+
+    Immunefi (per the Stage 25 rules):
+      * a temporary DoS lasting >= 24h is High;
+      * a temporary DoS lasting >= 1h is Medium;
+      * no loss of funds / promise-only impact is Low.
+
+    Sherlock:
+      * admin-only and dust without >1% and >$10 losses are Invalid/Low.
+    """
+    code = str(platform or "sherlock").strip().casefold()
+    original = severity
+    rules: list[str] = []
+    reasons: list[str] = []
+
+    if admin_only:
+        severity = _cap(severity, "low")
+        rules.append("admin_only_low")
+        reasons.append(
+            f"{code}: privileged/admin-only action without proven escalation is Low"
+        )
+
+    if code == "immunefi":
+        if dos and not admin_only:
+            if dos_duration_hours >= 24:
+                severity = _cap(_raise_to(severity, "high"), "high")
+                rules.append("immunefi_dos_24h_high")
+                reasons.append("immunefi: temporary DoS >= 24h -> High")
+            elif dos_duration_hours >= 1:
+                severity = "medium"
+                rules.append("immunefi_dos_1h_medium")
+                reasons.append("immunefi: temporary DoS >= 1h -> Medium")
+            else:
+                severity = _cap(severity, "low")
+                rules.append("immunefi_dos_short_low")
+                reasons.append(
+                    "immunefi: temporary DoS below 1h without material loss -> Low"
+                )
+        if (no_funds_at_risk or promise_only) and not (
+            dos and dos_duration_hours >= 24 and not admin_only
+        ):
+            severity = _cap(severity, "low")
+            rules.append("immunefi_no_funds_low")
+            reasons.append("immunefi: no loss of funds / promise-only impact -> Low")
+    elif code in {"sherlock", "c4", "cantina", "codehawks", "hats"}:
+        if dust and not admin_only:
+            pct = None
+            if victim_loss_usd is not None and tvl_usd and tvl_usd > 0:
+                pct = victim_loss_usd / tvl_usd * 100.0
+            trivial = (
+                pct is not None
+                and pct <= 1.0
+                and (victim_loss_usd or 0) <= 10
+            )
+            if code == "sherlock" and trivial:
+                severity = "invalid"
+                rules.append("sherlock_dust_under_1pct_under_10usd_invalid")
+                reasons.append(
+                    "sherlock: dust loss <= 1% and <= $10 without repeatability -> Invalid"
+                )
+            else:
+                severity = _cap(severity, "low")
+                rules.append(f"{code}_dust_low")
+                reasons.append(
+                    f"{code}: dust/bounded loss without material funds at risk -> Low"
+                )
+        if (
+            victim_loss_usd is not None
+            and tvl_usd
+            and tvl_usd > 0
+            and victim_loss_usd / tvl_usd * 100.0 <= 1.0
+            and victim_loss_usd <= 10
+        ):
+            severity = "low" if code != "sherlock" else "invalid"
+            rules.append(f"{code}_sub_1pct_sub_10usd")
+            reasons.append(
+                f"{code}: victim loss <= 1% of TVL and <= $10 -> Invalid/Low"
+            )
+
+    return {
+        "version": PLATFORM_MATRIX_VERSION,
+        "platform": code,
+        "original_severity": original,
+        "severity": severity,
+        "rules": list(dict.fromkeys(rules)),
+        "reasons": list(dict.fromkeys(reasons)),
+        "changed": severity != original,
+    }
 
 
 def _passing_verification(poc: dict[str, Any], finding: dict[str, Any] | None) -> bool:
@@ -274,6 +386,9 @@ def calibrate_submission(
     repeatable: bool = False,
     scalable_free: bool = False,
     dos: bool = False,
+    dos_duration_hours: float | None = None,
+    no_funds_at_risk: bool = False,
+    promise_only: bool = False,
     access_escalation_proven: bool = False,
     natspec_documented: bool = False,
     admin_misconfig: bool = False,
@@ -646,6 +761,32 @@ def calibrate_submission(
         }
     if qa_downgrades and calibrated != "invalid":
         calibrated = "low"
+    if dos_duration_hours is None:
+        if dos:
+            from vuln_forge.core.reality_gate import detect_dos_duration_hours
+
+            dos_duration_hours = detect_dos_duration_hours(combined_text)
+        else:
+            dos_duration_hours = 0.0
+    matrix = platform_severity_matrix(
+        platform,
+        calibrated,
+        dos=bool(dos),
+        dos_duration_hours=float(dos_duration_hours or 0.0),
+        admin_only=bool(requires_admin and not has_escalation),
+        dust=bool(
+            is_dust_unprofitable
+            and not (is_repeatable or is_scalable or has_spec_invariant_violation)
+        ),
+        victim_loss_usd=victim_loss_usd,
+        tvl_usd=tvl_usd,
+        profit_usd=profit_usd,
+        no_funds_at_risk=no_funds_at_risk,
+        promise_only=promise_only,
+    )
+    if matrix["reasons"]:
+        reasons.extend(matrix["reasons"])
+    calibrated = str(matrix["severity"])
     valid = calibrated in REPORTABLE
     status = "confirmed" if valid else ("low_qa" if calibrated == "low" else "invalid")
     primary_reason = (
@@ -665,6 +806,7 @@ def calibrate_submission(
         "reasons": reasons,
         "qa_downgrades": qa_downgrades,
         "overrides": overrides,
+        "platform_matrix": matrix,
         "trust_model": {
                 "requires_admin": bool(requires_admin),
                 "evidence": admin_evidence,

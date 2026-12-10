@@ -32,6 +32,10 @@ LESSON_FILE = "lessons.jsonl"
 PLATFORMS = ("sherlock", "c4", "cantina", "immunefi", "codehawks", "hats")
 OUTCOMES = ("HIT", "MISSED", "OVER_DOWNGRADED", "DISMISSED")
 OUTCOME_PRIORITY = {"MISSED": 0, "OVER_DOWNGRADED": 1, "HIT": 2, "DISMISSED": 3}
+OUTCOME_WEIGHT = {"MISSED": 8, "OVER_DOWNGRADED": 6, "HIT": 2, "DISMISSED": 0}
+SEVERITY_WEIGHT = {"critical": 8, "high": 5, "medium": 2, "low": 0, "info": 0}
+TOP_LESSONS = 8
+DISMISSED_WARNINGS = 2
 SECTION_TITLES = {
     "MISSED": "Упущенные и пере-пониженные (`MISSED` / `OVER_DOWNGRADED`)",
     "OVER_DOWNGRADED": "Упущенные и пере-пониженные (`MISSED` / `OVER_DOWNGRADED`)",
@@ -229,6 +233,45 @@ def _find_contest(
             continue
         return record
     return None
+
+
+def remove_contest(
+    name: str,
+    *,
+    directory: str | Path | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Remove one contest row by name/slug without touching other rows.
+
+    Stage 25 uses this to prune the erroneous AlchemixV3 draft (a HEAD run)
+    while preserving Onlend and Plether.  Lesson cards are never touched.
+    """
+    root = Path(directory) if directory else history_dir()
+    path = root / CONTEST_FILE
+    records = read_jsonl(path)
+    desired = slugify(name, fallback="contest")
+    kept: list[dict[str, Any]] = []
+    removed: list[dict[str, Any]] = []
+    for record in records:
+        contest = str(record.get("contest") or "")
+        if (
+            record.get("id") == desired
+            or contest.casefold() == name.casefold()
+            or slugify(contest, fallback="contest") == desired
+        ):
+            removed.append(record)
+        else:
+            kept.append(record)
+    if not dry_run:
+        write_jsonl(path, kept)
+    return {
+        "contest": name,
+        "removed": len(removed),
+        "kept": [str(record.get("contest") or record.get("id") or "") for record in kept],
+        "removed_rows": removed,
+        "path": str(path),
+        "dry_run": dry_run,
+    }
 
 
 def record_contest(
@@ -659,7 +702,15 @@ def rank_lessons(
     protocol_types: Iterable[str] = (),
     code_signals: Iterable[str] = (),
 ) -> list[dict[str, Any]]:
-    """Rank lesson cards by protocol-type and code-signal overlap."""
+    """Rank lesson cards by vertical and concrete code-signal overlap.
+
+    Stage 25 scoring:
+    * protocol-type match: +12 (exact) / +3 (scope-only);
+    * code-signal match: +10 (function/variable/contract) / +2 (scope-only);
+    * severity weight (Critical/High) and outcome weight (MISSED/
+      OVER_DOWNGRADED) are added only after a real type or signal hit, so a
+      high-severity card with no overlap cannot crowd out the Top-8.
+    """
     type_blob = " ".join(_normalized(item) for item in protocol_types if str(item).strip())
     signal_blob = " ".join(_normalized(item) for item in code_signals if str(item).strip())
     scope_blob = f"{type_blob} {signal_blob}".strip()
@@ -669,36 +720,52 @@ def rank_lessons(
             continue
         score = 0
         matched: list[str] = []
+        matched_types: list[str] = []
+        matched_code: list[str] = []
         for item in _types(card.get("protocol_types")):
             needle = _normalized(item)
             if not needle:
                 continue
             if needle in type_blob:
-                score += 5
+                score += 12
                 matched.append(item)
+                matched_types.append(item)
             elif needle in scope_blob:
-                score += 2
+                score += 3
                 matched.append(item)
+                matched_types.append(item)
         for item in _types(card.get("code_signals")):
             needle = _normalized(item)
             if not needle:
                 continue
             if needle in signal_blob:
-                score += 4
+                score += 10
                 matched.append(item)
+                matched_code.append(item)
             elif needle in scope_blob:
                 score += 2
                 matched.append(item)
+                matched_code.append(item)
         if score <= 0:
             continue
+        severity = str(card.get("final_severity") or "").strip().casefold()
+        outcome = str(card.get("outcome") or "").upper()
+        score += SEVERITY_WEIGHT.get(severity, 0)
+        score += OUTCOME_WEIGHT.get(outcome, 0)
+        if matched_code:
+            score += 2 * min(len(set(matched_code)), 3)
         enriched = dict(card)
         enriched["_score"] = score
         enriched["_matched"] = sorted(set(matched))
+        enriched["_matched_types"] = sorted(set(matched_types))
+        enriched["_matched_code"] = sorted(set(matched_code))
+        enriched["_signal_matches"] = len(set(matched_code))
         ranked.append(enriched)
     ranked.sort(
         key=lambda card: (
             -int(card.get("_score", 0)),
             OUTCOME_PRIORITY.get(str(card.get("outcome", "")).upper(), 9),
+            -int(card.get("_signal_matches", 0)),
             str(card.get("id", "")),
         )
     )
@@ -715,7 +782,11 @@ def _render_past_lessons(
     code_signals: Iterable[str],
     history: Path,
     total_lessons: int,
+    *,
+    warnings: list[dict[str, Any]] | None = None,
+    top_n: int = TOP_LESSONS,
 ) -> str:
+    warnings = warnings or []
     lines = [
         "# Past Lessons — Contest History Brief",
         "",
@@ -723,9 +794,11 @@ def _render_past_lessons(
         f"- Lessons in ledger: {total_lessons}",
         f"- Scope protocol types: {', '.join(protocol_types) or '(not classified)'}",
         f"- Scope code signals: {', '.join(list(code_signals)[:40]) or '(none)'}",
+        f"- Selection: Top-{top_n} by relevance "
+        f"(protocol types + concrete code signals + Critical/High + MISSED/OVER_DOWNGRADED)",
         "",
     ]
-    if not selected:
+    if not selected and not warnings:
         lines.extend(
             [
                 "No matching past lessons yet.",
@@ -736,36 +809,55 @@ def _render_past_lessons(
             ]
         )
         return "\n".join(lines)
-    lines.append(
-        f"Matched {len(selected)} lesson(s), ordered by relevance. Treat "
-        "`MISSED`/`OVER_DOWNGRADED` cards as mandatory checks before closing or "
-        "downgrading a candidate."
-    )
-    lines.append("")
-    rendered_sections: set[str] = set()
-    for outcome in SECTION_ORDER:
-        cards = [
-            card for card in selected if str(card.get("outcome", "")).upper() == outcome
-        ]
-        if not cards:
-            continue
-        title = SECTION_TITLES[outcome]
-        if title in rendered_sections:
-            continue
-        rendered_sections.add(title)
-        group = [
-            card
-            for card in selected
-            if str(card.get("outcome", "")).upper() in ("MISSED", "OVER_DOWNGRADED")
-        ] if outcome == "MISSED" else cards
-        lines.extend([f"## {title}", ""])
-        if outcome == "MISSED":
-            # The first section groups both missed and over-downgraded cards.
-            for card in group:
-                lines.extend(_render_lesson(card))
-        else:
-            for card in cards:
-                lines.extend(_render_lesson(card))
+    if selected:
+        lines.append(
+            f"Selected {len(selected)} lesson(s) for this scope, ordered by score. Treat "
+            "`MISSED`/`OVER_DOWNGRADED` cards as mandatory checks before closing or "
+            "downgrading a candidate."
+        )
+        lines.append("")
+        rendered_sections: set[str] = set()
+        for outcome in SECTION_ORDER:
+            cards = [
+                card
+                for card in selected
+                if str(card.get("outcome", "")).upper() == outcome
+            ]
+            if not cards:
+                continue
+            title = SECTION_TITLES[outcome]
+            if title in rendered_sections:
+                continue
+            rendered_sections.add(title)
+            group = (
+                [
+                    card
+                    for card in selected
+                    if str(card.get("outcome", "")).upper()
+                    in ("MISSED", "OVER_DOWNGRADED")
+                ]
+                if outcome == "MISSED"
+                else cards
+            )
+            lines.extend([f"## {title}", ""])
+            if outcome == "MISSED":
+                for card in group:
+                    lines.extend(_render_lesson(card))
+            else:
+                for card in cards:
+                    lines.extend(_render_lesson(card))
+    if warnings:
+        lines.extend(
+            [
+                "## DISMISSED warnings (do not resubmit without a new exploit path)",
+                "",
+                "These cards matched concrete scope signals but were dismissed by a judge. "
+                "Read the exact reason before spending a slot on the same pattern.",
+                "",
+            ]
+        )
+        for card in warnings:
+            lines.extend(_render_lesson(card))
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -773,14 +865,25 @@ def _render_lesson(card: dict[str, Any]) -> list[str]:
     outcome = str(card.get("outcome", "")).upper()
     severity = _one_line(card.get("final_severity")) or "n/a"
     contest = _one_line(card.get("contest")) or "unknown"
-    title = f"### [HISTORY:{outcome}] {card.get('id', 'lesson')} — {contest} ({severity})"
+    score = int(card.get("_score", 0))
+    title = (
+        f"### [HISTORY:{outcome}] {card.get('id', 'lesson')} — {contest} "
+        f"({severity}, score {score})"
+    )
     signals = ", ".join(f"`{item}`" for item in _types(card.get("code_signals")))
     matched = ", ".join(_types(card.get("_matched")))
+    matched_code = ", ".join(_types(card.get("_matched_code")))
+    matched_types = ", ".join(_types(card.get("_matched_types")))
     lines = [title, ""]
     if signals:
         lines.append(f"- **Code signals:** {signals}")
     if matched:
         lines.append(f"- **Matched on:** {matched}")
+    if matched_code:
+        lines.append(f"- **Matched code signals:** {matched_code}")
+    if matched_types:
+        lines.append(f"- **Matched protocol types:** {matched_types}")
+    lines.append(f"- **Score:** {score}")
     lines.append(f"- **Mechanic:** {_one_line(card.get('mechanic')) or 'n/a'}")
     lines.append(
         f"- **Why it was missed or downgraded:** "
@@ -797,20 +900,40 @@ def write_past_lessons_brief(
     code_signals: Iterable[str] = (),
     *,
     directory: str | Path | None = None,
-    top_n: int = 10,
+    top_n: int = TOP_LESSONS,
+    dismissed_warnings: int = DISMISSED_WARNINGS,
 ) -> dict[str, Any]:
-    """Write ``PAST_LESSONS.md`` into an agent-handoff directory."""
+    """Write a sharp Top-8 ``PAST_LESSONS.md`` into an agent-handoff directory."""
     history = Path(directory) if directory else history_dir()
     lessons = read_jsonl(history / LESSON_FILE)
     types = _types(list(protocol_types))
     signals = _types(list(code_signals))
     ranked = rank_lessons(lessons, types, signals)
-    selected = ranked[: max(1, int(top_n))]
+    active = [
+        card
+        for card in ranked
+        if str(card.get("outcome", "")).upper() != "DISMISSED"
+    ]
+    selected = active[: max(1, int(top_n))]
+    warnings = [
+        card
+        for card in ranked
+        if str(card.get("outcome", "")).upper() == "DISMISSED"
+        and int(card.get("_signal_matches", 0)) > 0
+    ][: max(0, int(dismissed_warnings))]
     destination = Path(out_dir)
     destination.mkdir(parents=True, exist_ok=True)
     path = destination / "PAST_LESSONS.md"
     path.write_text(
-        _render_past_lessons(selected, types, signals, history, len(lessons)),
+        _render_past_lessons(
+            selected,
+            types,
+            signals,
+            history,
+            len(lessons),
+            warnings=warnings,
+            top_n=max(1, int(top_n)),
+        ),
         encoding="utf-8",
     )
     return {
@@ -819,5 +942,10 @@ def write_past_lessons_brief(
         "total_lessons": len(lessons),
         "matched": len(ranked),
         "selected": [str(card.get("id", "")) for card in selected],
-        "status": "matched" if selected else "no-matches",
+        "dismissed_warnings": [str(card.get("id", "")) for card in warnings],
+        "scores": {
+            str(card.get("id", "")): int(card.get("_score", 0))
+            for card in [*selected, *warnings]
+        },
+        "status": "matched" if selected or warnings else "no-matches",
     }

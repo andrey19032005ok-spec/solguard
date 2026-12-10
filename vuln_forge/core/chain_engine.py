@@ -700,8 +700,14 @@ def render_chain_candidates(
     project: str = "",
     contract: str = "",
     max_candidates: int = 12,
+    structural_sections: str = "",
 ) -> str:
-    """Render the Stage 22 CHAIN_CANDIDATES.md handoff."""
+    """Render the Stage 22 CHAIN_CANDIDATES.md handoff.
+
+    ``structural_sections`` is the Stage 25 block produced by
+    :mod:`vuln_forge.core.structural_detectors` (ASYNC_FREE_OPTION and
+    ASYMMETRIC_ACCOUNTING).  Keeping it as a string avoids a circular import.
+    """
     primitives = primitives or []
     lines = [
         "# CHAIN CANDIDATES (Stage 22)",
@@ -765,6 +771,9 @@ def render_chain_candidates(
             "No chain passed the shared-storage + sink filter. Treat static/surface leads as "
             "individual primitives and do not force a chain."
         )
+        lines.append("")
+    if structural_sections:
+        lines.append(structural_sections.rstrip())
         lines.append("")
     lines.extend(
         [
