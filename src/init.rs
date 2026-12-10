@@ -519,6 +519,10 @@ fn antigravity_vsix_hint(root: &Path) -> Result<()> {
 const OPENCODE_AGENTS: &str = r#"## SolGuard security workflow
 
 - Before forming hypotheses, read the project `README.md` and protocol specification; record the stated invariants, including rounding direction.
+- Read `centurion_output/agent_handoff/CHAIN_CANDIDATES.md`. Treat `coupled_state_anomaly` and each `A -> B` chain as a priority lead, never as a static severity bump.
+- Escalation-Before-Downgrade Loop: before moving a working PoC to Low/QA because a statement says "slightly"/"dust" or gas is high, make one targeted escalation attempt: loop/ping-pong the primitive, check the LP `idleLiquidity` drain, and compare the NatSpec claim with the written specification.
+- Guard-Bypass Feedback Loop: if a hypothesis is refuted by a specific `require(...)`, check `CHAIN_CANDIDATES.md` for a Low primitive that can mutate a variable inside that guard before closing the lead.
+- Apply the Scale-Break Override and Spec-Violation Override in the second pass: material/forced/unbounded impact beats a bounded single-step claim, and a code/NatSpec contradiction with the written invariant stays at least Medium even when gas is high.
 - Keep context small: inspect 1-2 target contracts at a time using `SLICES.md`, `HOT_LEADS.md`, `solguard_attack_surface` and `solguard_inspect_function`. Never load all of `lib/`, `node_modules` or test trees.
 - Use `solguard_scan` for static triage. For business-logic protocols or zero static findings, use `solguard_attack_surface` to map readers, writers, value-flow entry points and roles.
 - For each candidate call `solguard_inspect_function` for the exact body, inherited modifiers, state reads/writes and taint; use `solguard_call_graph` and `solguard_storage_layout` only for relevant paths/assumptions.
@@ -537,12 +541,12 @@ Run the SolGuard security pipeline for this project without any HTTP API key:
 
 1. Read `README.md` and protocol specs first. Write down their accounting and rounding invariants before generating hypotheses.
 2. Run `python -m vuln_forge audit . --ai-provider agent --json`.
-3. Read `centurion_output/agent_handoff/SLICES.md`, `slices.json`, and `HOT_LEADS.md`; inspect at most 1-2 target contracts per context batch. Never pull all of `lib/` or tests.
+3. Read `centurion_output/agent_handoff/SLICES.md`, `slices.json`, `CHAIN_CANDIDATES.md`, and `HOT_LEADS.md`; inspect at most 1-2 target contracts per context batch. Never pull all of `lib/` or tests. Use `coupled_state_anomaly` as a priority lead.
 4. For a candidate, call MCP `solguard_attack_surface` and `solguard_inspect_function`; use `solguard_call_graph`/`solguard_storage_layout` only for the relevant path.
 5. Apply the five defensive DeFi checks: same-time IRM/sync debt and LP liquidity stability; `_seizeCollateral` rounding vs spec; multi-position health after partial liquidation and `cf`/`bf`/`maxBonus`/`writeOffDebt`; lazy/revert-safe oracle fallback evaluation; realistic on-chain zero-price debt/collateral handling.
 6. Copy `CenturionHypothesis_template.t.sol` and replace only `// __CENTURION_AI_TODO__` with a concrete test and a real state/economic assertion.
 7. Code reading or math alone is never confirmation. Run `python -m vuln_forge verify-poc . --poc <path>` for every High/Medium candidate. Require a green result and concrete impact numbers in the `-vvvv` trace; otherwise label it `unverified_lead` and exclude it from `CONFIRMED_POCS/`.
-8. Perform a second adversarial Sherlock/C4 calibration pass before reporting. Move weak, documented, privileged-role-only and non-scalable dust candidates to Low/QA with the reason.
+8. Perform a second adversarial Sherlock/C4 calibration pass before reporting. Apply Scale-Break and Spec-Violation overrides; run the Escalation-Before-Downgrade Loop before Low/QA. Move weak, documented, privileged-role-only and non-scalable dust candidates to Low/QA with the reason.
 9. Keep Zero-API (`--ai-provider agent`), do not use API keys or Ollama, and run every Forge command with `-j 4`."#;
 
 const OPENCODE_POC: &str = r#"---
@@ -552,12 +556,12 @@ description: Generate and verify a Zero-API Foundry PoC with SolGuard
 For a selected High/Medium/Critical candidate:
 
 1. Read the protocol README/spec and state its relevant invariants, including rounding, before proposing a hypothesis.
-2. Read the matching `SLICES.md`/`HOT_LEADS.md` entries and inspect only 1-2 contracts at once. Call `solguard_attack_surface` and `solguard_inspect_function` for the candidate.
+2. Read the matching `SLICES.md`/`CHAIN_CANDIDATES.md`/`HOT_LEADS.md` entries and inspect only 1-2 contracts at once. Call `solguard_attack_surface` and `solguard_inspect_function` for the candidate; check `coupled_state_anomaly` links.
 3. Copy `CenturionHypothesis_template.t.sol` and fill only `// __CENTURION_AI_TODO__`; keep `super.setUp()` and the immutable shell unchanged.
 4. Use a real economic/accounting assertion against target state. Never use `assertTrue(true)`, `vm.store`, `vm.mockCall` or `vm.skip`.
 5. Run `python -m vuln_forge verify-poc . --poc <your-poc>.t.sol`. Require a green status and real impact numbers in the `-vvvv` trace; the verifier uses `forge test -j 4`.
 6. If verification is not green, classify the candidate as `unverified_lead`; do not export it to `CONFIRMED_POCS/`.
-7. Run the adversarial Sherlock/C4 calibration pass; move weak/documented/privileged-only/non-scalable-dust items to Low/QA with reasons.
+7. Run the adversarial Sherlock/C4 calibration pass with Escalation-Before-Downgrade, Scale-Break and Spec-Violation overrides; move weak/documented/privileged-only/non-scalable-dust items to Low/QA with reasons.
 8. Keep execution Zero-API (`--ai-provider agent`), use no API keys/Ollama, and run Forge only with `-j 4`."#;
 
 const GEMINI_MEMORY: &str = r#"## SolGuard security rules
@@ -571,7 +575,7 @@ const GEMINI_MEMORY: &str = r#"## SolGuard security rules
 - For proxy/upgrade diffs, call `solguard_diff_upgrade` and block on storage, gap or auth regressions.
 - Report only code-confirmed or PoC-verified findings. Use code with caution."#;
 
-const ANTIGRAVITY_RULES: &str = r#"# SolGuard security rules (Stage 21.5 Production Freeze)
+const ANTIGRAVITY_RULES: &str = r#"# SolGuard security rules (Stage 22 Exploit Chain)
 
 ## Zero-API execution & 16 GB RAM limits
 - Operate strictly in Zero-API mode (`--ai-provider agent`): never call local Ollama and never require external LLM API keys.
@@ -580,7 +584,7 @@ const ANTIGRAVITY_RULES: &str = r#"# SolGuard security rules (Stage 21.5 Product
 
 ## Specification-first, bounded context
 - Before forming hypotheses, read the project `README.md` and protocol specifications; record stated accounting invariants and rounding rules.
-- Read `centurion_output/agent_handoff/SLICES.md`, `HOT_LEADS.md`, `ACCESS_MATRIX.md` and `CONFIRMED_POCS/` first. Batch at most 1-2 target contracts using slices/MCP; do not dump `lib/` or whole tests.
+- Read `centurion_output/agent_handoff/SLICES.md`, `CHAIN_CANDIDATES.md`, `HOT_LEADS.md`, `ACCESS_MATRIX.md` and `CONFIRMED_POCS/` first. Batch at most 1-2 target contracts using slices/MCP; do not dump `lib/` or whole tests. Treat `coupled_state_anomaly` as a chain lead, not a static severity bump.
 - Use `solguard_attack_surface` and `solguard_inspect_function` to review candidates; consult `solguard_scan`, `solguard_call_graph`, `solguard_storage_layout`, `solguard_diff_upgrade`, `solguard_query_kb`, `solguard_generate_fuzz_harness` and optional sandboxed `solguard_verify_poc` only for the relevant candidate/path. The CLI `verify-poc` gate remains mandatory.
 
 ## Defensive DeFi invariant checklist
@@ -590,13 +594,21 @@ const ANTIGRAVITY_RULES: &str = r#"# SolGuard security rules (Stage 21.5 Product
 - Oracle circuit-breaker eager evaluation: inspect eager parent/fallback evaluation order and revert containment.
 - Oracle zero-price paths: check realistic on-chain vault/share-price and non-positive answer paths; ensure zero cannot silently erase debt.
 
+## Stage 22 chain and escalation rules
+- Read `CHAIN_CANDIDATES.md`; prefer a `permissionless` primitive whose mutated variable reaches `withdraw`/`redeem`/`borrow`/`liquidate`/`seize`/`writeOff`/`claim`/`syncAccount`.
+- Amplification Scanner: check Loopability, a non-linear multiplier (`index`, `exchangeRate`, `totalAssets/totalSupply`, price) and spot leverage (`balanceOf`/reserves/`idleLiquidity`).
+- Escalation-Before-Downgrade Loop: before Low/QA from a `leans_accepted`/single-step/gas argument, run one loop/ping-pong, LP `idleLiquidity` drain and NatSpec-vs-spec check.
+- Guard-Bypass Feedback Loop: if refuted by a `require(...)`, check whether a Low primitive in `CHAIN_CANDIDATES.md` mutates a variable inside that guard.
+- Scale-Break Override: material, forced-liquidation or unbounded/looped impact beats a "slightly/dust/negligible/bounded single-step" statement.
+- Spec-Violation Override: a code/NatSpec contradiction with an explicit written invariant stays at least Medium even when gas is high.
+
 ## Hard verification and adversarial calibration gate
 - Code reading or mathematics alone never confirms a finding. Every High/Medium candidate must pass `python -m vuln_forge verify-poc . --poc <path.t.sol>` with real impact figures in the `-vvvv` trace.
 - Without a green `verify-poc` or replay test, mark strictly `unverified_lead`; never export to `CONFIRMED_POCS/`.
-- Before final output, run a second adversarial Sherlock/C4 self-calibration pass and downgrade weak, NatSpec-documented, privileged-role-only or non-scalable dust cases to Low/QA with reasons.
+- Before final output, run a second adversarial Sherlock/C4 self-calibration pass; apply the overrides and the escalation loop, then downgrade weak, NatSpec-documented, privileged-role-only or non-scalable dust cases to Low/QA with reasons.
 - Keep PoCs on `CenturionHypothesis_template.t.sol` or a project fixture; never use `assertTrue(true)`, `vm.store`, `vm.mockCall`, `vm.skip`, or privileged `vm.prank(owner)` without proven access escalation."#;
 
-const ANTIGRAVITY_WORKFLOW: &str = r#"# Solidity security audit workflow (Stage 21.5 Production Freeze)
+const ANTIGRAVITY_WORKFLOW: &str = r#"# Solidity security audit workflow (Stage 22 Exploit Chain)
 
 Follow this Zero-API pipeline. Do not call local Ollama or require external LLM API keys. Run Forge only with `-j 4`; run Medusa, Halmos and Forge serially.
 
@@ -606,12 +618,12 @@ Follow this Zero-API pipeline. Do not call local Ollama or require external LLM 
    python -m vuln_forge audit . --ai-provider agent --fuzzer auto --runs 64 --depth 16 --out centurion_output
    ```
    Add `--scope-file scope.txt` when the audit has an explicit in-scope list.
-3. **Use bounded context:** read `CONFIRMED_POCS/`, `HOT_LEADS.md`, `ACCESS_MATRIX.md` and `agent_handoff/SLICES.md`; review at most 1-2 contracts per batch. Do not load all of `lib/` or tests.
+3. **Use bounded context and chain leads:** read `CONFIRMED_POCS/`, `HOT_LEADS.md`, `ACCESS_MATRIX.md`, `agent_handoff/SLICES.md` and `agent_handoff/CHAIN_CANDIDATES.md`; review at most 1-2 contracts per batch. Do not load all of `lib/` or tests. Treat `coupled_state_anomaly` as a priority chain lead.
 4. **Inspect candidates through MCP:** use `solguard_attack_surface` and `solguard_inspect_function`; consult `solguard_call_graph`, `solguard_storage_layout`, `solguard_diff_upgrade`, `solguard_query_kb` and harness tools only for the relevant path. Optional sandboxed `solguard_verify_poc` never replaces the mandatory CLI gate.
 5. **Apply the defensive DeFi checklist:** State / IRM ping-pong: fixed-time IRM/sync invariants for `totalDebt` and other LP `idleLiquidity`; `_seizeCollateral` rounding vs spec; partial liquidation portfolio health with differing `cf`/`bf` and `maxBonus`/`writeOffDebt`; eager oracle parent/fallback evaluation; realistic on-chain zero-price paths.
 6. **Test, do not infer:** copy `CenturionHypothesis_template.t.sol` or a project fixture and use a real target-state/economic assertion. Code reading/math alone is not confirmation.
 7. **Hard verification gate:** run `python -m vuln_forge verify-poc . --poc <path.t.sol>` for every High/Medium candidate. Require green status and real damage figures in the `-vvvv` trace. Anything without a green verify/replay is `unverified_lead` and must not enter `CONFIRMED_POCS/`.
-8. **Adversarial second pass:** run the Sherlock/C4 judge filter before the final report; move weak, documented, privileged-role-only and non-scalable dust candidates to Low/QA and state the reason.
+8. **Adversarial second pass and escalation:** run the Sherlock/C4 judge filter before the final report. Apply Scale-Break and Spec-Violation overrides. Escalation-Before-Downgrade Loop: before Low/QA from `leans_accepted` or gas, run one loop/ping-pong, LP `idleLiquidity` drain and NatSpec-vs-spec check. Guard-Bypass Feedback Loop: if refuted by a `require(...)`, check `CHAIN_CANDIDATES.md` for a Low primitive that mutates a variable inside the guard. Move weak, documented, privileged-role-only and non-scalable dust candidates to Low/QA and state the reason.
 9. Report only green-verified, calibrated findings with rule id, `file:line`, PoC path, actual impact and severity. Keep all Forge invocations at `-j 4`.
 "#;
 
@@ -684,6 +696,12 @@ mod tests {
             .expect("security rules");
         for expected in [
             "agent_handoff",
+            "CHAIN_CANDIDATES.md",
+            "coupled_state_anomaly",
+            "Escalation-Before-Downgrade",
+            "Guard-Bypass",
+            "Scale-Break Override",
+            "Spec-Violation Override",
             "README.md",
             "rounding rules",
             "1-2 target contracts",
@@ -722,6 +740,12 @@ mod tests {
             "README.md",
             "rounding rules",
             "agent_handoff/SLICES.md",
+            "CHAIN_CANDIDATES.md",
+            "coupled_state_anomaly",
+            "Escalation-Before-Downgrade",
+            "Guard-Bypass",
+            "Scale-Break",
+            "Spec-Violation",
             "1-2 contracts",
             "unverified_lead",
             "Sherlock/C4",

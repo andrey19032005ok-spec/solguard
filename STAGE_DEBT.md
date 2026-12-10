@@ -50,3 +50,9 @@ silently ignored.
 - [Stage 21.0] [P2] `vuln_forge/core/agent_handoff.py` / `vuln_forge/core/verify_poc.py` — Zero-API mode requires an external agent to fill `CenturionHypothesis_template.t.sol`; the anti-fake filter is heuristic and a legitimate privileged path requires `--attack-class access_escalation`.
 - [Stage 21.0] [P3] `vuln_forge/core/ai_filler.py` — `auto` now falls back to the file-handoff agent instead of probing Ollama; Ollama is used only when explicitly requested. The bundled `opencode-cli.exe run` headless command is documented but not wired as an automatic provider.
 - [Stage 21.0] [P3] `vuln_forge/core/orchestrator.py` — external tool calls are serialized with an `RLock`; the orchestrator is synchronous by design and does not yet expose per-tool progress events.
+
+- [Stage 22] [P2] `vuln_forge/core/chain_engine.py` ? primitive extraction and chain scoring are deterministic heuristics: shared-storage links are token/variable based, do not prove reachability, and every chain remains a review candidate until `verify-poc`.
+- [Stage 22] [P2] `vuln_forge/core/chain_engine.py` ? the amplification labels (loopability, non-linear multiplier, spot leverage) are keyword/surface based; there is no gas model or concrete state-space search yet.
+- [Stage 22] [P2] `vuln_forge/core/judge_calibration.py` ? Scale-Break and Spec-Violation overrides rely on explicit flags/material metrics; automatic `slightly`/`dust` detection is text-based and can miss paraphrases.
+- [Stage 22] [P2] `vuln_forge/core/invariant_engine.py` ? compact handlers cap entries at 8 and parameters at 8 for `via_ir`/Medusa stability; very large protocols can lose coverage of lower-priority entry points.
+- [Stage 22] [P2] `src/surface.rs` ? `coupled_state_anomaly` is informational only and intentionally does not alter static severity; guard/helper detection is modifier/via heuristic and can miss aliased accounting helpers.

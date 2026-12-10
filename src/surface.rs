@@ -23,6 +23,7 @@ use crate::taint::{
 use crate::workspace::Workspace;
 
 const SCHEMA_VERSION: &str = "1.0";
+const HELPER_TOKENS: &[&str] = &["accrue", "update", "sync", "refresh", "poke"];
 
 // ---------------------------------------------------------------------------
 // Report model
@@ -410,6 +411,50 @@ fn analyze_contract(
             }
         }
 
+        // Stage 22: do not raise static severity.  A variable whose exposed
+        // writers mostly share a guard/accrual/sync helper, except for one or
+        // two direct writers, is a coupled-state review lead.  It is emitted as
+        // informational so Safe FPR is unchanged.
+        let exposed_writers = writers
+            .iter()
+            .filter(|writer| matches!(writer.visibility.as_str(), "public" | "external"))
+            .collect::<Vec<_>>();
+        let guarded_writers = exposed_writers
+            .iter()
+            .filter(|writer| writer_uses_guard(writer))
+            .map(|writer| writer.function.clone())
+            .collect::<Vec<_>>();
+        let unguarded_writers = exposed_writers
+            .iter()
+            .filter(|writer| !writer_uses_guard(writer))
+            .map(|writer| writer.function.clone())
+            .collect::<Vec<_>>();
+        if exposed_writers.len() >= 3
+            && guarded_writers.len() >= 2
+            && !unguarded_writers.is_empty()
+            && unguarded_writers.len() <= 2
+            && guarded_writers.len() > unguarded_writers.len()
+        {
+            let mut guarded_writers = guarded_writers;
+            let mut unguarded_writers = unguarded_writers;
+            guarded_writers.sort();
+            guarded_writers.dedup();
+            unguarded_writers.sort();
+            unguarded_writers.dedup();
+            informational.push(VariableAnomaly {
+                kind: "coupled_state_anomaly".to_owned(),
+                functions: unguarded_writers.clone(),
+                detail: format!(
+                    "`{}` is written by {} guarded/accrual/sync writers ({}) but also by {} direct exposed writer(s) ({}); treat as a coupled-state chain lead, not a static severity bump",
+                    variable.name,
+                    guarded_writers.len(),
+                    guarded_writers.join(", "),
+                    unguarded_writers.len(),
+                    unguarded_writers.join(", ")
+                ),
+            });
+        }
+
         state_variables.push(StateVariableSurface {
             name: variable.name.clone(),
             type_name: variable.type_name.clone(),
@@ -578,6 +623,20 @@ fn analyze_contract(
         entry_points,
         access_control: access,
     }
+}
+
+fn writer_uses_guard(writer: &WriterRef) -> bool {
+    writer.auth
+        || writer
+            .modifiers
+            .iter()
+            .any(|modifier| is_guard_modifier_name(modifier) || is_auth_modifier_name(modifier))
+        || writer.via.iter().any(|helper| is_sync_helper(helper))
+}
+
+fn is_sync_helper(name: &str) -> bool {
+    let normalized = normalized_modifier(name);
+    HELPER_TOKENS.iter().any(|token| normalized.contains(token))
 }
 
 fn has_initializer_guard(writer: &WriterRef) -> bool {
@@ -1521,6 +1580,33 @@ mod tests {
             .informational
             .iter()
             .any(|note| note.variable == "pools" && note.kind == "mixed_access_core_state"));
+    }
+
+    #[test]
+    fn detects_coupled_state_asymmetry_as_informational_only() {
+        let report = analyze(&fixture(), Some("Coupled")).expect("surface");
+        let contract = &report.contracts[0];
+        let total = contract
+            .state_variables
+            .iter()
+            .find(|variable| variable.name == "total")
+            .expect("total variable");
+        assert!(
+            total
+                .informational
+                .iter()
+                .any(|note| note.kind == "coupled_state_anomaly"),
+            "coupled-state note missing: {:?}",
+            total.informational
+        );
+        assert!(
+            total.anomalies.is_empty(),
+            "coupled-state lead must not raise static severity"
+        );
+        assert!(report
+            .informational
+            .iter()
+            .any(|note| note.kind == "coupled_state_anomaly"));
     }
 
     #[test]
