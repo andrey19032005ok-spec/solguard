@@ -267,7 +267,7 @@ def _canonical_type(
     return None
 
 
-def _registry_files(root: Path) -> list[Path]:
+def _registry_files(root: Path, scope: Any | None = None) -> list[Path]:
     files: list[Path] = []
     seen: set[Path] = set()
     for base_name in ("src", "test", "script", "contracts"):
@@ -281,6 +281,8 @@ def _registry_files(root: Path) -> list[Path]:
                 continue
             if any(part in _SKIP_DIRS for part in relative.parts):
                 continue
+            if scope is not None and not scope.contains(path):
+                continue
             if path not in seen:
                 seen.add(path)
                 files.append(path)
@@ -291,6 +293,8 @@ def _registry_files(root: Path) -> list[Path]:
             except ValueError:
                 continue
             if any(part in _SKIP_DIRS for part in relative.parts):
+                continue
+            if scope is not None and not scope.contains(path):
                 continue
             files.append(path)
 
@@ -319,10 +323,12 @@ def _nearest_contract(text: str, position: int) -> str:
     return name
 
 
-def build_type_registry(project_root: str | Path) -> TypeRegistry:
+def build_type_registry(
+    project_root: str | Path, scope: Any | None = None
+) -> TypeRegistry:
     root = Path(project_root).resolve()
     registry = TypeRegistry()
-    paths = _registry_files(root)
+    paths = _registry_files(root, scope=scope)
     known_files = {
         str(path.relative_to(root)).replace("\\", "/") for path in paths
     }
@@ -1823,6 +1829,7 @@ def build_invariant_plan(
     classification: dict[str, Any] | None = None,
     fixture: FixtureMatch | None = None,
     contract: str = "",
+    scope: Any | None = None,
 ) -> InvariantPlan | dict[str, Any]:
     root = Path(project_root).resolve()
     report = _normalize_surface(surface)
@@ -1837,7 +1844,7 @@ def build_invariant_plan(
     idle_liquidity_getter = _uint_getter_spec(
         target, source_text, ("idleLiquidity",)
     )
-    registry = build_type_registry(root)
+    registry = build_type_registry(root, scope=scope)
     mirrors = StructMirrorBuilder(registry)
     key_var, key_struct = _fixture_struct_variable(
         fixture, registry, ("key", "poolKey", "pool_key")
@@ -2542,6 +2549,7 @@ def run_stateful_invariants(
     depth: int = 32,
     forge_runner: Any | None = None,
     out_dir: str | Path | None = None,
+    scope: Any | None = None,
 ) -> dict[str, Any]:
     root = Path(project_root).resolve()
     report = _normalize_surface(surface)
@@ -2561,6 +2569,7 @@ def run_stateful_invariants(
         classification=classification,
         fixture=fixture,
         contract=str(target.get("name") or ""),
+        scope=scope,
     )
     if isinstance(plan, dict):
         return plan

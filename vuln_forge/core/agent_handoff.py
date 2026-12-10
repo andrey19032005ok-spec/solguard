@@ -26,6 +26,88 @@ def _truncate(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + "\n// ... truncated ..."
 
 
+def write_fallback_handoff(
+    out_dir: str | Path,
+    reason: str,
+    *,
+    project_root: str | Path = "",
+    contract: str = "",
+) -> dict[str, Any]:
+    """Always leave the three markdown handoff files behind.
+
+    Step 4 may fail, a scoped parser may skip every file, or the surface may
+    be empty.  The agent still needs a stable ``SLICES.md`` /
+    ``CHAIN_CANDIDATES.md`` / ``PAST_LESSONS.md`` contract, so this fallback
+    never returns without writing all three files.
+    """
+    destination = Path(out_dir)
+    destination.mkdir(parents=True, exist_ok=True)
+    past = destination / "PAST_LESSONS.md"
+    if not past.is_file():
+        past.write_text(
+            "# Past Lessons — Contest History Brief\n\n"
+            f"- History source: `(unavailable)`\n"
+            f"- Status: fallback handoff ({reason})\n\n"
+            "No matching past lessons yet. Continue from the written "
+            "specification and the standard escalation loop.\n",
+            encoding="utf-8",
+        )
+    slices = destination / "SLICES.md"
+    slices.write_text(
+        "# Centurion Agent Handoff\n\n"
+        f"- Project: `{project_root or 'unknown'}`\n"
+        f"- Target contract: `{contract or 'unknown'}`\n"
+        f"- Status: **degraded** — {reason}\n\n"
+        "## Zero-API cycle\n\n"
+        "1. Read the project README/protocol specification and record the stated "
+        "invariants, including rounding direction.\n"
+        "2. Read `PAST_LESSONS.md`; treat every `MISSED`/`OVER_DOWNGRADED` rule "
+        "as a mandatory check before closing a candidate.\n"
+        "3. Use `solguard_attack_surface` and `solguard_inspect_function` on the "
+        "in-scope contracts, then write a standalone Foundry PoC.\n"
+        "4. Confirm only with `python -m vuln_forge verify-poc` (real `forge test`, "
+        "concrete impact metrics, `-vvvv`).\n"
+        "5. Anything without a green verify/replay is `unverified_lead` and must "
+        "not enter `CONFIRMED_POCS/`.\n",
+        encoding="utf-8",
+    )
+    chains = destination / "CHAIN_CANDIDATES.md"
+    chains.write_text(
+        "# CHAIN_CANDIDATES — coupled-state anomaly chains\n\n"
+        f"- Status: **degraded** — {reason}\n"
+        "- No deterministic chain candidates were derived because the "
+        "attack-surface step produced no in-scope slices.\n"
+        "- Re-run with corrected source files or inspect the candidate functions "
+        "manually with `solguard_inspect_function`.\n",
+        encoding="utf-8",
+    )
+    payload = {
+        "status": "handoff",
+        "degraded": True,
+        "provider": "agent",
+        "reason": reason,
+        "handoff": {
+            "dir": str(destination),
+            "slices_md": str(slices),
+            "chain_candidates_md": str(chains),
+            "past_lessons_md": str(past),
+            "contract": contract,
+            "mode": "fallback",
+            "marker": MARKER,
+        },
+        "slices": [],
+        "hypotheses": [],
+        "confirmed": 0,
+        "refuted": 0,
+        "rejected": 0,
+        "errors": 0,
+    }
+    (destination / "handoff.json").write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+    )
+    return payload
+
+
 def _render_slices_markdown(
     project_root: Path,
     contract: str,
@@ -197,14 +279,12 @@ def build_agent_handoff(
         past_lessons = {"status": "error", "reason": str(error)}
     target = _select_contract(report, contract)
     if target is None:
-        return {
-            "status": "skipped",
-            "provider": "agent",
-            "reason": "no attack-surface contract",
-            "slices": [],
-            "hypotheses": [],
-            "past_lessons": past_lessons,
-        }
+        return write_fallback_handoff(
+            destination,
+            "no in-scope attack-surface contract",
+            project_root=root,
+            contract=contract,
+        )
     slices = slice_attack_surface(
         report,
         classification,
@@ -215,14 +295,12 @@ def build_agent_handoff(
         contract=str(target.get("name") or ""),
     )
     if not slices:
-        return {
-            "status": "skipped",
-            "provider": "agent",
-            "reason": "no attack-surface slices",
-            "slices": [],
-            "hypotheses": [],
-            "past_lessons": past_lessons,
-        }
+        return write_fallback_handoff(
+            destination,
+            "no attack-surface slices for the in-scope contracts",
+            project_root=root,
+            contract=str(target.get("name") or contract),
+        )
     first = slices[0]
     target_contract = str(target.get("name") or first.contract)
     target_file = str(target.get("file") or "")

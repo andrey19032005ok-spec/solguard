@@ -85,9 +85,11 @@ def _read_foundry(foundry_toml: str | Path | None) -> dict[str, Any]:
         return {}
 
 
-def _iter_sources(src_dir: str | Path) -> list[Path]:
+def _iter_sources(src_dir: str | Path, scope: Any | None = None) -> list[Path]:
     root = Path(src_dir)
     if root.is_file():
+        if scope is not None and not scope.contains(root):
+            return []
         return [root]
     if not root.is_dir():
         return []
@@ -97,6 +99,8 @@ def _iter_sources(src_dir: str | Path) -> list[Path]:
             continue
         parts = {part.lower() for part in path.parts}
         if parts & {".git", "target", "node_modules", "lib", "out", "cache", "test", "tests", "script", "scripts"}:
+            continue
+        if scope is not None and not scope.contains(path):
             continue
         files.append(path)
     return files
@@ -421,9 +425,10 @@ def _scan_account_abstraction(text: str, relative: str, findings: list[dict[str,
 def scan_low_level_traps(
     src_dir: str | Path,
     foundry_toml: str | Path | None = None,
+    scope: Any | None = None,
 ) -> dict[str, Any]:
     root = Path(src_dir)
-    files = _iter_sources(root)
+    files = _iter_sources(root, scope=scope)
     foundry_path = Path(foundry_toml) if foundry_toml else _discover_foundry(root)
     foundry = _read_foundry(foundry_path)
     findings: list[dict[str, Any]] = []

@@ -83,7 +83,9 @@ def run_command(
         return {
             "command": command,
             "returncode": process.returncode,
-            "stdout": (stdout or "")[-max_chars:],
+            # ``max_chars <= 0`` keeps the full trace so the caller can apply
+            # a loss-aware compaction (verify-poc) instead of losing the head.
+            "stdout": (stdout or "") if max_chars <= 0 else (stdout or "")[-max_chars:],
             "stderr": (stderr or "")[-12000:],
             "timed_out": False,
         }

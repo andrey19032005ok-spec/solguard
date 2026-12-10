@@ -110,6 +110,9 @@ pub struct Workspace {
     inherited: InheritanceMap,
     external_env: ExternalCallEnvironment,
     pub index: Arc<WorkspaceIndex>,
+    /// Per-file parser/import warnings.  A broken file is skipped instead of
+    /// aborting the whole surface pass.
+    pub warnings: Vec<String>,
 }
 
 type InheritanceMap = HashMap<PathBuf, HashMap<String, InheritedContract>>;
@@ -127,6 +130,46 @@ impl Workspace {
         extra_remappings: &[String],
         exclude_paths: &[String],
     ) -> Result<Self> {
+        Self::discover_impl(
+            input,
+            include_libs,
+            include_tests,
+            extra_remappings,
+            exclude_paths,
+            None,
+        )
+    }
+
+    /// Discover a workspace while filtering the report list before parsing.
+    ///
+    /// Strict contest scope must be applied here, not after the AST pass: an
+    /// out-of-scope file with a parser edge must never be parsed at all.
+    pub fn discover_with_scope(
+        input: &Path,
+        include_libs: bool,
+        include_tests: bool,
+        extra_remappings: &[String],
+        exclude_paths: &[String],
+        scope: Option<&crate::scope::Scope>,
+    ) -> Result<Self> {
+        Self::discover_impl(
+            input,
+            include_libs,
+            include_tests,
+            extra_remappings,
+            exclude_paths,
+            scope,
+        )
+    }
+
+    fn discover_impl(
+        input: &Path,
+        include_libs: bool,
+        include_tests: bool,
+        extra_remappings: &[String],
+        exclude_paths: &[String],
+        scope: Option<&crate::scope::Scope>,
+    ) -> Result<Self> {
         if !input.exists() {
             bail!("path '{}' does not exist", input.display());
         }
@@ -135,7 +178,7 @@ impl Workspace {
         let root = find_project_root(&input);
         let remappings = load_remappings(&root, extra_remappings)?;
 
-        let report_files = if input.is_file() {
+        let mut report_files = if input.is_file() {
             if !is_solidity(&input) {
                 bail!("'{}' is not a .sol file", input.display());
             }
@@ -148,21 +191,30 @@ impl Workspace {
                 input.display()
             );
         };
+        if let Some(scope) = scope {
+            report_files.retain(|path| scope.contains(path));
+        }
 
         let mut queue = VecDeque::from(report_files.clone());
         let mut files = HashMap::new();
         let mut file_order = Vec::new();
+        let mut warnings = Vec::new();
 
         let parsed = report_files
             .par_iter()
             .map(|path| parse_workspace_file_with_imports(path, &root, &remappings))
-            .collect::<Result<Vec<_>>>()?;
-        for (path, file, imports) in parsed {
-            for import in imports {
-                queue.push_back(import);
+            .collect::<Vec<_>>();
+        for item in parsed {
+            match item {
+                Ok((path, file, imports)) => {
+                    for import in imports {
+                        queue.push_back(import);
+                    }
+                    file_order.push(path.clone());
+                    files.insert(path, file);
+                }
+                Err(error) => warnings.push(format!("{error:#}")),
             }
-            file_order.push(path.clone());
-            files.insert(path, file);
         }
 
         while !queue.is_empty() {
@@ -180,13 +232,18 @@ impl Workspace {
             let parsed = batch
                 .par_iter()
                 .map(|path| parse_workspace_file_with_imports(path, &root, &remappings))
-                .collect::<Result<Vec<_>>>()?;
-            for (path, file, imports) in parsed {
-                for import in imports {
-                    queue.push_back(import);
+                .collect::<Vec<_>>();
+            for item in parsed {
+                match item {
+                    Ok((path, file, imports)) => {
+                        for import in imports {
+                            queue.push_back(import);
+                        }
+                        file_order.push(path.clone());
+                        files.insert(path, file);
+                    }
+                    Err(error) => warnings.push(format!("{error:#}")),
                 }
-                file_order.push(path.clone());
-                files.insert(path, file);
             }
         }
 
@@ -199,6 +256,7 @@ impl Workspace {
             inherited,
             external_env,
             index: Arc::new(index),
+            warnings,
         })
     }
 
@@ -245,6 +303,7 @@ impl Workspace {
             inherited,
             external_env,
             index: Arc::new(index),
+            warnings: Vec::new(),
         })
     }
 

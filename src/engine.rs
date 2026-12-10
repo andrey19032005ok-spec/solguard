@@ -74,12 +74,13 @@ pub fn scan_workspace(path: &Path, config: &ScanConfig) -> Result<ScanOutput> {
         .or(config_confidence)
         .unwrap_or(profile_confidence);
     let disabled = file_config.disabled_rules();
-    let workspace = Workspace::discover_with_options(
+    let workspace = Workspace::discover_with_scope(
         path,
         config.include_libs,
         config.include_tests,
         &file_config.remappings,
         &file_config.exclude_paths,
+        config.scope.as_ref(),
     )?;
     let detectors = detectors::default_detectors();
     let git_diff = config

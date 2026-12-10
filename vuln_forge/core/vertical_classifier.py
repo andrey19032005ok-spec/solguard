@@ -245,7 +245,9 @@ def _split_words(value: str) -> list[str]:
     return [part.lower() for part in re.split(r"[^A-Za-z0-9]+", parts) if part]
 
 
-def _read_input(contracts_ast: Any) -> tuple[str, list[str], list[str]]:
+def _read_input(
+    contracts_ast: Any, scope: Any | None = None
+) -> tuple[str, list[str], list[str]]:
     """Return combined source, contract names and filenames."""
     sources: list[str] = []
     contracts: list[str] = []
@@ -253,7 +255,7 @@ def _read_input(contracts_ast: Any) -> tuple[str, list[str], list[str]]:
     if isinstance(contracts_ast, (str, Path)):
         path = Path(contracts_ast)
         if path.is_dir():
-            records = scan_repository(path)
+            records = scan_repository(path, scope=scope)
             for record in records:
                 sources.append(record["source"])
                 contracts.extend(record.get("contracts", []))
@@ -285,9 +287,15 @@ def _read_input(contracts_ast: Any) -> tuple[str, list[str], list[str]]:
     return "\n".join(sources), contracts, files
 
 
-def scan_repository(src_dir: str | Path, foundry_toml: str | Path | None = None) -> list[dict[str, Any]]:
+def scan_repository(
+    src_dir: str | Path,
+    foundry_toml: str | Path | None = None,
+    scope: Any | None = None,
+) -> list[dict[str, Any]]:
     root = Path(src_dir)
     if root.is_file():
+        if scope is not None and not scope.contains(root):
+            return []
         return [_read_solidity(root)]
     if not root.is_dir():
         raise SystemExit(f"source directory not found: {root}")
@@ -299,6 +307,8 @@ def scan_repository(src_dir: str | Path, foundry_toml: str | Path | None = None)
         if any(part in {".git", "target", "node_modules", "lib", "out", "cache"} for part in path.parts):
             continue
         if foundry_toml and path == Path(foundry_toml):
+            continue
+        if scope is not None and not scope.contains(path):
             continue
         records.append(_read_solidity(path))
     return records
@@ -329,8 +339,9 @@ def classify_vertical(
     extra_text: str = "",
     *,
     include_invariants: bool = True,
+    scope: Any | None = None,
 ) -> dict[str, Any]:
-    source, contracts, files = _read_input(contracts_ast)
+    source, contracts, files = _read_input(contracts_ast, scope=scope)
     combined = (source + "\n" + extra_text).lower()
     combined_words = [word.lower() for word in WORD_RE.findall(source + " " + extra_text)]
     contract_words = [word for name in contracts for word in _split_words(name)]

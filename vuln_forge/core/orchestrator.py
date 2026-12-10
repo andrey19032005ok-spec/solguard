@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
+import subprocess
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -657,6 +659,75 @@ def _load_knowledge(project_root: Path, classification: dict[str, Any]) -> list[
     return selected
 
 
+def _git_head(root: Path) -> str:
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return completed.stdout.strip().lower() if completed.returncode == 0 else ""
+
+
+def _preflight(
+    root: Path, expected_commit: str | None
+) -> str:
+    """Return a rejection reason, or an empty string when the audit may start."""
+    if not (root / "foundry.toml").is_file():
+        return "Not a Solidity/Foundry project: foundry.toml is missing"
+    if next(root.rglob("*.sol"), None) is None:
+        return "Not a Solidity/Foundry project: no .sol file found"
+    if expected_commit:
+        expected = str(expected_commit).strip().lower()
+        head = _git_head(root)
+        if not head:
+            return (
+                "expected commit check failed: git HEAD could not be resolved "
+                f"for {root}"
+            )
+        if not (head == expected or head.startswith(expected)):
+            return (
+                "expected commit mismatch: "
+                f"expected {expected_commit}, git HEAD is {head}"
+            )
+    return ""
+
+
+def _write_handoff(
+    root: Path,
+    surface: dict[str, Any],
+    classification: dict[str, Any],
+    knowledge: list[dict[str, Any]],
+    out_dir: str | Path | None,
+) -> dict[str, Any]:
+    """Write the agent handoff independently of Step 4 / fuzzer outcomes."""
+    from vuln_forge.core.agent_handoff import build_agent_handoff, write_fallback_handoff
+
+    destination = (
+        (Path(out_dir) / "agent_handoff").resolve()
+        if out_dir
+        else root / "centurion_output" / "agent_handoff"
+    )
+    try:
+        return build_agent_handoff(
+            root,
+            surface,
+            classification,
+            knowledge,
+            out_dir=destination,
+        )
+    except Exception as error:  # noqa: BLE001 - handoff must always exist
+        return write_fallback_handoff(
+            destination,
+            f"handoff generation failed: {error}",
+            project_root=root,
+        )
+
+
 def run_closed_loop_audit(
     project_root: str | Path,
     target: str = "",
@@ -680,11 +751,24 @@ def run_closed_loop_audit(
     medusa_config: dict[str, Any] | None = None,
     judge_platform: str = "sherlock",
     scope_file: str | Path | None = None,
+    expected_commit: str | None = None,
 ) -> dict[str, Any]:
     root = Path(project_root)
     if not root.exists():
         raise FileNotFoundError(f"project root not found: {root}")
     root = root.resolve()
+    rejection = _preflight(root, expected_commit)
+    if rejection:
+        return {
+            "project_root": str(root),
+            "status": "rejected",
+            "reason": rejection,
+            "steps": [],
+            "classification": {},
+            "confirmed": [],
+            "poc": None,
+            "calibration": {"passed": False, "checks": {}, "reason": rejection},
+        }
     scope = Scope.from_file(scope_file, root) if scope_file else None
     tools = tools_runner or StaticToolsRunner()
     forge = forge_runner or ForgeExecutor(root)
@@ -698,7 +782,11 @@ def run_closed_loop_audit(
         fixtures = []
         fixture_error = str(error)
 
-    low_report = scan_low_level_traps(root)
+    try:
+        low_report = scan_low_level_traps(root, scope=scope)
+    except TypeError:
+        # Backward-compatible with auxiliary runners/tests that accept only root.
+        low_report = scan_low_level_traps(root)
     if scope is not None:
         low_report["findings"] = [
             item
@@ -753,7 +841,10 @@ def run_closed_loop_audit(
         }
     )
 
-    classification = classify_vertical(root)
+    try:
+        classification = classify_vertical(root, scope=scope)
+    except TypeError:
+        classification = classify_vertical(root)
     knowledge = _load_knowledge(root, classification)
     steps.append(
         {
@@ -768,6 +859,23 @@ def run_closed_loop_audit(
             "knowledge_count": len(knowledge),
         }
     )
+
+    # Stage 24: the handoff is a first-class artifact, not a side effect of
+    # Step 4.  Write it before the fuzzer/symbolic stage so a parser edge,
+    # missing optional binary or failed invariant run cannot remove it.
+    handoff_result: dict[str, Any] = {
+        "status": "skipped",
+        "reason": "execution disabled",
+    }
+    if execute:
+        handoff_result = _write_handoff(
+            root,
+            attack_surface,
+            classification,
+            knowledge,
+            out_dir,
+        )
+    steps[1]["handoff"] = handoff_result
 
     hypotheses = _hypotheses(
         root,
@@ -873,45 +981,83 @@ def run_closed_loop_audit(
         }
     )
 
-    math_targets = extract_math_targets(root)
-    symbolic = {
+    math_targets: list[dict[str, Any]] = []
+    symbolic: dict[str, Any] = {
         "status": "skipped",
         "targets": math_targets,
         "reason": "execution disabled",
     }
-    if execute and math_targets:
-        source = symbolic_source(math_targets)
-        has_properties = "function testFuzz_" in source
-        if not has_properties:
+    if execute:
+        try:
+            try:
+                math_targets = extract_math_targets(root, scope=scope)
+            except TypeError:
+                math_targets = extract_math_targets(root)
             symbolic = {
                 "status": "skipped",
                 "targets": math_targets,
-                "reason": "no supported math property for the discovered signatures",
+                "reason": "no supported math target",
             }
-        elif halmos is not None and getattr(halmos, "available", False):
-            symbolic = _serial(halmos.run_symbolic, source, "CenturionSymbolic")
-            symbolic["runner"] = "halmos"
-            symbolic["targets"] = math_targets
-        elif forge is not None and getattr(forge, "available", True):
-            result = _serial(forge.run_test, source, "CenturionSymbolic")
-            status = result.get("status", "skipped")
+            if math_targets:
+                source = symbolic_source(math_targets)
+                has_properties = "function testFuzz_" in source
+                if not has_properties:
+                    symbolic = {
+                        "status": "skipped",
+                        "targets": math_targets,
+                        "reason": "no supported math property for the discovered signatures",
+                    }
+                elif halmos is not None and getattr(halmos, "available", False):
+                    symbolic = _serial(halmos.run_symbolic, source, "CenturionSymbolic")
+                    symbolic["runner"] = "halmos"
+                    symbolic["targets"] = math_targets
+                elif forge is not None and getattr(forge, "available", True):
+                    result = _serial(forge.run_test, source, "CenturionSymbolic")
+                    status = result.get("status", "skipped")
+                    symbolic = {
+                        "status": "passed" if status == "passed" else "failed" if status == "failed" else "skipped",
+                        "runner": "forge-fuzz",
+                        "trace": result.get("trace", ""),
+                        "returncode": result.get("returncode"),
+                        "reason": result.get("reason", ""),
+                        "targets": math_targets,
+                    }
+                else:
+                    symbolic = {
+                        "status": "skipped",
+                        "targets": math_targets,
+                        "reason": "neither halmos nor forge is available",
+                    }
+        except Exception as error:  # noqa: BLE001 - Step 4 must not abort the audit
             symbolic = {
-                "status": "passed" if status == "passed" else "failed" if status == "failed" else "skipped",
-                "runner": "forge-fuzz",
-                "trace": result.get("trace", ""),
-                "returncode": result.get("returncode"),
-                "reason": result.get("reason", ""),
+                "status": "failed",
                 "targets": math_targets,
+                "reason": f"symbolic step failed: {error}",
             }
-        else:
-            symbolic = {
-                "status": "skipped",
-                "targets": math_targets,
-                "reason": "neither halmos nor forge is available",
-            }
-    fuzzer = (fuzzer or "auto").lower()
-    if fuzzer not in {"foundry", "medusa", "auto"}:
-        fuzzer = "auto"
+    requested_fuzzer = (fuzzer or "auto").lower()
+    if requested_fuzzer not in {"foundry", "medusa", "auto"}:
+        requested_fuzzer = "auto"
+    halmos_present = bool(getattr(halmos, "available", False)) or bool(
+        shutil.which("halmos")
+    )
+    medusa_present = bool(medusa_available())
+    fuzzer_note = ""
+    fuzzer = requested_fuzzer
+    if requested_fuzzer == "auto" and not (halmos_present and medusa_present):
+        missing = [
+            name
+            for name, present in (("medusa", medusa_present), ("halmos", halmos_present))
+            if not present
+        ]
+        fuzzer = "foundry"
+        fuzzer_note = (
+            "auto: optional binary not installed ("
+            + ", ".join(missing)
+            + "); using foundry (informational, not a failure)"
+        )
+    elif requested_fuzzer == "medusa" and not medusa_present:
+        fuzzer = "foundry"
+        fuzzer_note = "medusa not installed; using foundry (informational, not a failure)"
     invariant_result: dict[str, Any] = {
         "status": "skipped",
         "reason": "execution disabled",
@@ -920,6 +1066,39 @@ def run_closed_loop_audit(
         "status": "skipped",
         "reason": "execution disabled",
     }
+
+    def _run_invariants() -> dict[str, Any]:
+        try:
+            return _serial(
+                run_stateful_invariants,
+                root,
+                attack_surface,
+                classification,
+                fixtures=fixtures,
+                contract=contract,
+                runs=invariant_runs,
+                depth=invariant_depth,
+                out_dir=(Path(out_dir) / "invariants") if out_dir else None,
+                scope=scope,
+            )
+        except TypeError:
+            return _serial(
+                run_stateful_invariants,
+                root,
+                attack_surface,
+                classification,
+                fixtures=fixtures,
+                contract=contract,
+                runs=invariant_runs,
+                depth=invariant_depth,
+                out_dir=(Path(out_dir) / "invariants") if out_dir else None,
+            )
+        except Exception as error:  # noqa: BLE001 - Step 4 must not abort the audit
+            return {
+                "status": "failed",
+                "reason": f"stateful invariants failed: {error}",
+            }
+
     if execute:
         medusa_config_obj: MedusaConfig | None = None
         if medusa_config:
@@ -930,33 +1109,29 @@ def run_closed_loop_audit(
                     "status": "skipped",
                     "reason": f"invalid medusa_config: {error}",
                 }
-        if fuzzer in {"medusa", "auto"} and medusa_available():
-            medusa_result = _serial(
-                run_medusa_fuzzing,
-                root,
-                attack_surface,
-                classification,
-                fixtures=fixtures,
-                contract=contract,
-                config=medusa_config_obj,
-                out_dir=(Path(out_dir) / "medusa") if out_dir else None,
-                forge_runner=forge,
-            )
-            if medusa_result.get("status") == "confirmed":
-                invariant_result = medusa_result
-                invariant_result["fuzzer"] = "medusa"
-            else:
-                invariant_result = _serial(
-                    run_stateful_invariants,
+        if fuzzer in {"medusa", "auto"} and medusa_present:
+            try:
+                medusa_result = _serial(
+                    run_medusa_fuzzing,
                     root,
                     attack_surface,
                     classification,
                     fixtures=fixtures,
                     contract=contract,
-                    runs=invariant_runs,
-                    depth=invariant_depth,
-                    out_dir=(Path(out_dir) / "invariants") if out_dir else None,
+                    config=medusa_config_obj,
+                    out_dir=(Path(out_dir) / "medusa") if out_dir else None,
+                    forge_runner=forge,
                 )
+            except Exception as error:  # noqa: BLE001 - optional fuzzer
+                medusa_result = {
+                    "status": "skipped",
+                    "reason": f"medusa failed, using foundry: {error}",
+                }
+            if medusa_result.get("status") == "confirmed":
+                invariant_result = medusa_result
+                invariant_result["fuzzer"] = "medusa"
+            else:
+                invariant_result = _run_invariants()
                 invariant_result["medusa"] = medusa_result
                 invariant_result["fuzzer"] = "foundry-fallback"
         elif fuzzer in {"medusa", "auto"}:
@@ -964,32 +1139,19 @@ def run_closed_loop_audit(
                 "status": "skipped",
                 "reason": "medusa not installed",
             }
-            invariant_result = _serial(
-                run_stateful_invariants,
-                root,
-                attack_surface,
-                classification,
-                fixtures=fixtures,
-                contract=contract,
-                runs=invariant_runs,
-                depth=invariant_depth,
-                out_dir=(Path(out_dir) / "invariants") if out_dir else None,
-            )
+            invariant_result = _run_invariants()
             invariant_result["medusa"] = medusa_result
             invariant_result["fuzzer"] = "foundry"
         else:
-            invariant_result = _serial(
-                run_stateful_invariants,
-                root,
-                attack_surface,
-                classification,
-                fixtures=fixtures,
-                contract=contract,
-                runs=invariant_runs,
-                depth=invariant_depth,
-                out_dir=(Path(out_dir) / "invariants") if out_dir else None,
-            )
-            medusa_result = {"status": "skipped", "reason": "fuzzer=foundry"}
+            invariant_result = _run_invariants()
+            medusa_result = {
+                "status": "skipped",
+                "reason": (
+                    "medusa not installed"
+                    if not medusa_present
+                    else "fuzzer=foundry"
+                ),
+            }
             invariant_result["medusa"] = medusa_result
             invariant_result["fuzzer"] = "foundry"
     steps.append(
@@ -1002,6 +1164,12 @@ def run_closed_loop_audit(
             "invariant": invariant_result,
             "medusa": medusa_result,
             "fuzzer": fuzzer,
+            "requested_fuzzer": requested_fuzzer,
+            "optional_tools": {
+                "medusa": medusa_present,
+                "halmos": halmos_present,
+            },
+            "fuzzer_note": fuzzer_note,
         }
     )
 
@@ -1209,7 +1377,20 @@ def run_closed_loop_audit(
         {
             "step": 5,
             "name": "Platform Calibration Gate",
-            "status": "passed" if calibration.get("passed") else "blocked",
+            "status": (
+                "passed"
+                if calibration.get("passed")
+                else "skipped"
+                if poc is None
+                else "blocked"
+            ),
+            "reason": (
+                ""
+                if calibration.get("passed")
+                else "no confirmed hypothesis"
+                if poc is None
+                else calibration.get("reason", "judge calibration rejected impact")
+            ),
             "calibration": calibration,
         }
     )
@@ -1234,6 +1415,16 @@ def run_closed_loop_audit(
         "confirmed": [hypothesis.to_dict() for hypothesis in confirmed],
         "poc": poc,
         "calibration": calibration,
+        "handoff": handoff_result,
+        "fuzzer": {
+            "requested": requested_fuzzer,
+            "effective": fuzzer,
+            "note": fuzzer_note,
+            "optional_tools": {
+                "medusa": medusa_present,
+                "halmos": halmos_present,
+            },
+        },
     }
     try:
         payload["triage_pack"] = build_triage_pack(

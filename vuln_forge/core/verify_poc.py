@@ -28,6 +28,89 @@ TEST_FUNCTION = re.compile(
 )
 CONTRACT = re.compile(r"\bcontract\s+([A-Za-z_]\w*)")
 
+TRACE_LIMIT = 200_000
+TRACE_KEEP = re.compile(
+    r"(?:"
+    r"emit\b|log_named|log\(|event\b|Events emitted|console\.|"
+    r"\[PASS\]|\[FAIL\]|Suite result|Test result|Ran \d+ tests|"
+    r"assert(?:Gt|Ge|Lt|Le|Eq)?\b|revert\b|Error:|CenturionAttack::|"
+    r"Traces:|test_[A-Za-z0-9_]+::"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _compact_trace(text: str, limit: int = TRACE_LIMIT) -> str:
+    """Keep the head, every emit/log/event line and the final result tail.
+
+    A 16-epoch ``-vvvv`` trace can exceed 200k characters.  Cutting only the
+    tail (the old ``[-max_chars:]`` behaviour) hides the setup and the emitted
+    metrics; failing the verifier is also wrong.  This helper preserves the
+    beginning of the trace, all diagnostic/log lines from the middle and the
+    final ``[PASS]``/``[FAIL]`` result, marking every removed block with
+    ``[truncated]``.
+    """
+    if not text or len(text) <= limit:
+        return text
+    lines = text.splitlines(keepends=True)
+    marker = "[truncated]\n"
+    marker_len = len(marker) * 2
+    head_budget = max(1, limit // 5)
+    tail_budget = max(1, limit // 2)
+
+    head: list[str] = []
+    used = 0
+    for line in lines:
+        if used + len(line) > head_budget:
+            break
+        head.append(line)
+        used += len(line)
+
+    tail: list[str] = []
+    used = 0
+    for line in reversed(lines):
+        if used + len(line) > tail_budget:
+            break
+        tail.append(line)
+        used += len(line)
+    tail.reverse()
+
+    head_end = len(head)
+    tail_start = max(head_end, len(lines) - len(tail))
+    highlighted = [
+        line for line in lines[head_end:tail_start] if TRACE_KEEP.search(line)
+    ]
+
+    remaining = limit - marker_len - sum(len(line) for line in head) - sum(
+        len(line) for line in tail
+    )
+    if remaining > 0 and highlighted:
+        total = sum(len(line) for line in highlighted)
+        if total > remaining:
+            keep: list[tuple[int, str]] = []
+            spent = 0
+            left, right = 0, len(highlighted) - 1
+            turn = 0
+            while left <= right:
+                index = left if turn % 2 == 0 else right
+                line = highlighted[index]
+                if spent + len(line) > remaining:
+                    break
+                keep.append((index, line))
+                spent += len(line)
+                if turn % 2 == 0:
+                    left += 1
+                else:
+                    right -= 1
+                turn += 1
+            highlighted = [line for _, line in sorted(keep, key=lambda item: item[0])]
+
+    result = "".join(head) + marker + "".join(highlighted) + marker + "".join(tail)
+    if len(result) > limit:
+        keep = max(0, limit - len(marker))
+        result = text[: keep // 2] + marker + text[-(keep - keep // 2) :]
+    return result
+
 
 def _function_bodies(source: str) -> list[tuple[str, str]]:
     masked = _mask_non_code(source)
@@ -137,7 +220,7 @@ def verify_poc(
     attack_class: str = "",
     platform: str = "sherlock",
     out_dir: str | Path | None = None,
-    timeout: int = 180,
+    timeout: int = 600,
 ) -> dict[str, Any]:
     root = Path(project_root).resolve()
     source_path = Path(poc_path)
@@ -191,7 +274,9 @@ def verify_poc(
             command,
             root,
             timeout=timeout,
-            max_chars=200_000,
+            # Keep the full trace; compact it below so the head, emitted
+            # metrics and the final result survive a >200k-character run.
+            max_chars=0,
             env={"FOUNDRY_DYNAMIC_TEST_LINKING": "false"},
         )
     finally:
@@ -201,8 +286,12 @@ def verify_poc(
             except OSError:
                 pass
 
-    status = _forge_status(result)
-    trace = (str(result.get("stdout") or "") + "\n" + str(result.get("stderr") or ""))[-20000:]
+    full_stdout = str(result.get("stdout") or "")
+    full_stderr = str(result.get("stderr") or "")
+    status = _forge_status({**result, "stdout": full_stdout, "stderr": full_stderr})
+    result["stdout"] = _compact_trace(full_stdout)
+    result["stderr"] = _compact_trace(full_stderr, limit=12_000)
+    trace = (str(result.get("stdout") or "") + "\n" + str(result.get("stderr") or "")).strip()
     poc = {
         "source": source,
         "trace": trace,

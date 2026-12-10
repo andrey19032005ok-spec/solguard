@@ -615,6 +615,10 @@ class ClosedLoopTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "src").mkdir()
+            (root / "foundry.toml").write_text(
+                '[profile.default]\nsrc = "src"\ntest = "test"\n',
+                encoding="utf-8",
+            )
             (root / "src/Vault.sol").write_text("pragma solidity ^0.8.20; contract Vault {}", encoding="utf-8")
             result = run_closed_loop_audit(root, execute=False)
             self.assertEqual(result["status"], "static_only")

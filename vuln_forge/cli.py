@@ -84,9 +84,14 @@ def main(argv: list[str] | None = None) -> int:
     )
     audit.add_argument(
         "--judge-platform",
-        choices=["sherlock", "c4", "cantina"],
+        choices=["sherlock", "c4", "cantina", "immunefi", "codehawks", "hats"],
         default="sherlock",
         help="contest rules used by the judge calibration gate",
+    )
+    audit.add_argument(
+        "--expected-commit",
+        default=None,
+        help="fail unless git HEAD matches this full hash or prefix",
     )
     audit.add_argument("--no-execute", action="store_true")
     audit.add_argument("--json", action="store_true")
@@ -114,8 +119,14 @@ def main(argv: list[str] | None = None) -> int:
     verify.add_argument("--attack-class", default="")
     verify.add_argument(
         "--platform",
-        choices=["sherlock", "c4", "cantina"],
+        choices=["sherlock", "c4", "cantina", "immunefi", "codehawks", "hats"],
         default="sherlock",
+    )
+    verify.add_argument(
+        "--timeout",
+        type=int,
+        default=600,
+        help="forge wall-clock timeout in seconds (default: 600)",
     )
     verify.add_argument("--out", default=None)
     verify.add_argument("--json", action="store_true")
@@ -176,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
     record.add_argument("--name", required=True, help="contest / protocol name")
     record.add_argument(
         "--platform",
-        choices=["sherlock", "c4", "cantina"],
+        choices=["sherlock", "c4", "cantina", "immunefi", "codehawks", "hats"],
         default="sherlock",
     )
     record.add_argument("--types", default="", help="comma-separated protocol types")
@@ -272,6 +283,7 @@ def main(argv: list[str] | None = None) -> int:
                 fuzzer=args.fuzzer,
                 judge_platform=args.judge_platform,
                 scope_file=args.scope_file,
+                expected_commit=args.expected_commit,
             )
         _print(result if args.json else _format_audit(result), args.json)
         return 0 if result["status"] in {"confirmed", "static_only", "inconclusive"} else 1
@@ -306,6 +318,7 @@ def main(argv: list[str] | None = None) -> int:
             attack_class=args.attack_class,
             platform=args.platform,
             out_dir=args.out,
+            timeout=args.timeout,
         )
         _print(result if args.json else _format_verify_poc(result), args.json)
         return 0 if result["status"] == "confirmed" else 1
@@ -481,6 +494,8 @@ def _format_audit(result: dict) -> str:
         f"Centurion closed loop: {result['status']}",
         f"project: {result['project_root']}",
     ]
+    if result.get("reason"):
+        lines.append(f"reason: {result['reason']}")
     onchain = result.get("onchain")
     if onchain:
         lines.append(f"on-chain: {onchain.get('address')} chain={onchain.get('chain')}")

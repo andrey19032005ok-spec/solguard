@@ -11,10 +11,13 @@ Foundry's ERC-20 ``deal`` cheatcode, so ``check_*`` funds a local mock token via
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+logger = logging.getLogger(__name__)
 
 MATH_NAMES = (
     "convertToShares",
@@ -167,7 +170,9 @@ def _shares_getter(text: str) -> str:
     return ""
 
 
-def extract_math_targets(project_root: str | Path) -> list[dict[str, Any]]:
+def extract_math_targets(
+    project_root: str | Path, scope: Any | None = None
+) -> list[dict[str, Any]]:
     root = Path(project_root)
     targets: dict[tuple[str, str, int], MathTarget] = {}
     pair_candidates: dict[tuple[str, str], str] = {}
@@ -177,7 +182,13 @@ def extract_math_targets(project_root: str | Path) -> list[dict[str, Any]]:
             for part in path.parts
         ):
             continue
-        text = path.read_text(encoding="utf-8", errors="replace")
+        if scope is not None and not scope.contains(path):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError as error:
+            logger.warning("skipping unreadable Solidity file %s: %s", path, error)
+            continue
         relative = str(path.relative_to(root)).replace("\\", "/")
         for contract_match in _CONTRACT.finditer(text):
             if contract_match.group(1) == "contract":

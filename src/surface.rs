@@ -218,10 +218,10 @@ pub fn analyze_with_scope(
     contract_filter: Option<&str>,
     scope: Option<&crate::scope::Scope>,
 ) -> Result<SurfaceReport> {
-    let workspace = Workspace::discover(path, false, false)?;
+    let workspace = Workspace::discover_with_scope(path, false, false, &[], &[], scope)?;
     let root = workspace.root.clone();
     let mut contracts = Vec::new();
-    let mut warnings = Vec::new();
+    let mut warnings = workspace.warnings.clone();
     let mut files_analyzed = 0usize;
 
     for file in &workspace.report_files {
@@ -1617,5 +1617,56 @@ mod tests {
         assert!(markdown.contains("Entry points"));
         assert!(markdown.contains("Access control"));
         assert!(markdown.contains("onlyOwner"));
+    }
+
+    #[test]
+    fn scope_is_applied_before_parsing_and_broken_files_are_skipped() {
+        use std::fs;
+        let dir =
+            std::env::temp_dir().join(format!("solguard-surface-scope-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("src")).expect("src");
+        fs::write(
+            dir.join("foundry.toml"),
+            "[profile.default]\nsrc = \"src\"\ntest = \"test\"\n",
+        )
+        .expect("foundry.toml");
+        fs::write(
+            dir.join("src/InScope.sol"),
+            "pragma solidity ^0.8.20; contract InScope { uint256 public x; function set(uint256 v) external { x = v; } }",
+        )
+        .expect("in-scope");
+        fs::write(
+            dir.join("src/OutOfScopeBroken.sol"),
+            "pragma solidity ^0.8.20; contract Broken { function ( }",
+        )
+        .expect("broken");
+        fs::write(dir.join("scope.txt"), "src/InScope.sol\n").expect("scope");
+
+        let scope =
+            crate::scope::Scope::from_file(&dir.join("scope.txt"), &dir).expect("parse scope");
+        let scoped =
+            analyze_with_scope(&dir, Some("InScope"), Some(&scope)).expect("scoped surface");
+        assert_eq!(scoped.contracts.len(), 1);
+        assert!(
+            scoped
+                .warnings
+                .iter()
+                .all(|warning| !warning.contains("OutOfScopeBroken.sol")),
+            "out-of-scope broken file must never reach the parser: {:?}",
+            scoped.warnings
+        );
+
+        let unscoped = analyze(&dir, Some("InScope")).expect("unscoped surface");
+        assert_eq!(unscoped.contracts.len(), 1);
+        assert!(
+            unscoped
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("OutOfScopeBroken.sol")),
+            "broken file should be logged and skipped: {:?}",
+            unscoped.warnings
+        );
+        let _ = fs::remove_dir_all(dir);
     }
 }

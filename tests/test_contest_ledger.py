@@ -94,13 +94,67 @@ def test_record_contest_parses_centurion_output(tmp_path: Path, monkeypatch) -> 
         project, "Onlend", "sherlock", "lending,multi_irm"
     )
     record = result["record"]
-    assert record["hits"] == 1
+    assert record["hits"] == 0
+    assert result["confirmed_pocs"] == 1
+    assert result["submissions"] == 1
     assert record["over_downgraded"] == 1
     assert record["dismissed"] == 1
     assert record["protocol_types"] == ["lending", "multi_irm"]
     assert (history / "contests.jsonl").is_file()
     stored = contest_ledger.read_jsonl(history / "contests.jsonl")
     assert len(stored) == 1 and stored[0]["contest"] == "Onlend"
+
+
+def test_record_contest_counts_one_folder_with_three_files_once(
+    tmp_path: Path, monkeypatch
+) -> None:
+    history = tmp_path / "history"
+    monkeypatch.setenv("SOLGUARD_HISTORY_DIR", str(history))
+    project = tmp_path / "project"
+    poc_dir = project / "centurion_output" / "CONFIRMED_POCS" / "H1_finding"
+    poc_dir.mkdir(parents=True)
+    (poc_dir / "CenturionAttack.t.sol").write_text("// poc", encoding="utf-8")
+    (poc_dir / "EXPORTED_REPORT.md").write_text("# report", encoding="utf-8")
+    (poc_dir / "verification.json").write_text(
+        json.dumps({"status": "confirmed", "judge": {"valid": True}}),
+        encoding="utf-8",
+    )
+    result = contest_ledger.record_contest(
+        project, "AlchemixV3", "immunefi", "lending,vault"
+    )
+    assert result["confirmed_pocs"] == 1
+    assert result["submissions"] == 0
+    assert result["record"]["hits"] == 0
+
+
+def test_record_contest_keeps_postmortem_hits_on_refresh(
+    tmp_path: Path, monkeypatch
+) -> None:
+    history = tmp_path / "history"
+    monkeypatch.setenv("SOLGUARD_HISTORY_DIR", str(history))
+    project = tmp_path / "project"
+    (project / "centurion_output" / "CONFIRMED_POCS").mkdir(parents=True)
+    first = contest_ledger.record_contest(project, "Refresh", "codehawks", "lending")
+    assert first["record"]["hits"] == 0
+    contest_ledger.postmortem(
+        contest="Refresh",
+        outcome="HIT",
+        severity="High",
+        lesson_id="refresh-hit",
+    )
+    second = contest_ledger.record_contest(project, "Refresh", "codehawks", "lending")
+    assert second["record"]["hits"] == 1
+
+
+def test_record_contest_rejects_unknown_platform(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    try:
+        contest_ledger.record_contest(project, "Bad", "unknown-platform")
+    except ValueError as error:
+        assert "unsupported platform" in str(error)
+    else:  # pragma: no cover - defensive
+        raise AssertionError("unknown platform must be rejected")
 
 
 def test_postmortem_deduplicates_and_recomputes_counters(

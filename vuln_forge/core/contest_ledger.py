@@ -29,6 +29,7 @@ PACKAGE_ROOT = Path(__file__).resolve().parents[2]
 HISTORY_DIR_ENV = "SOLGUARD_HISTORY_DIR"
 CONTEST_FILE = "contests.jsonl"
 LESSON_FILE = "lessons.jsonl"
+PLATFORMS = ("sherlock", "c4", "cantina", "immunefi", "codehawks", "hats")
 OUTCOMES = ("HIT", "MISSED", "OVER_DOWNGRADED", "DISMISSED")
 OUTCOME_PRIORITY = {"MISSED": 0, "OVER_DOWNGRADED": 1, "HIT": 2, "DISMISSED": 3}
 SECTION_TITLES = {
@@ -129,6 +130,60 @@ def _count_files(directory: Path) -> int:
     )
 
 
+def _verified_poc_dirs(directory: Path) -> set[Path]:
+    """Return unique confirmed-PoC folders (not individual .t.sol/.md/.json files)."""
+    confirmed: set[Path] = set()
+    if not directory.is_dir():
+        return confirmed
+    for verification in directory.rglob("verification.json"):
+        try:
+            payload = json.loads(verification.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if str(payload.get("status", "")).casefold() == "confirmed":
+            confirmed.add(verification.parent.resolve())
+    return confirmed
+
+
+def _count_confirmed_pocs(directory: Path) -> int:
+    """Count one finding once, even when it ships .t.sol + .md + .json."""
+    if not directory.is_dir():
+        return 0
+    confirmed_dirs = _verified_poc_dirs(directory)
+    if confirmed_dirs:
+        return len(confirmed_dirs)
+    # Flat layout without verification.json manifests: one unique .t.sol.
+    flat = {
+        path.resolve()
+        for path in directory.rglob("*.t.sol")
+        if path.is_file() and not path.name.startswith(".")
+    }
+    return len(flat)
+
+
+def _count_submissions(directory: Path) -> int:
+    """Count prepared findings, preferring one report per finding."""
+    if not directory.is_dir():
+        return 0
+    reports = {
+        path.resolve()
+        for path in directory.rglob("*.md")
+        if path.is_file() and not path.name.startswith(".")
+    }
+    if reports:
+        return len(reports)
+    return _count_files(directory)
+
+
+def _validate_platform(platform: str) -> str:
+    value = str(platform or "").strip().casefold()
+    if value not in PLATFORMS:
+        raise ValueError(
+            f"unsupported platform {platform!r}; expected one of {', '.join(PLATFORMS)}"
+        )
+    return value
+
+
 def _parse_second_pass(path: Path) -> dict[str, int]:
     counts = {"over_downgraded": 0, "dismissed": 0}
     if not path.is_file():
@@ -188,18 +243,18 @@ def record_contest(
     project = Path(project_dir).expanduser().resolve()
     if not project.exists():
         raise ValueError(f"project directory does not exist: {project}")
+    platform = _validate_platform(platform)
     output = project / "centurion_output"
     if not output.is_dir() and project.name == "centurion_output":
         output = project
-    confirmed = _count_files(output / "CONFIRMED_POCS")
-    submissions = _count_files(output / "SUBMISSIONS")
+    confirmed = _count_confirmed_pocs(output / "CONFIRMED_POCS")
+    submissions = _count_submissions(output / "SUBMISSIONS")
     second = _parse_second_pass(output / "LOW_QA" / "SECOND_PASS.md")
     types = _types(protocol_types)
     root = Path(directory) if directory else history_dir()
     contests_path = root / CONTEST_FILE
     records = read_jsonl(contests_path)
     existing = _find_contest(records, name, platform)
-    hits = max(confirmed, submissions)
     if existing is None:
         record = {
             "id": slugify(name, fallback="contest"),
@@ -208,7 +263,9 @@ def record_contest(
             "date": date.today().strftime("%Y-%m"),
             "protocol_types": types,
             "repo_commit": _git_commit(project),
-            "hits": hits,
+            # Draft before judging: never claim a hit from prepared PoCs.
+            # Only ``postmortem`` may set real HIT counters.
+            "hits": 0,
             "missed": 0,
             "over_downgraded": second["over_downgraded"],
             "dismissed": second["dismissed"],
@@ -229,7 +286,7 @@ def record_contest(
                 {*_types(record.get("protocol_types")), *types}
             )
         record["repo_commit"] = record.get("repo_commit") or _git_commit(project)
-        record["hits"] = max(int(record.get("hits") or 0), hits)
+        # Keep whatever postmortem decided; a draft refresh must not invent hits.
         record["over_downgraded"] = max(
             int(record.get("over_downgraded") or 0), second["over_downgraded"]
         )
@@ -272,12 +329,15 @@ def _normalize_lesson(
         card.get("final_severity") or card.get("severity") or "Medium"
     ).strip()
     types = _types(card.get("protocol_types") or defaults.get("protocol_types"))
+    platform = str(
+        card.get("platform") or defaults.get("platform") or ""
+    ).strip()
+    if platform:
+        platform = _validate_platform(platform)
     return {
         "id": lesson_id,
         "contest": contest,
-        "platform": str(
-            card.get("platform") or defaults.get("platform") or ""
-        ).strip(),
+        "platform": platform,
         "protocol_types": types,
         "outcome": outcome,
         "final_severity": severity,
