@@ -1,16 +1,24 @@
-"""Stage 25: cross-role ``STATE_BRIDGES.md`` generator.
+"""Stage 25/26: cross-role ``STATE_BRIDGES.md`` generator.
 
 The attack surface already records every state variable with its readers and
 writers.  A cross-role bug usually hides where two contracts or two role flows
 touch the same accounting point (for example ``Transmuter`` and
 ``AlchemistV3``, or ``CfdEngine`` and ``HousePool``).  This module turns the
 surface into concrete ``Writer -> Reader`` pairs with ``file:line`` anchors.
+
+Stage 26 adds a noise filter: same-name variables shared by homogenous clones
+(``Pool``/``Pool``, ``HookReceiver``/``HookReceiver``, ``IRM``/``IRM``) are
+counted but kept out of the main Top-25 list.  Cross-contract and cross-role
+pairs with accounting/price state are ranked first.  The summary retains the
+full counts, so suppressed noise is visible rather than silently discarded.
 """
 
 from __future__ import annotations
 
 import re
 from typing import Any
+
+TOP_BRIDGES = 25
 
 BRIDGE_INDICATORS = (
     "nav",
@@ -38,6 +46,71 @@ BRIDGE_INDICATORS = (
     "watermark",
     "checkpoint",
 )
+
+# Variables whose cross-clone occurrence is usually real shared accounting or
+# price state, not merely the same storage slot in two identical implementations.
+HIGH_SIGNAL_VARIABLES = (
+    "nav",
+    "totalassets",
+    "freeassets",
+    "totaldeposited",
+    "principal",
+    "debt",
+    "collateral",
+    "markprice",
+    "pending",
+    "unassigned",
+    "reserve",
+    "supply",
+    "shares",
+    "liquidity",
+    "watermark",
+    "checkpoint",
+)
+
+# Contract-name families that are frequently deployed as sibling clones.  A
+# same-name, non-accounting variable shared by two members of one family is the
+# classic STATE_BRIDGES noise case (fee-share counters, hook bitmaps, config).
+CLONE_FAMILIES = (
+    "pool",
+    "hook",
+    "receiver",
+    "irm",
+    "adapter",
+    "token",
+    "vault",
+    "evaluator",
+    "engine",
+)
+
+CONFIG_EXACT = {
+    "pool",
+    "asset",
+    "factory",
+    "implementation",
+    "version",
+    "nonce",
+    "domainseparator",
+    "decimals",
+    "owner",
+    "admin",
+}
+CONFIG_TOKENS = (
+    "lendingcore",
+    "hookreceiver",
+    "beforehookbitmap",
+    "afterhookbitmap",
+    "flashloansenabled",
+    "operatorfeerecipient",
+    "feeregistry",
+    "caps",
+    "whitelist",
+)
+
+SPECIAL_SEAMS = {
+    ("Transmuter", "AlchemistV3"),
+    ("CfdEngine", "HousePool"),
+}
 
 ROLE_TOKENS = (
     ("liquidator", ("liquidat", "auction", "seize")),
@@ -103,6 +176,120 @@ def _ref_line(ref: dict[str, Any]) -> int:
         return int(ref.get("line") or 0)
     except (TypeError, ValueError):
         return 0
+
+
+def _family(name: str) -> str:
+    normalized = _normalized(name)
+    for family in CLONE_FAMILIES:
+        if family in normalized:
+            return family
+    return ""
+
+
+def _is_clone_noise(bridge: dict[str, Any]) -> tuple[bool, str]:
+    """Suppress same-name state shared by homogenous clones when it is config."""
+    if not bridge.get("cross_contract"):
+        return False, ""
+    writer_contract = str(bridge["writer"].get("contract") or "")
+    reader_contract = str(bridge["reader"].get("contract") or "")
+    writer_family = _family(writer_contract)
+    reader_family = _family(reader_contract)
+    if not writer_family or writer_family != reader_family:
+        return False, ""
+    variable = _normalized(str(bridge.get("variable") or ""))
+    if variable in CONFIG_EXACT or any(token in variable for token in CONFIG_TOKENS):
+        return (
+            True,
+            f"`{bridge.get('variable')}` is config/dependency state, not a "
+            "cross-role accounting bridge",
+        )
+    if "fee" in variable:
+        return (
+            True,
+            f"same {writer_family} clone family; `{bridge.get('variable')}` is "
+            "fee/config state, not shared accounting",
+        )
+    if any(token in variable for token in HIGH_SIGNAL_VARIABLES):
+        return False, ""
+    return (
+        True,
+        f"same {writer_family} clone family; `{bridge.get('variable')}` is "
+        "non-accounting/config state",
+    )
+
+
+def _bridge_score(bridge: dict[str, Any]) -> int:
+    score = 0
+    if bridge.get("cross_contract"):
+        score += 40
+    if bridge.get("cross_role"):
+        score += 25
+    variable = _normalized(str(bridge.get("variable") or ""))
+    if any(token in variable for token in HIGH_SIGNAL_VARIABLES):
+        score += 20
+    writer = bridge.get("writer") or {}
+    reader = bridge.get("reader") or {}
+    if writer.get("auth") or str(reader.get("role") or "") == "governance/admin":
+        score += 5
+    if writer.get("contract") == reader.get("contract"):
+        score -= 10
+    if writer.get("function") == reader.get("function"):
+        score -= 5
+    pair = {str(writer.get("contract") or ""), str(reader.get("contract") or "")}
+    if any(pair == set(item) for item in SPECIAL_SEAMS):
+        score += 60
+    return score
+
+
+def _top_bridge_variables(variable_rows: list[dict[str, Any]], limit: int = TOP_BRIDGES) -> list[dict[str, Any]]:
+    return variable_rows[: max(1, limit)]
+
+
+def _select_top_bridges(
+    bridges: list[dict[str, Any]],
+    *,
+    limit: int = TOP_BRIDGES,
+) -> list[dict[str, Any]]:
+    """Pick a diverse Top-25 instead of 25 rows for one noisy variable."""
+    selected: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str, str, str]] = set()
+
+    def key(item: dict[str, Any]) -> tuple[str, str, str, str, str]:
+        writer = item.get("writer") or {}
+        reader = item.get("reader") or {}
+        return (
+            str(item.get("variable") or ""),
+            str(writer.get("contract") or ""),
+            str(writer.get("function") or ""),
+            str(reader.get("contract") or ""),
+            str(reader.get("function") or ""),
+        )
+
+    for per_variable, per_contract_pair in ((3, 2), (6, 4), (None, None)):
+        variable_counts: dict[str, int] = {}
+        pair_counts: dict[tuple[str, str], int] = {}
+        for item in bridges:
+            item_key = key(item)
+            if item_key in seen:
+                continue
+            variable = str(item.get("variable") or "")
+            writer = item.get("writer") or {}
+            reader = item.get("reader") or {}
+            pair = (
+                str(writer.get("contract") or ""),
+                str(reader.get("contract") or ""),
+            )
+            if per_variable is not None and variable_counts.get(variable, 0) >= per_variable:
+                continue
+            if per_contract_pair is not None and pair_counts.get(pair, 0) >= per_contract_pair:
+                continue
+            selected.append(item)
+            seen.add(item_key)
+            variable_counts[variable] = variable_counts.get(variable, 0) + 1
+            pair_counts[pair] = pair_counts.get(pair, 0) + 1
+            if len(selected) >= limit:
+                return selected[:limit]
+    return selected[:limit]
 
 
 def build_state_bridges(surface: dict[str, Any] | None) -> dict[str, Any]:
@@ -210,23 +397,27 @@ def build_state_bridges(surface: dict[str, Any] | None) -> dict[str, Any]:
                     continue
                 if writer["contract"] == reader["contract"] and writer["role"] == reader["role"]:
                     continue
-                bridges.append(
-                    {
-                        "variable": entry["name"],
-                        "type": entry["type"],
-                        "writer": writer,
-                        "reader": reader,
-                        "cross_contract": writer["contract"] != reader["contract"],
-                        "cross_role": writer["role"] != reader["role"],
-                        "contracts": contracts,
-                        "roles": roles,
-                    }
-                )
-    # Keep the report bounded and stable: cross-contract first, then line order.
+                bridge = {
+                    "variable": entry["name"],
+                    "type": entry["type"],
+                    "writer": writer,
+                    "reader": reader,
+                    "cross_contract": writer["contract"] != reader["contract"],
+                    "cross_role": writer["role"] != reader["role"],
+                    "contracts": contracts,
+                    "roles": roles,
+                }
+                noise, reason = _is_clone_noise(bridge)
+                bridge["trivial"] = noise
+                bridge["noise_reason"] = reason
+                bridge["score"] = _bridge_score(bridge)
+                bridges.append(bridge)
+    # Cross-contract and cross-role pairs with accounting/price state first;
+    # same-name clone/config pairs are counted but kept out of the Top-25.
     bridges.sort(
         key=lambda item: (
-            0 if item["cross_contract"] else 1,
-            0 if item["cross_role"] else 1,
+            0 if not item["trivial"] else 1,
+            -int(item.get("score", 0)),
             str(item["variable"]),
             str(item["writer"]["contract"]),
             str(item["writer"]["function"]),
@@ -248,15 +439,39 @@ def build_state_bridges(surface: dict[str, Any] | None) -> dict[str, Any]:
         seen.add(key)
         unique_bridges.append(bridge)
 
+    relevant = [item for item in unique_bridges if not item["trivial"]]
+    trivial = [item for item in unique_bridges if item["trivial"]]
+    top_bridges = _select_top_bridges(relevant)
+    suppressed_examples = [
+        {
+            "variable": item["variable"],
+            "writer": f"{item['writer']['contract']}.{item['writer']['function']}",
+            "reader": f"{item['reader']['contract']}.{item['reader']['function']}",
+            "reason": item.get("noise_reason") or "clone/config noise",
+        }
+        for item in trivial[:8]
+    ]
+
+    variable_scores: dict[str, int] = {}
+    for item in relevant:
+        key = _normalized(str(item["variable"]))
+        variable_scores[key] = max(
+            variable_scores.get(key, 0), int(item.get("score", 0))
+        )
+
     variable_rows = []
+    all_variable_count = len(variables)
     for key, entry in sorted(
         variables.items(),
         key=lambda item: (
+            -variable_scores.get(item[0], 0),
             -len(item[1]["contracts"]),
             -len(item[1]["writers"]),
             item[1]["name"],
         ),
     ):
+        if key not in variable_scores:
+            continue
         roles = sorted(
             {item["role"] for item in [*entry["writers"], *entry["readers"]] if item.get("role")}
         )
@@ -268,6 +483,7 @@ def build_state_bridges(surface: dict[str, Any] | None) -> dict[str, Any]:
                 "type": entry["type"],
                 "contracts": sorted(entry["contracts"]),
                 "roles": roles,
+                "score": variable_scores.get(key, 0),
                 "writers": [
                     f"{item['contract']}.{item['function']}"
                     for item in entry["writers"]
@@ -285,16 +501,27 @@ def build_state_bridges(surface: dict[str, Any] | None) -> dict[str, Any]:
         for contract in report.get("contracts", []) or []
         if isinstance(contract, dict)
     }
-    for pair in (
-        ("Transmuter", "AlchemistV3"),
-        ("CfdEngine", "HousePool"),
-    ):
+    for pair in SPECIAL_SEAMS:
         if set(pair) <= contract_names:
             special.append({"pair": pair, "detected": True})
 
+    all_variable_rows = variable_rows
+    top_variables = _top_bridge_variables(all_variable_rows)
+    cross_contract_count = sum(1 for item in unique_bridges if item["cross_contract"])
+    cross_role_count = sum(1 for item in unique_bridges if item["cross_role"])
     return {
-        "variables": variable_rows,
-        "bridges": unique_bridges[:400],
+        "variables": top_variables,
+        "variable_count": len(all_variable_rows),
+        "suppressed_variable_count": max(0, all_variable_count - len(all_variable_rows)),
+        "bridges": top_bridges,
+        "bridge_count": len(unique_bridges),
+        "top_bridge_count": len(top_bridges),
+        "relevant_bridge_count": len(relevant),
+        "trivial_bridge_count": len(trivial),
+        "filtered_bridge_count": len(trivial),
+        "cross_contract_count": cross_contract_count,
+        "cross_role_count": cross_role_count,
+        "suppressed_examples": suppressed_examples,
         "role_streams": {
             role: {
                 "functions": len({item["function"] for item in items}),
@@ -303,21 +530,26 @@ def build_state_bridges(surface: dict[str, Any] | None) -> dict[str, Any]:
             for role, items in sorted(role_streams.items())
         },
         "special_seams": special,
-        "bridge_count": len(unique_bridges),
     }
 
 
 def render_state_bridges(payload: dict[str, Any], *, project: str = "") -> str:
-    """Render ``STATE_BRIDGES.md`` with concrete cross-role writer/reader pairs."""
+    """Render ``STATE_BRIDGES.md`` with a noise-filtered Top-25 bridge list."""
     lines = [
-        "# STATE_BRIDGES — cross-role accounting seams (Stage 25)",
+        "# STATE_BRIDGES — cross-role accounting seams (Stage 26)",
         "",
         "Shared accounting, price and external-state points read or written by two or "
         "more contracts or role flows. Each row is a review seam, not a confirmed bug.",
         "",
         f"- project: `{project or 'unknown'}`",
-        f"- bridge variables: {len(payload.get('variables') or [])}",
-        f"- writer -> reader pairs: {payload.get('bridge_count', 0)}",
+        f"- bridge variables: {payload.get('variable_count', len(payload.get('variables') or []))} "
+        f"(Top-{TOP_BRIDGES} table: {len(payload.get('variables') or [])}; "
+        f"suppressed clone/config: {payload.get('suppressed_variable_count', 0)})",
+        f"- writer → reader pairs: {payload.get('bridge_count', 0)} "
+        f"(cross-contract: {payload.get('cross_contract_count', 0)}; "
+        f"cross-role: {payload.get('cross_role_count', 0)})",
+        f"- Top-{TOP_BRIDGES} shown: {payload.get('top_bridge_count', len(payload.get('bridges') or []))}; "
+        f"suppressed clone/config noise: {payload.get('trivial_bridge_count', 0)}",
         "",
     ]
     if payload.get("special_seams"):
@@ -330,6 +562,9 @@ def render_state_bridges(payload: dict[str, Any], *, project: str = "") -> str:
     lines.extend(
         [
             "## Bridge variables",
+            "",
+            "The table is capped to the most relevant accounting/price variables. "
+            "The counts above still include every pair found.",
             "",
             "| variable | contracts | roles | writers | readers |",
             "|---|---|---|---|---|",
@@ -347,8 +582,8 @@ def render_state_bridges(payload: dict[str, Any], *, project: str = "") -> str:
         )
     if not payload.get("variables"):
         lines.append("| — | — | — | — | — |")
-    lines.extend(["", "## Writer → Reader pairs", ""])
-    for bridge in (payload.get("bridges") or [])[:120]:
+    lines.extend(["", f"## Top-{TOP_BRIDGES} Writer → Reader pairs", ""])
+    for bridge in (payload.get("bridges") or [])[:TOP_BRIDGES]:
         writer = bridge["writer"]
         reader = bridge["reader"]
         flags = []
@@ -356,6 +591,8 @@ def render_state_bridges(payload: dict[str, Any], *, project: str = "") -> str:
             flags.append("cross-contract")
         if bridge["cross_role"]:
             flags.append("cross-role")
+        if bridge.get("score"):
+            flags.append(f"score {bridge['score']}")
         lines.append(
             "- `{variable}`: **{wc}.{wf}** (`{wfile}:{wline}`, {wrole}) → "
             "**{rc}.{rf}** (`{rfile}:{rline}`, {rrole}) [{flags}]".format(
@@ -377,6 +614,33 @@ def render_state_bridges(payload: dict[str, Any], *, project: str = "") -> str:
         lines.append(
             "No cross-contract or cross-role writer/reader pair passed the indicator filter."
         )
+    lines.extend(
+        [
+            "",
+            "## Noise filter (Stage 26)",
+            "",
+            "The full count is retained below; only the main list is capped. Same-name "
+            "state shared by homogenous clones is suppressed when it is config/admin "
+            "state rather than accounting or price state.",
+            "",
+            f"- unique writer → reader pairs: {payload.get('bridge_count', 0)}",
+            f"- cross-contract pairs: {payload.get('cross_contract_count', 0)}",
+            f"- cross-role pairs: {payload.get('cross_role_count', 0)}",
+            f"- relevant pairs before Top-{TOP_BRIDGES}: {payload.get('relevant_bridge_count', 0)}",
+            f"- suppressed clone/config pairs: {payload.get('trivial_bridge_count', 0)}",
+            f"- shown in main list: {payload.get('top_bridge_count', len(payload.get('bridges') or []))}",
+            "",
+        ]
+    )
+    examples = payload.get("suppressed_examples") or []
+    if examples:
+        lines.extend(["### Suppressed examples (not lost, just ranked out)", ""])
+        for item in examples:
+            lines.append(
+                f"- `{item['variable']}`: `{item['writer']}` → `{item['reader']}` "
+                f"— {item['reason']}"
+            )
+        lines.append("")
     lines.extend(["", "## Role streams", ""])
     for role, item in (payload.get("role_streams") or {}).items():
         lines.append(

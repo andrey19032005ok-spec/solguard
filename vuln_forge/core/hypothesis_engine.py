@@ -52,6 +52,14 @@ ALLOWED_ATTACK_CLASSES = {
     "signature_replay",
     "unchecked_callback",
 }
+HYPOTHESIS_STATUSES = (
+    "unverified_lead",
+    "poc_ready",
+    "confirmed",
+    "low_qa",
+    "refuted",
+)
+GUARD_FIELDS = ("barrier", "bypass_attempt", "escalation_check")
 
 ACCOUNTING_KEYWORDS = (
     "balance",
@@ -234,6 +242,20 @@ class HypothesisSpec:
     exploit_steps: tuple[str, ...]
     expected_oracle: str
     raw: dict[str, Any] = field(default_factory=dict)
+    barrier: str = ""
+    bypass_attempt: str = ""
+    escalation_check: str = ""
+    status: str = "unverified_lead"
+    poc_path: str = ""
+    report_path: str = ""
+
+    @property
+    def missing_guard_fields(self) -> tuple[str, ...]:
+        return tuple(name for name in GUARD_FIELDS if not str(getattr(self, name, "")).strip())
+
+    @property
+    def guard_fields_complete(self) -> bool:
+        return not self.missing_guard_fields
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -247,6 +269,14 @@ class HypothesisSpec:
             "preconditions": list(self.preconditions),
             "exploit_steps": list(self.exploit_steps),
             "expected_oracle": self.expected_oracle,
+            "barrier": self.barrier,
+            "bypass_attempt": self.bypass_attempt,
+            "escalation_check": self.escalation_check,
+            "status": self.status,
+            "poc_path": self.poc_path,
+            "report_path": self.report_path,
+            "guard_fields_complete": self.guard_fields_complete,
+            "missing_guard_fields": list(self.missing_guard_fields),
         }
 
 
@@ -780,6 +810,14 @@ def validate_hypotheses(
         functions = _strings(item.get("functions"))
         preconditions = _strings(item.get("preconditions"))
         exploit_steps = _strings(item.get("exploit_steps"))
+        barrier = str(item.get("barrier") or "").strip()
+        bypass_attempt = str(item.get("bypass_attempt") or "").strip()
+        escalation_check = str(item.get("escalation_check") or "").strip()
+        status = str(item.get("status") or "unverified_lead").strip().lower()
+        if status not in HYPOTHESIS_STATUSES:
+            status = "unverified_lead"
+        poc_path = str(item.get("poc_path") or "").strip()
+        report_path = str(item.get("report_path") or "").strip()
         reason = ""
         if not title:
             reason = "missing title"
@@ -832,6 +870,12 @@ def validate_hypotheses(
                 exploit_steps=exploit_steps,
                 expected_oracle=oracle,
                 raw=item,
+                barrier=barrier,
+                bypass_attempt=bypass_attempt,
+                escalation_check=escalation_check,
+                status=status,
+                poc_path=poc_path,
+                report_path=report_path,
             )
         )
     return {"hypotheses": accepted, "rejected": rejected}
@@ -1058,7 +1102,10 @@ no markdown fences. The schema is:
       "attack_class": "accounting_desync|read_only_reentrancy|rounding_drain|callback_bypass|flashloan_manipulation|access_escalation|oracle_manipulation|liquidation_bypass|signature_replay|unchecked_callback",
       "preconditions": ["concrete precondition"],
       "exploit_steps": ["step 1", "step 2", "step 3"],
-      "expected_oracle": "a measurable predicate over attacker balance, victim loss, totalSupply/totalAssets/debt, or target state"
+      "expected_oracle": "a measurable predicate over attacker balance, victim loss, totalSupply/totalAssets/debt, or target state",
+      "barrier": "file:line and the exact require/condition that protects the path",
+      "bypass_attempt": "what you tried to bypass the barrier, and why it held or failed",
+      "escalation_check": "how you tried to amplify impact before lowering the finding"
     }}
   ]
 }}
@@ -1071,6 +1118,9 @@ Rules:
 - expected_oracle must contain a concrete metric (balance, totalAssets,
   totalSupply, debt, shares, collateral, profit, owner) and a comparator
   (increase, decrease, >, <, >=, <=). "Could be unsafe" is invalid.
+- barrier, bypass_attempt and escalation_check are mandatory and must be
+  concrete. barrier must contain a `file:line`; bypass_attempt and
+  escalation_check must describe an actual attempt, not "not checked".
 - Prefer multi-step accounting desynchronisation, callback/reentrancy and
   share/reward/debt mismatches that a single call cannot expose.
 - If `CHAIN_CANDIDATES.md` exists, treat its `A -> B` links as review leads:
@@ -1176,6 +1226,13 @@ def _report(
 ### Expected oracle
 
 {hypothesis.expected_oracle}
+
+### Guard-Bypass discipline
+
+- **Barrier:** {hypothesis.barrier or "not supplied"}
+- **Bypass attempt:** {hypothesis.bypass_attempt or "not supplied"}
+- **Escalation check:** {hypothesis.escalation_check or "not supplied"}
+- **Status:** `{status}`
 
 ## Reproduction
 
